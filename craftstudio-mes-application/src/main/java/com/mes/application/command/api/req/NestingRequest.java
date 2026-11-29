@@ -1,5 +1,6 @@
 package com.mes.application.command.api.req;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.mes.application.command.api.vo.CallbackConfig;
 import com.mes.application.command.api.vo.UploadConfig;
 import lombok.Data;
@@ -15,6 +16,9 @@ public class NestingRequest {
     @Data
     public static class NestManifest {
         private Integer spacing;
+        /** 启用折叠规范化。 */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private Boolean foldNorm;
         /**
          * 是否需要生成 plt 结果
          */

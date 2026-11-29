@@ -270,6 +270,12 @@ public class AlgorithmCoreApiService {
 
     public <T> T callAlgorithmAsync(String baseUrl, String apiPath, Object requestBody, String callbackUrl,
                                     String type, Class<T> responseType, java.util.Map<String,String> extraHeaders) {
+        return callAlgorithmAsync(baseUrl, apiPath, requestBody, callbackUrl, type, responseType, extraHeaders, true);
+    }
+
+    private <T> T callAlgorithmAsync(String baseUrl, String apiPath, Object requestBody, String callbackUrl,
+                                     String type, Class<T> responseType, java.util.Map<String, String> extraHeaders,
+                                     boolean recordCall) {
         if (baseUrl == null || baseUrl.isEmpty()) {
             throw new RuntimeException("算法服务地址未配置");
         }
@@ -286,8 +292,10 @@ public class AlgorithmCoreApiService {
             headers.set("X-Fc-Invocation-Type", "Async");
 
             HttpEntity<Object> requestEntity = new HttpEntity<>(requestBody, headers);
-            log.info("AlgorithmCoreApiService request start: mode=async, url={}, apiPath={}, callbackUrl={}, requestBody={}", url, apiPath, callbackUrl, JsonLogUtil.toJSONString(requestBody));
-            saveCallRecord("async", url, apiPath, requestBody, type);
+            if (recordCall) {
+                log.info("AlgorithmCoreApiService request start: mode=async, url={}, apiPath={}, callbackUrl={}, requestBody={}", url, apiPath, callbackUrl, JsonLogUtil.toJSONString(requestBody));
+                saveCallRecord("async", url, apiPath, requestBody, type);
+            }
 
             ResponseEntity<T> response = restTemplate.postForEntity(url, requestEntity, responseType);
 
@@ -474,6 +482,14 @@ public class AlgorithmCoreApiService {
      * @return 任务接受响应
      */
     public NestingResponse generateNestedFilesAsync(NestingRequest request) {
+        return submitNestedFilesAsync(request, true);
+    }
+
+    public void generateTestNestedFilesAsync(NestingRequest request) {
+        submitNestedFilesAsync(request, false);
+    }
+
+    private NestingResponse submitNestedFilesAsync(NestingRequest request, boolean recordCall) {
         if (request == null) {
             throw new RuntimeException("请求参数不能为空");
         }
@@ -491,7 +507,8 @@ public class AlgorithmCoreApiService {
         }
 
         return callAlgorithmAsync(nestFilesUrl, "", request,
-                request.getCallbackConfig().getCallbackUrl(), "generateNestedFilesAsync", NestingResponse.class);
+                request.getCallbackConfig().getCallbackUrl(), "generateNestedFilesAsync", NestingResponse.class,
+                java.util.Map.of(), recordCall);
     }
 
     /**

@@ -24,6 +24,17 @@ public enum TypesettingLayoutMode {
             2,
             true
     ),
+    NORMALIZED_SHAPED_TYPESETTING(
+            "normalized_shaped_typesetting",
+            "规范异形排版",
+            "shaped_typesetting",
+            true, true, true,
+            "plt_qr",
+            "xxx",
+            "circle",
+            2,
+            true
+    ),
     /**
      * 异形切割（plt二维码）-十字定位点：
      * 需要 json/plt/svg，码位策略为 plt_qr，临时码格式 xxx。

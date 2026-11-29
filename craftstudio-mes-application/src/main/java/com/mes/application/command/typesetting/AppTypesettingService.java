@@ -89,6 +89,7 @@ import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloud
 import com.piliofpala.craftstudio.shared.infra.cloud.storage.dto.ObjectStorageTempAuthConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -97,6 +98,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.CollectionUtils;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import jakarta.annotation.PostConstruct;
 import javax.xml.stream.XMLStreamConstants;
@@ -1119,7 +1121,7 @@ public class AppTypesettingService {
             return 0;
         }
         for (ProcedureFlowNode node : piece.getProcedureFlow().getNodes()) {
-            if ("待排版".equals(node.getNodeName())) {
+            if (node != null && "待排版".equals(node.getNodeName())) {
                 return node.getPieceQuantity() == null ? 0 : node.getPieceQuantity();
             }
         }
@@ -1230,6 +1232,83 @@ public class AppTypesettingService {
         }
         if (!expectedStatus.getCode().equals(typesettingInfo.getStatus())) {
             throw new IllegalStateException(message + "，当前状态：" + typesettingInfo.getStatus());
+        }
+    }
+
+    /** 按订单提交规范异形排版测试，工件数量仅用于构建算法请求。 */
+    public void testNormalizedShapedLayout(String orderId, String requestId, String authenticatedManufacturerMetaId) {
+        if (StringUtils.isBlank(orderId)) {
+            throw new IllegalArgumentException("订单 ID 不能为空");
+        }
+        List<String> orderItemIds = orderItemService.findAllByOrderId(orderId.trim()).stream()
+                .map(OrderItem::getOrderItemId)
+                .filter(StringUtils::isNotBlank)
+                .distinct()
+                .toList();
+        if (orderItemIds.isEmpty()) {
+            throw new IllegalArgumentException("订单下没有订单项");
+        }
+
+        List<ProductionPiece> productionPieces = new ArrayList<>();
+        String manufacturerMetaId = null;
+        for (ProductionPiece piece : productionPieceService.findByOrderItemIds(orderItemIds)) {
+            int quantity = getPendingTypesettingQuantity(piece);
+            if (quantity <= 0) {
+                continue;
+            }
+            if (StringUtils.isBlank(piece.getManufacturerId()) || StringUtils.isBlank(piece.getId())) {
+                throw new IllegalArgumentException("待排版工件缺少工厂 ID 或工件 ID");
+            }
+            if (authenticatedManufacturerMetaId != null && !authenticatedManufacturerMetaId.equals(piece.getManufacturerId())) {
+                throw new IllegalArgumentException("只能试跑本工厂的订单");
+            }
+            if (manufacturerMetaId != null && !manufacturerMetaId.equals(piece.getManufacturerId())) {
+                throw new IllegalArgumentException("同一次排版的生产工件必须属于同一工厂");
+            }
+            manufacturerMetaId = piece.getManufacturerId();
+
+            ProductionPiece layoutPiece = new ProductionPiece();
+            BeanUtils.copyProperties(piece, layoutPiece);
+            layoutPiece.setQuantity(quantity);
+            productionPieces.add(layoutPiece);
+        }
+        if (productionPieces.isEmpty()) {
+            throw new IllegalArgumentException("订单下没有可排版的生产工件");
+        }
+
+        TypesettingLayoutMode layoutMode = TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING;
+        List<TypesettingInfo> typesettingInfos = List.of();
+        LayoutConfirmRequest request = new LayoutConfirmRequest();
+        request.setManufacturerMetaId(manufacturerMetaId);
+        request.setLayoutMode(layoutMode.getCode());
+        request.setContainers(List.of(
+                new LayoutConfirmRequest.ContainerInfo(1250, 2400),
+                new LayoutConfirmRequest.ContainerInfo(1250, 1800),
+                new LayoutConfirmRequest.ContainerInfo(1250, 1600)
+        ));
+        if (sublimationLayoutValidationEnabled) {
+            requireSuccessfulLayoutValidation(validateSublimationLayout(productionPieces, typesettingInfos, layoutMode.getCode()));
+        }
+        requireSuccessfulLayoutValidation(validateDoubleSideMountingConsistency(productionPieces, typesettingInfos));
+        requireSuccessfulLayoutValidation(validateFilmConsistency(productionPieces, typesettingInfos));
+        validateAndBuildCommonProcedureFlow(productionPieces, typesettingInfos);
+        requireSuccessfulLayoutValidation(validateMaterials(productionPieces));
+        requireSuccessfulLayoutValidation(validateSpecialProcedureMaterials(productionPieces));
+        applyToLayoutContainerWidthInset(request, productionPieces, typesettingInfos);
+        validateCellSizeAgainstContainers(request, productionPieces, typesettingInfos, layoutMode);
+
+        if (StringUtils.isBlank(generateNestedFilesCallbackUrl)) {
+            throw new IllegalArgumentException("排版回调地址未配置");
+        }
+        String callbackUrl = UriComponentsBuilder.fromUriString(generateNestedFilesCallbackUrl)
+                .pathSegment("test").build().toUriString();
+        NestingRequest nestingRequest = buildNestingRequest(request, requestId, productionPieces, typesettingInfos, callbackUrl);
+        algorithmCoreApiService.generateTestNestedFilesAsync(nestingRequest);
+    }
+
+    private void requireSuccessfulLayoutValidation(String result) {
+        if (!"PASS".equals(result)) {
+            throw new IllegalArgumentException(result);
         }
     }
 
@@ -1951,7 +2030,7 @@ public class AppTypesettingService {
         BigDecimal marginHeight = BigDecimal.valueOf(TAG_STRIP_HEIGHT_MM);
 
         // 1) 选择当前 mode 对应的独立构建 service
-        TypesettingLayoutModeBuildService modeBuildService = layoutModeBuildServiceMap.get(layoutMode);
+        TypesettingLayoutModeBuildService modeBuildService = layoutModeBuildServiceMap.get(resolveLayoutRuleMode(layoutMode));
         if (modeBuildService == null) {
             throw new IllegalArgumentException("未找到排版模式构建服务: " + layoutMode.getCode());
         }
@@ -2511,15 +2590,7 @@ public class AppTypesettingService {
         if (isCoverBoardProductionPieceOnlyLayout(typesettingCells)) {
             return DEFAULT_CONTAINER_WIDTH_INSET_COVER_BOARD_PARTS_MM;
         }
-        String materialId = resolveSingleMaterialId(typesettingCells);
-        if (StringUtils.isNotBlank(materialId) && layoutMode != null && containerWidthInsetService != null) {
-            TypesettingContainerWidthInset inset = containerWidthInsetService
-                    .findByMaterialIdAndLayoutMode(materialId, layoutMode.getCode());
-            if (inset != null && inset.getWidthInset() != null) {
-                return inset.getWidthInset();
-            }
-        }
-        return DEFAULT_CONTAINER_WIDTH_INSET_STANDARD_MM;
+        return resolveConfiguredContainerWidthInset(resolveSingleMaterialId(typesettingCells), layoutMode);
     }
 
     private Integer resolveContainerWidthInset(List<ProductionPiece> productionPieces,
@@ -2528,10 +2599,13 @@ public class AppTypesettingService {
         if (isCoverBoardProductionPieceOnlyLayout(productionPieces, typesettingInfos)) {
             return DEFAULT_CONTAINER_WIDTH_INSET_COVER_BOARD_PARTS_MM;
         }
-        String materialId = resolveSingleMaterialId(productionPieces, typesettingInfos);
+        return resolveConfiguredContainerWidthInset(resolveSingleMaterialId(productionPieces, typesettingInfos), layoutMode);
+    }
+
+    private Integer resolveConfiguredContainerWidthInset(String materialId, TypesettingLayoutMode layoutMode) {
         if (StringUtils.isNotBlank(materialId) && layoutMode != null && containerWidthInsetService != null) {
             TypesettingContainerWidthInset inset = containerWidthInsetService
-                    .findByMaterialIdAndLayoutMode(materialId, layoutMode.getCode());
+                    .findByMaterialIdAndLayoutMode(materialId, resolveLayoutRuleMode(layoutMode).getCode());
             if (inset != null && inset.getWidthInset() != null) {
                 return inset.getWidthInset();
             }
@@ -2614,7 +2688,6 @@ public class AppTypesettingService {
             throw new IllegalArgumentException("排版回调地址未配置");
         }
         TypesettingLayoutMode layoutMode = TypesettingLayoutMode.fromCode(request.getLayoutMode());
-        boolean isVerticalTypesetting = "vertical_typesetting".equals(layoutMode.getLayoutCategory());
         List<ProductionPiece> productionPieces = new ArrayList<>();
         List<TypesettingInfo> typesettingInfos = new ArrayList<>();
         List<TypesettingProductionPieceVO> typesettingCells = request.getTypesettingCells();
@@ -2646,6 +2719,18 @@ public class AppTypesettingService {
                 }
             }
         }
+        String callbackUrl = "grid_typesetting".equals(layoutMode.getLayoutCategory())
+                || "vertical_typesetting".equals(layoutMode.getLayoutCategory())
+                ? generateGridNestedFilesCallbackUrl : generateNestedFilesCallbackUrl;
+        return buildNestingRequest(request, cacheKey, productionPieces, typesettingInfos, callbackUrl);
+    }
+
+    private NestingRequest buildNestingRequest(LayoutConfirmRequest request, String cacheKey,
+                                               List<ProductionPiece> productionPieces, List<TypesettingInfo> typesettingInfos,
+                                               String callbackUrl) {
+        TypesettingLayoutMode layoutMode = TypesettingLayoutMode.fromCode(request.getLayoutMode());
+        TypesettingLayoutMode ruleMode = resolveLayoutRuleMode(layoutMode);
+        boolean isVerticalTypesetting = "vertical_typesetting".equals(layoutMode.getLayoutCategory());
         boolean mirrorTypesettingTask = typesettingInfos.stream()
                 .filter(Objects::nonNull)
                 .map(TypesettingInfo::getTypesettingId)
@@ -2653,9 +2738,9 @@ public class AppTypesettingService {
         // 步骤备注2：计算本次排版全局血位标记（用于align/safeDistance）
         boolean hasBloodPiece = productionPieces.stream().anyMatch(this::isBloodPieceByCoordinates)
                 || typesettingInfos.stream().anyMatch(info -> info != null && Boolean.TRUE.equals(info.getHaveBlood()));
-        NestingRequestRuleService elementArrangementRule = nestingRequestRuleServiceMap.get(layoutMode);
-        if (elementArrangementRule != null) {
-            elementArrangementRule.arrangeElementSources(productionPieces, typesettingInfos);
+        NestingRequestRuleService nestingRequestRuleService = nestingRequestRuleServiceMap.get(ruleMode);
+        if (nestingRequestRuleService != null) {
+            nestingRequestRuleService.arrangeElementSources(productionPieces, typesettingInfos);
         }
         List<NestingRequest.Element> elements = new ArrayList<>();
         if (productionPieces != null) {
@@ -2698,7 +2783,6 @@ public class AppTypesettingService {
                     element.setRotation(-90);
                 }
                 boolean currentPieceNeedRightAlign = isBloodPieceByCoordinates(piece);
-                NestingRequestRuleService nestingRequestRuleService = nestingRequestRuleServiceMap.get(layoutMode);
                 if (nestingRequestRuleService != null) {
                     nestingRequestRuleService.applyElementStyle(
                             element, currentPieceNeedRightAlign, hasBloodPiece, !typesettingInfos.isEmpty());
@@ -2731,7 +2815,6 @@ public class AppTypesettingService {
                     element.setHGravity("left");
                     element.setHMargin(0);
                 }
-                NestingRequestRuleService nestingRequestRuleService = nestingRequestRuleServiceMap.get(layoutMode);
                 if (nestingRequestRuleService != null) {
                     nestingRequestRuleService.applyElementStyle(
                             element, Boolean.TRUE.equals(info.getHaveBlood()), hasBloodPiece, !typesettingInfos.isEmpty());
@@ -2764,8 +2847,11 @@ public class AppTypesettingService {
             containers.add(defaultContainer);
         }
         NestingRequest.NestManifest manifest = new NestingRequest.NestManifest();
-        NestingRequestComposeService composeService = nestingRequestComposeServiceMap.get(layoutMode);
-        manifest.setSpacing(composeService == null ? layoutMode.getNestingSpacingMm() : composeService.resolveSpacing(layoutMode));
+        if (layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING) {
+            manifest.setFoldNorm(Boolean.TRUE);
+        }
+        NestingRequestComposeService composeService = nestingRequestComposeServiceMap.get(ruleMode);
+        manifest.setSpacing(composeService == null ? ruleMode.getNestingSpacingMm() : composeService.resolveSpacing(ruleMode));
         manifest.setRequirePlt(Boolean.TRUE);
         manifest.setContainers(containers);
         manifest.setElements(composeService == null
@@ -2774,12 +2860,7 @@ public class AppTypesettingService {
         nestingManifestStrategy.apply(manifest, productionPieces, typesettingInfos);
 
         CallbackConfig callbackConfig = new CallbackConfig();
-        if ("grid_typesetting".equals(layoutMode.getLayoutCategory())
-                || "vertical_typesetting".equals(layoutMode.getLayoutCategory())) {
-            callbackConfig.setCallbackUrl(generateGridNestedFilesCallbackUrl);
-        } else {
-            callbackConfig.setCallbackUrl(generateNestedFilesCallbackUrl);
-        }
+        callbackConfig.setCallbackUrl(callbackUrl);
         CallbackCustomValue callbackCustomValue = new CallbackCustomValue();
         callbackCustomValue.setId(cacheKey);
         callbackConfig.setCallbackCustomValue(callbackCustomValue);
@@ -2935,7 +3016,7 @@ public class AppTypesettingService {
             request.setContainers(availableContainers);
         }
 
-        NestingRequestRuleService nestingRequestRuleService = nestingRequestRuleServiceMap.get(layoutMode);
+        NestingRequestRuleService nestingRequestRuleService = nestingRequestRuleServiceMap.get(resolveLayoutRuleMode(layoutMode));
         if (nestingRequestRuleService != null) {
             nestingRequestRuleService.validateBeforeBuild(request, productionPieces, typesettingInfos);
         }
@@ -3537,6 +3618,7 @@ public class AppTypesettingService {
     }
 
     private boolean requireManufacturerMetaId(TypesettingLayoutMode layoutMode) {
+        layoutMode = resolveLayoutRuleMode(layoutMode);
         return TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE == layoutMode
                 || TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CROSS == layoutMode
                 || TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE_5MM == layoutMode
@@ -5569,6 +5651,7 @@ public class AppTypesettingService {
     }
 
     private boolean isPrintingPlateLayoutMode(TypesettingLayoutMode layoutMode) {
+        layoutMode = resolveLayoutRuleMode(layoutMode);
         return layoutMode == TypesettingLayoutMode.LARGE_VISION_LAYOUT
                 || layoutMode == TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE
                 || layoutMode == TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CROSS
@@ -5578,6 +5661,11 @@ public class AppTypesettingService {
                 || layoutMode == TypesettingLayoutMode.RECT_TYPESETTING_PLT_QR_CROSS
                 || layoutMode == TypesettingLayoutMode.GRID_TYPESETTING_PLT_QR_CIRCLE
                 || layoutMode == TypesettingLayoutMode.GRID_TYPESETTING_PLT_QR_CROSS;
+    }
+
+    private TypesettingLayoutMode resolveLayoutRuleMode(TypesettingLayoutMode layoutMode) {
+        return layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING
+                ? TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE : layoutMode;
     }
 
 
