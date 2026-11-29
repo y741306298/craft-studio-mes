@@ -2,6 +2,7 @@ package com.mes.domain.manufacturer.typesetting.service;
 
 import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
 import com.mes.domain.manufacturer.typesetting.entity.ManufacturerLayoutSpecBinding;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.repository.LayoutSpecRepository;
 import com.mes.domain.manufacturer.typesetting.vo.ManufacturerLayoutSpec;
 import lombok.RequiredArgsConstructor;
@@ -15,15 +16,15 @@ import java.util.List;
 public class LayoutSpecService {
     private final LayoutSpecRepository repository;
 
-    public List<LayoutSpec> list(String useType, int current, int size) {
+    public List<LayoutSpec> list(LayoutSpecUseType useType, int current, int size) {
         if (current < 1 || size < 1 || size > 100) {
             throw new IllegalArgumentException("页码必须大于 0，每页条数必须在 1 到 100 之间");
         }
-        return repository.list(StringUtils.trimToNull(useType), current, size);
+        return repository.list(useType, current, size);
     }
 
-    public long total(String useType) {
-        return repository.total(StringUtils.trimToNull(useType));
+    public long total(LayoutSpecUseType useType) {
+        return repository.total(useType);
     }
 
     public LayoutSpec findById(String id) {
@@ -48,8 +49,8 @@ public class LayoutSpecService {
         repository.deleteSpec(required(id, "规格 ID"));
     }
 
-    public List<ManufacturerLayoutSpec> listBindings(String manufacturerMetaId, String useType, Boolean enabled) {
-        return repository.listBindings(required(manufacturerMetaId, "工厂 ID"), StringUtils.trimToNull(useType), enabled);
+    public List<ManufacturerLayoutSpec> listBindings(String manufacturerMetaId, LayoutSpecUseType useType, Boolean enabled) {
+        return repository.listBindings(required(manufacturerMetaId, "工厂 ID"), useType, enabled);
     }
 
     public void bind(String layoutSpecId, String manufacturerMetaId, Boolean enabled, Integer sortOrder) {
@@ -76,7 +77,9 @@ public class LayoutSpecService {
     }
 
     private void validateSpec(LayoutSpec spec) {
-        spec.setUseType(required(spec.getUseType(), "用途类型"));
+        if (spec.getUseType() == null) {
+            throw new IllegalArgumentException("用途类型不能为空");
+        }
         if (spec.getWidth() == null || spec.getWidth() <= 0 || spec.getHeight() == null || spec.getHeight() <= 0) {
             throw new IllegalArgumentException("规格宽度和高度必须大于 0");
         }

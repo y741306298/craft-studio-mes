@@ -2,6 +2,7 @@ package com.mes.infra.dal.manufacurer.typesetting;
 
 import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
 import com.mes.domain.manufacturer.typesetting.entity.ManufacturerLayoutSpecBinding;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.repository.LayoutSpecRepository;
 import com.mes.domain.manufacturer.typesetting.vo.ManufacturerLayoutSpec;
 import com.mes.infra.base.BaseRepositoryImp;
@@ -29,7 +30,7 @@ public class LayoutSpecRepositoryImp extends BaseRepositoryImp<LayoutSpec, Layou
     }
 
     @Override
-    public List<LayoutSpec> list(String useType, int current, int size) {
+    public List<LayoutSpec> list(LayoutSpecUseType useType, int current, int size) {
         Query query = useTypeQuery(useType).with(Sort.by(Sort.Direction.DESC, "updateTime", "_id"))
                 .skip((current - 1L) * size).limit(size);
         query.fields().exclude(MANUFACTURER_BINDINGS);
@@ -37,14 +38,14 @@ public class LayoutSpecRepositoryImp extends BaseRepositoryImp<LayoutSpec, Layou
     }
 
     @Override
-    public long total(String useType) {
+    public long total(LayoutSpecUseType useType) {
         return mongoTemplate.count(useTypeQuery(useType), LayoutSpecPo.class);
     }
 
     @Override
     public boolean updateSpec(LayoutSpec spec) {
         Update update = new Update().set("name", spec.getName()).set("width", spec.getWidth())
-                .set("height", spec.getHeight()).set("useType", spec.getUseType()).currentDate("updateTime");
+                .set("height", spec.getHeight()).set("useType", spec.getUseType().getCode()).currentDate("updateTime");
         return mongoTemplate.updateFirst(activeSpecQuery(spec.getId()), update, LayoutSpecPo.class)
                 .getMatchedCount() > 0;
     }
@@ -56,7 +57,7 @@ public class LayoutSpecRepositoryImp extends BaseRepositoryImp<LayoutSpec, Layou
     }
 
     @Override
-    public List<ManufacturerLayoutSpec> listBindings(String manufacturerMetaId, String useType, Boolean enabled) {
+    public List<ManufacturerLayoutSpec> listBindings(String manufacturerMetaId, LayoutSpecUseType useType, Boolean enabled) {
         Criteria binding = Criteria.where(MANUFACTURER_META_ID).is(manufacturerMetaId);
         if (enabled != null) {
             binding.and("enabled").is(enabled);
@@ -105,8 +106,8 @@ public class LayoutSpecRepositoryImp extends BaseRepositoryImp<LayoutSpec, Layou
         mongoTemplate.updateFirst(query, update, LayoutSpecPo.class);
     }
 
-    private Query useTypeQuery(String useType) {
-        return useType == null ? new SoftDeleteQuery() : new SoftDeleteQuery(Criteria.where("useType").is(useType));
+    private Query useTypeQuery(LayoutSpecUseType useType) {
+        return useType == null ? new SoftDeleteQuery() : new SoftDeleteQuery(Criteria.where("useType").is(useType.getCode()));
     }
 
     private Query activeSpecQuery(String id) {

@@ -2,6 +2,7 @@ package com.mes.infra.dal.manufacurer.typesetting.po;
 
 import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
 import com.mes.domain.manufacturer.typesetting.entity.ManufacturerLayoutSpecBinding;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.infra.base.BasePO;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -26,7 +27,7 @@ public class LayoutSpecPo extends BasePO<LayoutSpec> {
         spec.setName(name);
         spec.setWidth(width);
         spec.setHeight(height);
-        spec.setUseType(useType);
+        spec.setUseType(LayoutSpecUseType.getByCode(useType));
         return spec;
     }
 
@@ -35,7 +36,8 @@ public class LayoutSpecPo extends BasePO<LayoutSpec> {
         this.name = spec.getName();
         this.width = spec.getWidth();
         this.height = spec.getHeight();
-        this.useType = spec.getUseType();
+        LayoutSpecUseType specUseType = spec.getUseType();
+        this.useType = specUseType == null ? null : specUseType.getCode();
         return this;
     }
 }

@@ -11,6 +11,7 @@ import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
 import com.mes.domain.manufacturer.typesetting.entity.ManufacturerLayoutSpecBinding;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.service.LayoutSpecService;
 import com.mes.domain.manufacturer.typesetting.vo.ManufacturerLayoutSpec;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
@@ -40,7 +41,7 @@ class AppTypesettingLayoutSpecTest {
 
     @Test
     void coverBoardPartsUseEnabledFactorySpecs() {
-        when(layoutSpecService.listBindings("factory-1", "fuban", true))
+        when(layoutSpecService.listBindings("factory-1", LayoutSpecUseType.COVER_BOARD, true))
                 .thenReturn(List.of(binding("工厂规格", 900, 2440)));
 
         assertEquals(List.of(new TypesettingLayoutSpecVO("工厂规格", 900, 2440)),
@@ -50,7 +51,7 @@ class AppTypesettingLayoutSpecTest {
 
     @Test
     void coverBoardPartsReturnNoChoicesWhenFactoryHasNoEnabledSpecs() {
-        when(layoutSpecService.listBindings("factory-1", "fuban", true)).thenReturn(List.of());
+        when(layoutSpecService.listBindings("factory-1", LayoutSpecUseType.COVER_BOARD, true)).thenReturn(List.of());
 
         assertTrue(service.listLayoutSpecs(request(TypesettingSourceType.PART, "覆板")).isEmpty());
         verifyNoInteractions(productCoreApiService);
@@ -58,7 +59,7 @@ class AppTypesettingLayoutSpecTest {
 
     @Test
     void doubleSidedCoverBoardPartsStillLimitHeightAndDeduplicateByDimensions() {
-        when(layoutSpecService.listBindings("factory-1", "fuban", true))
+        when(layoutSpecService.listBindings("factory-1", LayoutSpecUseType.COVER_BOARD, true))
                 .thenReturn(List.of(binding("长板", 900, 2440), binding("短板", 900, 2400), binding("另一块板", 800, 2300)));
 
         assertEquals(List.of(new TypesettingLayoutSpecVO("900*2400", 900, 2400),
@@ -104,6 +105,7 @@ class AppTypesettingLayoutSpecTest {
         spec.setName(name);
         spec.setWidth(width);
         spec.setHeight(height);
+        spec.setUseType(LayoutSpecUseType.COVER_BOARD);
         return new ManufacturerLayoutSpec(spec, new ManufacturerLayoutSpecBinding("factory-1", true, 0));
     }
 }

@@ -55,7 +55,6 @@ import com.mes.domain.manufacturer.productionPiece.entity.MirrorConfig;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.entity.PieceQuantityTransfer;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
-import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingContainerWidthInset;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
@@ -64,6 +63,7 @@ import com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingSequenceUsageType;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.service.LayoutSpecService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingContainerWidthInsetService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingPrintTaskService;
@@ -693,7 +693,7 @@ public class AppTypesettingService {
         boolean useCoverBoardSpecs = hasCoverBoard && typesettingCells.stream()
                 .allMatch(cell -> TypesettingSourceType.PART.getCode().equals(cell.getSourceType()));
         List<TypesettingLayoutSpecVO> layoutSpecs = useCoverBoardSpecs
-                ? layoutSpecService.listBindings(rmfId, LayoutSpec.COVER_BOARD_USE_TYPE, true).stream()
+                ? layoutSpecService.listBindings(rmfId, LayoutSpecUseType.COVER_BOARD, true).stream()
                         .map(item -> item.layoutSpec())
                         .map(spec -> new TypesettingLayoutSpecVO(spec.getName(), spec.getWidth(), spec.getHeight()))
                         .toList()

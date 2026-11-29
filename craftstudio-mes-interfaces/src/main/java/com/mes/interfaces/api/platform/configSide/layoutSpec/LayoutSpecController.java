@@ -3,6 +3,7 @@ package com.mes.interfaces.api.platform.configSide.layoutSpec;
 import com.mes.application.dto.resp.PagedApiResponse;
 import com.mes.domain.base.repository.ApiResponse;
 import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.service.LayoutSpecService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -14,6 +15,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.Arrays;
+import java.util.List;
+
 @RestController
 @RequestMapping("/api/configSide/layoutSpec")
 @RequiredArgsConstructor
@@ -24,8 +28,16 @@ public class LayoutSpecController {
     public PagedApiResponse<LayoutSpec> list(@RequestParam(required = false) String useType,
                                             @RequestParam(defaultValue = "1") int current,
                                             @RequestParam(defaultValue = "20") int size) {
-        return PagedApiResponse.success(layoutSpecService.list(useType, current, size), current, size,
-                layoutSpecService.total(useType));
+        LayoutSpecUseType type = LayoutSpecUseType.parseCode(useType);
+        return PagedApiResponse.success(layoutSpecService.list(type, current, size), current, size,
+                layoutSpecService.total(type));
+    }
+
+    @GetMapping("/useTypes")
+    public ApiResponse<List<LayoutSpecUseTypeVO>> listUseTypes() {
+        return ApiResponse.success(Arrays.stream(LayoutSpecUseType.values())
+                .map(type -> new LayoutSpecUseTypeVO(type.getCode(), type.getChineseName()))
+                .toList());
     }
 
     @GetMapping("/{id}")
@@ -59,8 +71,11 @@ public class LayoutSpecController {
             spec.setName(name);
             spec.setWidth(width);
             spec.setHeight(height);
-            spec.setUseType(useType);
+            spec.setUseType(LayoutSpecUseType.parseCode(useType));
             return spec;
         }
+    }
+
+    public record LayoutSpecUseTypeVO(String code, String chineseName) {
     }
 }

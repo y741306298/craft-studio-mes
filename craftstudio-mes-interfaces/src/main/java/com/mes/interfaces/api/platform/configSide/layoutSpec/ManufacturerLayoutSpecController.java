@@ -2,6 +2,7 @@ package com.mes.interfaces.api.platform.configSide.layoutSpec;
 
 import com.mes.application.command.manufacturerMeta.AppManufacturerMetaService;
 import com.mes.domain.base.repository.ApiResponse;
+import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.service.LayoutSpecService;
 import com.mes.domain.manufacturer.typesetting.vo.ManufacturerLayoutSpec;
 import lombok.RequiredArgsConstructor;
@@ -27,7 +28,8 @@ public class ManufacturerLayoutSpecController {
     public ApiResponse<List<ManufacturerLayoutSpec>> list(@RequestParam String manufacturerMetaId,
                                                           @RequestParam(required = false) String useType,
                                                           @RequestParam(required = false) Boolean enabled) {
-        return ApiResponse.success(layoutSpecService.listBindings(manufacturerMetaId, useType, enabled));
+        return ApiResponse.success(layoutSpecService.listBindings(
+                manufacturerMetaId, LayoutSpecUseType.parseCode(useType), enabled));
     }
 
     @PostMapping("/bind")

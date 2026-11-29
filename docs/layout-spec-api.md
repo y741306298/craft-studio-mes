@@ -15,11 +15,23 @@
 
 | 操作 | 方法与路径 | 参数 | 成功时的 `data` |
 | --- | --- | --- | --- |
+| 查询用途枚举 | `GET /useTypes` | 无 | 用途对象数组 |
 | 分页查询 | `GET /list` | 查询参数 `useType`、`current`、`size`，均可省略 | 分页对象 |
 | 查详情 | `GET /{id}` | 路径参数 `id` | 规格对象 |
 | 新增 | `POST /add` | 新增规格 JSON | 新建的规格对象 |
 | 编辑 | `POST /edit` | 编辑规格 JSON | `"success"` |
 | 删除 | `DELETE /delete/{id}` | 路径参数 `id` | `"success"` |
+
+### 查询用途枚举
+
+`GET /api/configSide/layoutSpec/useTypes` 返回后端支持的全部用途。表单展示 `chineseName`，新增、编辑或筛选时将对应的 `code` 作为 `useType` 提交。
+
+```json
+[
+  {"code": "fuban", "chineseName": "覆板"},
+  {"code": "standard_print", "chineseName": "规范打印"}
+]
+```
 
 ### 分页和详情
 
@@ -27,11 +39,13 @@
 
 | 查询参数 | 类型 | 规则 |
 | --- | --- | --- |
-| `useType` | string | 按用途精确匹配。省略或传空白时查询所有用途 |
+| `useType` | string | 按用途编码精确匹配。省略或传空白时查询所有用途 |
 | `current` | integer | 从 1 开始，默认 1 |
 | `size` | integer | 取值 1 至 100，默认 20 |
 
 列表按更新时间倒序，时间相同时按规格 ID 倒序。分页结果包含 `items`、`current`、`size` 和 `total`，其中 `items` 是规格对象数组。无匹配记录时 `items` 为 `[]`。
+
+历史规格若存有其他用途编码，管理接口返回 `useType: null`。可通过编辑规格为其指定有效用途。
 
 详情、新增和分页列表共用以下规格对象。
 
@@ -55,7 +69,7 @@
 | `name` | string | 选填。省略或传空白时生成 `宽*高` |
 | `width` | integer | 必填，正整数 |
 | `height` | integer | 必填，正整数 |
-| `useType` | string | 必填，去除首尾空白后保存。覆板使用 `fuban` |
+| `useType` | string | 必填。覆板传 `fuban`，规范打印传 `standard_print`。服务端会去除首尾空白 |
 
 新增请求 `POST /api/configSide/layoutSpec/add` 的请求体示例。
 
@@ -67,7 +81,7 @@
 }
 ```
 
-编辑时在请求体中加入规格 `id`，并提交 `width`、`height` 和 `useType`。编辑规格会更新所有已关联工厂查到的规格信息。若将 `useType` 改为其他用途，该规格会从覆板选项中移除。
+编辑时在请求体中加入规格 `id`，并提交 `width`、`height` 和 `useType`。编辑规格会更新所有已关联工厂查到的规格信息。若将 `useType` 改为 `standard_print`，该规格会从覆板选项中移除。
 
 删除后，规格从规格库以及所有工厂的关联查询和排版选项中移除。对同一 ID 重复删除仍返回成功。
 
@@ -86,7 +100,7 @@
 
 例如 `GET /api/configSide/manufacturerLayoutSpec/list?manufacturerMetaId=MM001&useType=fuban&enabled=true`。
 
-`manufacturerMetaId` 必填。`useType` 按用途精确匹配，省略时查询所有用途。`enabled` 传 `true` 查询启用关联，传 `false` 查询停用关联，省略时返回两种状态。结果全量返回，按 `sortOrder` 升序排列，同序号时按规格 ID 升序排列。无匹配记录时返回 `[]`。
+`manufacturerMetaId` 必填。`useType` 按用途编码精确匹配，省略或传空白时查询所有用途。`enabled` 传 `true` 查询启用关联，传 `false` 查询停用关联，省略时返回两种状态。结果全量返回，按 `sortOrder` 升序排列，同序号时按规格 ID 升序排列。无匹配记录时返回 `[]`。
 
 ```json
 [
@@ -175,7 +189,7 @@
 
 | HTTP 状态 | `code` | 场景 |
 | --- | --- | --- |
-| 400 | 400 | 业务参数校验失败，例如用途为空、尺寸非正数、分页越界、重复关联、关联对象不存在，或工厂登录令牌与排版请求的工厂 ID 不符 |
+| 400 | 400 | 业务参数校验失败，例如新增或编辑时用途为空、提交了无效用途编码、尺寸非正数、分页越界、重复关联、关联对象不存在，或工厂登录令牌与排版请求的工厂 ID 不符 |
 | 401 | 401 | 请求缺少有效的登录令牌 |
 | 200 | 404 | 查询规格详情时，指定规格不存在或已删除 |
 
