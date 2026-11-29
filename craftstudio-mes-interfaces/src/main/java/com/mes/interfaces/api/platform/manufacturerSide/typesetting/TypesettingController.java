@@ -19,6 +19,7 @@ import com.mes.application.command.typesetting.vo.TypesettingPiecesQueryResult;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.order.orderInfo.entity.OrderInfo;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
+import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -386,7 +387,13 @@ public class TypesettingController {
      */
     @PostMapping("/layoutSpecs")
     public ApiResponse<List<TypesettingLayoutSpecVO>> listLayoutSpecs(
-            @Valid @RequestBody LayoutConfirmRequest request) {
+            @Valid @RequestBody LayoutConfirmRequest request,
+            @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
+            String authenticatedManufacturerMetaId) {
+        if (authenticatedManufacturerMetaId != null && StringUtils.isNotBlank(request.getManufacturerMetaId())
+                && !authenticatedManufacturerMetaId.equals(request.getManufacturerMetaId().trim())) {
+            throw new IllegalArgumentException("只能查询本工厂的排版规格");
+        }
         return ApiResponse.success(appTypesettingService.listLayoutSpecs(request));
     }
 

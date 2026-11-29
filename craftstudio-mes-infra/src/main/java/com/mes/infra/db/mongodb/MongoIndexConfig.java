@@ -1,6 +1,7 @@
 package com.mes.infra.db.mongodb;
 
 import com.mes.infra.dal.delivery.packagingBox.po.PackagingBoxPo;
+import com.mes.infra.dal.manufacurer.typesetting.po.LayoutSpecPo;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Configuration;
@@ -37,6 +38,12 @@ public class MongoIndexConfig {
         ensureOrderItemIndexes();
         ensureProductionPieceIndexes();
         ensureTypesettingIndexes();
+        mongoTemplate.indexOps(LayoutSpecPo.class)
+                .createIndex(new Index()
+                        .on("manufacturerBindings.manufacturerMetaId", Sort.Direction.ASC)
+                        .on("useType", Sort.Direction.ASC)
+                        .on("deleteAt", Sort.Direction.ASC)
+                        .named("idx_layout_spec_manufacturer_use_type"));
     }
 
     private void ensureOrderItemIndexes() {

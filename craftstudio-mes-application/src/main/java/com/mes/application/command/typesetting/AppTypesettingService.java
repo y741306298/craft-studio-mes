@@ -55,6 +55,7 @@ import com.mes.domain.manufacturer.productionPiece.entity.MirrorConfig;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.entity.PieceQuantityTransfer;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
+import com.mes.domain.manufacturer.typesetting.entity.LayoutSpec;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingContainerWidthInset;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
@@ -63,6 +64,7 @@ import com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingSequenceUsageType;
+import com.mes.domain.manufacturer.typesetting.service.LayoutSpecService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingContainerWidthInsetService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingPrintTaskService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
@@ -154,32 +156,6 @@ public class AppTypesettingService {
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_STANDARD_MM = 28;
     private static final TypesettingLayoutSpecVO DEFAULT_DEVELOPED_SIZE_LAYOUT_SPEC =
             new TypesettingLayoutSpecVO("1200*50000", 1200, 50000);
-    private static final List<TypesettingLayoutSpecVO> DEFAULT_LAYOUT_SPECS = List.of(
-            new TypesettingLayoutSpecVO("900*2440", 900, 2440),
-            new TypesettingLayoutSpecVO("1050*2440", 1050, 2440),
-            new TypesettingLayoutSpecVO("1220*2440", 1220, 2440),
-            new TypesettingLayoutSpecVO("1200*2400", 1200, 2400),
-            new TypesettingLayoutSpecVO("920*2440", 920, 2440),
-            new TypesettingLayoutSpecVO("1020*2440", 1020, 2440),
-            new TypesettingLayoutSpecVO("1070*2440", 1070, 2440),
-            new TypesettingLayoutSpecVO("920*2000", 920, 2000),
-            new TypesettingLayoutSpecVO("1070*2000", 1070, 2000),
-            new TypesettingLayoutSpecVO("920*1540", 920, 1540),
-            new TypesettingLayoutSpecVO("1220*1540", 1220, 1540),
-            new TypesettingLayoutSpecVO("1520*1500", 1520, 1500)
-    );
-
-    private static final List<TypesettingLayoutSpecVO> SPECIAL_DEFAULT_LAYOUT_SPECS = List.of(
-            new TypesettingLayoutSpecVO("900*2440", 900, 2440),
-            new TypesettingLayoutSpecVO("1050*2440", 1050, 2440),
-            new TypesettingLayoutSpecVO("1200*2400", 1200, 2400),
-            new TypesettingLayoutSpecVO("920*2440", 920, 2440),
-            new TypesettingLayoutSpecVO("1020*2440", 1020, 2440),
-            new TypesettingLayoutSpecVO("1070*2440", 1070, 2440),
-            new TypesettingLayoutSpecVO("1220*2440", 1220, 2440),
-            new TypesettingLayoutSpecVO("920*2000", 920, 2000),
-            new TypesettingLayoutSpecVO("1070*2000", 1070, 2000)
-    );
     /**
      * layoutMode -> builder 的运行时映射表。
      * 在容器初始化完成后由 initLayoutModeBuilders 填充。
@@ -192,6 +168,8 @@ public class AppTypesettingService {
     private TypesettingService domainTypesettingService;
     @Autowired
     private TypesettingContainerWidthInsetService containerWidthInsetService;
+    @Autowired
+    private LayoutSpecService layoutSpecService;
     @Autowired
     private ProductionPieceService productionPieceService;
     @Autowired
@@ -690,7 +668,7 @@ public class AppTypesettingService {
      * 查询排版规格。
      * <p>
      * 入参仅依赖待排版 cell：同批 cell 必须使用同一种材料；存在覆板工艺时，同批 cell 必须都包含覆板工艺。
-     * 覆板且全部为零件时使用默认规格，其余场景按材料展开尺寸查询规格。
+     * 覆板且全部为零件时使用工厂已启用的覆板规格，其余场景按材料展开尺寸查询规格。
      */
     public List<TypesettingLayoutSpecVO> listLayoutSpecs(LayoutConfirmRequest request) {
         List<TypesettingProductionPieceVO> typesettingCells = request == null ? null : request.getTypesettingCells();
@@ -705,26 +683,21 @@ public class AppTypesettingService {
         String materialId = resolveSameMaterialId(typesettingCells);
         String rmfId = resolveRequestManufacturerMetaId(request);
         boolean hasCoverBoard = typesettingCells.stream().anyMatch(this::hasCoverBoardNode);
-        List<TypesettingLayoutSpecVO> layoutSpecs;
         if (hasCoverBoard) {
             for (TypesettingProductionPieceVO cell : typesettingCells) {
                 if (!hasCoverBoardNode(cell)) {
                     throw new IllegalArgumentException(buildCoverBoardMissingMessage(cell));
                 }
             }
-            boolean allParts = typesettingCells.stream()
-                    .allMatch(cell -> cell != null && TypesettingSourceType.PART.getCode().equals(cell.getSourceType()));
-            layoutSpecs = allParts
-                    ? DEFAULT_LAYOUT_SPECS
-                    : listLayoutSpecsByMaterialId(materialId, rmfId);
-            if (request.getManufacturerMetaId().equals("6a26a93758a9abfcdc66d93c")){
-                layoutSpecs = allParts
-                        ? SPECIAL_DEFAULT_LAYOUT_SPECS
-                        : listLayoutSpecsByMaterialId(materialId, rmfId);
-            }
-        } else {
-            layoutSpecs = listLayoutSpecsByMaterialId(materialId, rmfId);
         }
+        boolean useCoverBoardSpecs = hasCoverBoard && typesettingCells.stream()
+                .allMatch(cell -> TypesettingSourceType.PART.getCode().equals(cell.getSourceType()));
+        List<TypesettingLayoutSpecVO> layoutSpecs = useCoverBoardSpecs
+                ? layoutSpecService.listBindings(rmfId, LayoutSpec.COVER_BOARD_USE_TYPE, true).stream()
+                        .map(item -> item.layoutSpec())
+                        .map(spec -> new TypesettingLayoutSpecVO(spec.getName(), spec.getWidth(), spec.getHeight()))
+                        .toList()
+                : listLayoutSpecsByMaterialId(materialId, rmfId);
 
         // 首次排版中任意一个 cell 包含“双面对裱”或“覆双面”工艺时，需要限制规格高度并去重；
         // 二次排版已有印版规格，不再重置高度。
@@ -861,7 +834,8 @@ public class AppTypesettingService {
             Integer width = layoutSpec.getWidth();
             Integer height = layoutSpec.getHeight() > maxHeight ? maxHeight : layoutSpec.getHeight();
             String name = width + "*" + height;
-            layoutSpecMap.putIfAbsent(name, new TypesettingLayoutSpecVO(name, width, height));
+            layoutSpecMap.putIfAbsent(name, height.equals(layoutSpec.getHeight())
+                    ? layoutSpec : new TypesettingLayoutSpecVO(name, width, height));
         }
         return new ArrayList<>(layoutSpecMap.values());
     }
@@ -928,13 +902,6 @@ public class AppTypesettingService {
     private boolean isDevelopedSizeNotFoundException(RuntimeException e) {
         String message = e.getMessage();
         return message != null && message.contains("获取材料展开尺寸失败") && message.contains("不存在");
-    }
-
-    /**
-     * 查询默认排版规格
-     */
-    public List<TypesettingLayoutSpecVO> listDefaultLayoutSpecs() {
-        return DEFAULT_LAYOUT_SPECS;
     }
 
     private Integer toLayoutSpecSize(Double size) {

@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets;
 @Component
 public class ManufacturerSideAuthInterceptor implements HandlerInterceptor {
 
+    public static final String MANUFACTURER_META_ID_ATTRIBUTE = "mes.auth.manufacturerMetaId";
     private static final String BEARER_PREFIX = "Bearer ";
 
     @Value("${mes.auth.default-authorization:Bearer craftstudio-mes-default}")
@@ -51,7 +52,8 @@ public class ManufacturerSideAuthInterceptor implements HandlerInterceptor {
         }
 
         try {
-            appLoginService.getManufacturerMetaIdByToken(token);
+            String manufacturerMetaId = appLoginService.getManufacturerMetaIdByToken(token);
+            request.setAttribute(MANUFACTURER_META_ID_ATTRIBUTE, manufacturerMetaId);
         } catch (BusinessNotAllowException ex) {
             writeUnauthorizedResponse(request, response, "登录已失效，请重新登录");
             return false;
