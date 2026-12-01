@@ -26,6 +26,7 @@ public class GraphicsGenerationResponse {
         private String unit;
         private String downloadPath;
         private String objectName;
+        private String ossUrl;
         private java.util.Map<String, String> assets;
     }
 }

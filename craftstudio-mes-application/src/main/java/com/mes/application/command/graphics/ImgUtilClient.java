@@ -62,9 +62,13 @@ public class ImgUtilClient {
     }
     public RemoteImage render(String workflow,String operation,Map<String,Object> parameters){
         JSONObject job=task(workflow,operation,parameters),artifact=job.getJSONObject("artifact");
+        return new RemoteImage(job.getString("taskId"), configuredOssUrl(artifact), artifact.getIntValue("width"), artifact.getIntValue("height"));
+    }
+
+    private String configuredOssUrl(JSONObject artifact) {
         String object=artifact.getString("objectName");
         if(object==null || object.isBlank() || artifactBase.isBlank())throw new IllegalStateException("MES 接入需开启 imgUtil OSS 并配置 graphics.imgutil.artifact-base-url");
-        return new RemoteImage(job.getString("taskId"),artifactBase+"/"+object,artifact.getIntValue("width"),artifact.getIntValue("height"));
+        return artifactBase + "/" + object;
     }
     public RemotePieceGraphics splicePiece(String workflow, Map<String,Object> parameters) {
         if (artifactBase.isBlank()) throw new IllegalStateException("请配置 graphics.imgutil.artifact-base-url");
@@ -108,7 +112,12 @@ public class ImgUtilClient {
         }
     }
 
-    public String saveSvg(String workflow,byte[] content){return render(workflow,"SVG_SAVE",Map.of("source",new String(content,StandardCharsets.UTF_8))).url();}
+    public String saveSvg(String workflow, byte[] content) {
+        JSONObject artifact = task(workflow, "SVG_SAVE", Map.of("source", new String(content, StandardCharsets.UTF_8)))
+                .getJSONObject("artifact");
+        String ossUrl = artifact.getString("ossUrl");
+        return ossUrl == null || ossUrl.isBlank() ? configuredOssUrl(artifact) : ossUrl;
+    }
     private String id(String workflow,String operation,Map<String,Object> parameters){
         try{
             Object canonical=canonical(JSON.parse(JSON.toJSONString(parameters)));
