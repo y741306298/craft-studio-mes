@@ -328,7 +328,11 @@ public class AlgorithmCoreApiService {
         }
         JSONObject customValueJson = (JSONObject) JSON.toJSON(callbackCustomValue);
         return AlgorithmCoreApiCallType.fromValue(type)
-                .map(callType -> customValueJson.getString(callType.getSourceIdField()))
+                .map(callType -> {
+                    String sourceId = customValueJson.getString(callType.getSourceIdField());
+                    return callType == AlgorithmCoreApiCallType.GENERATE_FORME_ASYNC && sourceId != null
+                            ? sourceId.split("#", 2)[0] : sourceId;
+                })
                 .orElse(null);
     }
 

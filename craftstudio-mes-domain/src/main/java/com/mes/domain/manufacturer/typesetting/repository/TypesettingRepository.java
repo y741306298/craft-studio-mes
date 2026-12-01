@@ -11,6 +11,13 @@ import java.util.List;
 public interface TypesettingRepository extends BaseRepository<TypesettingInfo> {
     List<TypesettingInfo> findByStatusesAndCreateTime(Collection<String> statuses, Date startTime, Date endTime);
 
+    boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus,
+                                String status, String workflowId);
+
+    void restoreConfirmation(String id, String workflowId, String previousStatus, String reason);
+
+    void restoreUnsubmittedConfirmations(String workflowId, String reason);
+
     void batchUpdateCallbackFailure(Collection<String> ids, String status, String remark);
 
     boolean compareAndSetPrintReport(String id, Integer expectedLeaveQuantity, int leaveQuantity,

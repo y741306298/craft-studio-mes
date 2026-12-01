@@ -9,6 +9,7 @@ import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.dto.req.typesetting.ToLayoutRequest;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.order.orderInfo.service.*;
 import com.mes.domain.shared.graphics.GraphicsWorkflow;
@@ -30,12 +31,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class GraphicsAdmissionHttpTest {
     private final GraphicsWorkflowRepository repository=mock(GraphicsWorkflowRepository.class);
     private final AppTypesettingService app=mock(AppTypesettingService.class);
+    private final TypesettingService layouts = mock(TypesettingService.class);
     private GraphicsWorkflowService workflows;
     private MockMvc mvc;
     private String request;
     @BeforeEach @SuppressWarnings("unchecked") void setup() {
         ObjectProvider<AppTypesettingService> provider=mock(ObjectProvider.class);when(provider.getObject()).thenReturn(app);
-        var layouts=mock(TypesettingService.class);var info=new TypesettingInfo();info.setId("layout");info.setManufacturerMetaId("factory");when(layouts.findById("layout")).thenReturn(info);
+        var info=new TypesettingInfo();info.setId("layout");info.setManufacturerMetaId("factory");when(layouts.findById("layout")).thenReturn(info);
         workflows=new GraphicsWorkflowService(repository,mock(ImgUtilClient.class),provider,mock(ObjectProvider.class),mock(ObjectProvider.class),mock(OrderItemService.class),layouts,mock(ProductionPieceService.class),mock(OrderInfoService.class),1);
         var factory=new AspectJProxyFactory(app);factory.setProxyTargetClass(true);factory.addAspect(new GraphicsWorkflowAspect(workflows));
         var controller=new TypesettingController();ReflectionTestUtils.setField(controller,"appTypesettingService",factory.getProxy());
@@ -72,6 +74,56 @@ class GraphicsAdmissionHttpTest {
         }
         verify(repository,never()).insert(anyString(),anyString(),anyString(),anyString(),anyString(),anyString());
     }
+    @Test void confirmsAndDispatchesOnlyAfterTheBusinessStatusIsReserved() throws Exception {
+        for (boolean printing : List.of(false, true)) {
+            clearInvocations(layouts, repository);
+            TypesettingStatus progress = printing ? TypesettingStatus.DISPATCH_IN_PROGRESS
+                    : TypesettingStatus.CONFIRM_IN_PROGRESS;
+            String method = printing ? "confirmPrint" : "confirmLayout";
+            String kind = printing ? "CONFIRM_PRINT" : "CONFIRM_LAYOUT";
+            String json = printing ? "{\"id\":\"layout\",\"deviceCode\":\"device\"}" : "{\"id\":\"layout\"}";
+            when(repository.prepareConfirmation(anyString(), eq("factory"), eq(kind), eq("layout"), anyString(), anyString()))
+                    .thenAnswer(invocation -> new GraphicsWorkflow(invocation.getArgument(0), "factory",
+                            kind, "layout", "PREPARING", invocation.getArgument(4), null, null, new Date(), new Date(), null));
+            when(layouts.reserveConfirmation(eq("layout"), eq("factory"), eq(progress), anyString())).thenReturn(true);
+            when(repository.publishConfirmation(anyString())).thenAnswer(invocation -> new GraphicsWorkflow(
+                    invocation.getArgument(0), "factory", kind, "layout", "QUEUED", json, null, null, new Date(), new Date(), null));
+
+            mvc.perform(post("/api/manufacturerSide/typesetting/" + method).contentType("application/json").content(json))
+                    .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.status").value("QUEUED"));
+            var order = inOrder(repository, layouts);
+            order.verify(repository).prepareConfirmation(anyString(), eq("factory"), eq(kind), eq("layout"), anyString(), anyString());
+            order.verify(layouts).reserveConfirmation(eq("layout"), eq("factory"), eq(progress), anyString());
+            order.verify(repository).publishConfirmation(anyString());
+        }
+        verify(app, never()).confirmLayout(any());
+        verify(app, never()).confirmPrint(any());
+    }
+
+    @Test void aPartialBatchReservationCancelsAdmissionAndRestoresItsOwnedRecords() throws Exception {
+        var other = new TypesettingInfo();
+        other.setId("other");
+        other.setManufacturerMetaId("factory");
+        when(layouts.findById("other")).thenReturn(other);
+        when(repository.prepareConfirmation(anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(invocation -> new GraphicsWorkflow(invocation.getArgument(0), "factory",
+                        "BATCH_LAYOUT", "batch", "PREPARING", invocation.getArgument(4), null, null, new Date(), new Date(), null));
+        when(layouts.reserveConfirmation(eq("layout"), eq("factory"), eq(TypesettingStatus.CONFIRM_IN_PROGRESS), anyString()))
+                .thenReturn(true);
+        when(repository.cancelConfirmationPreparation(anyString(), anyString())).thenReturn(true);
+
+        mvc.perform(post("/api/manufacturerSide/typesetting/confirmLayout/batch").contentType("application/json")
+                        .content("{\"typesettingInfos\":[{\"id\":\"layout\"},{\"id\":\"other\"}]}"))
+                .andExpect(status().isConflict());
+        var order = inOrder(repository, layouts);
+        order.verify(layouts).reserveConfirmation(eq("layout"), eq("factory"), eq(TypesettingStatus.CONFIRM_IN_PROGRESS), anyString());
+        order.verify(layouts).reserveConfirmation(eq("other"), eq("factory"), eq(TypesettingStatus.CONFIRM_IN_PROGRESS), anyString());
+        order.verify(repository).cancelConfirmationPreparation(anyString(), anyString());
+        order.verify(layouts).restoreUnsubmittedConfirmations(anyString(), anyString());
+        order.verify(repository).finishCancelledConfirmation(anyString());
+        verify(repository, never()).publishConfirmation(anyString());
+    }
+
     @Test void knownFailedReplayReturnsHttp409WithOriginalTaskIdAndReason() throws Exception {
         String payload=JSON.toJSONString(JSON.parseObject(request,ToLayoutRequest.class).toLayoutConfirmRequest());
         when(repository.findByDedupKey(anyString())).thenReturn(new GraphicsWorkflow("failed-task","factory","TO_LAYOUT","batch","FAILED",payload,null,"尺寸超限",new Date(),new Date(),null));

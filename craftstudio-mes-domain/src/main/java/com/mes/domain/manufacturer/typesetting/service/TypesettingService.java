@@ -498,6 +498,25 @@ public class TypesettingService {
         typesettingRepository.update(typesettingInfo);
     }
 
+    public boolean reserveConfirmation(String id, String manufacturerMetaId, TypesettingStatus status, String workflowId) {
+        return reserveConfirmation(id, manufacturerMetaId, TypesettingStatus.CONFIRMING.getCode(), status.getCode(), workflowId);
+    }
+
+    public boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String status,
+                                       String workflowId) {
+        return typesettingRepository.reserveConfirmation(id, manufacturerMetaId, previousStatus, status, workflowId);
+    }
+
+    public void restoreConfirmation(TypesettingInfo info, String workflowId, String reason) {
+        if (info != null && workflowId != null && workflowId.equals(info.getConfirmationWorkflowId())) {
+            typesettingRepository.restoreConfirmation(info.getId(), workflowId, info.getConfirmationPreviousStatus(), reason);
+        }
+    }
+
+    public void restoreUnsubmittedConfirmations(String workflowId, String reason) {
+        typesettingRepository.restoreUnsubmittedConfirmations(workflowId, reason);
+    }
+
     /**
      * 按当前剩余数量原子更新打印报备，避免并发或重试请求重复扣减和划转工件数量。
      */

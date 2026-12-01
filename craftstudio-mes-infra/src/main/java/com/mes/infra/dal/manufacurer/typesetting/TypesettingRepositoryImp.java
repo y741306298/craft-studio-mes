@@ -232,6 +232,49 @@ public class TypesettingRepositoryImp extends BaseRepositoryImp<TypesettingInfo,
     }
 
     @Override
+    public boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus,
+                                       String status, String workflowId) {
+        Criteria criteria = Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId)
+                .and("status").is(previousStatus).and("confirmationWorkflowId").is(null);
+        Update update = new Update().set("status", status).set("confirmationWorkflowId", workflowId)
+                .set("confirmationPreviousStatus", previousStatus).unset("remark").set("updateTime", new Date());
+        return mongoTemplate.updateFirst(new SoftDeleteQuery(criteria), update, poClass()).getModifiedCount() == 1;
+    }
+
+    @Override
+    public void restoreConfirmation(String id, String workflowId, String previousStatus, String reason) {
+        Criteria criteria = confirmationOwnedBy(workflowId).and("_id").is(id);
+        mongoTemplate.updateFirst(new SoftDeleteQuery(criteria), restoreUpdate(previousStatus, reason), poClass());
+    }
+
+    @Override
+    public void restoreUnsubmittedConfirmations(String workflowId, String reason) {
+        Query query = new SoftDeleteQuery(unsubmittedConfirmationOwnedBy(workflowId))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("confirmationPreviousStatus");
+        for (TypesettingPo record : mongoTemplate.find(query, poClass())) {
+            String previousStatus = StringUtils.defaultIfBlank(record.getConfirmationPreviousStatus(),
+                    TypesettingStatus.CONFIRMING.getCode());
+            Criteria criteria = unsubmittedConfirmationOwnedBy(workflowId).and("_id").is(record.getId());
+            mongoTemplate.updateFirst(new SoftDeleteQuery(criteria), restoreUpdate(previousStatus, reason), poClass());
+        }
+    }
+
+    private Criteria unsubmittedConfirmationOwnedBy(String workflowId) {
+        return confirmationOwnedBy(workflowId).and("remark").not().regex("^FORME_OP:");
+    }
+
+    private Criteria confirmationOwnedBy(String workflowId) {
+        return Criteria.where("confirmationWorkflowId").is(workflowId).and("status").in(
+                TypesettingStatus.CONFIRM_IN_PROGRESS.getCode(), TypesettingStatus.DISPATCH_IN_PROGRESS.getCode());
+    }
+
+    private Update restoreUpdate(String previousStatus, String reason) {
+        return new Update().set("status", previousStatus).set("remark", reason)
+                .unset("confirmationWorkflowId").unset("confirmationPreviousStatus").set("updateTime", new Date());
+    }
+
+    @Override
     public Class<TypesettingPo> poClass() {
         return TypesettingPo.class;
     }

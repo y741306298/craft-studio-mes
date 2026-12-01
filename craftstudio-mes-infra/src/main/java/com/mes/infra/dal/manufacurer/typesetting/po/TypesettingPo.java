@@ -27,6 +27,8 @@ public class TypesettingPo extends BasePO<TypesettingInfo> {
     private List<String> materialConfigs;
     private String processingFlow;
     private String status;
+    private String confirmationWorkflowId;
+    private String confirmationPreviousStatus;
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;
@@ -63,6 +65,8 @@ public class TypesettingPo extends BasePO<TypesettingInfo> {
         typesettingInfo.setMaterialConfigs(this.materialConfigs);
         typesettingInfo.setProcessingFlow(this.processingFlow);
         typesettingInfo.setStatus(this.status);
+        typesettingInfo.setConfirmationWorkflowId(this.confirmationWorkflowId);
+        typesettingInfo.setConfirmationPreviousStatus(this.confirmationPreviousStatus);
         typesettingInfo.setIsUrgent(this.isUrgent);
         typesettingInfo.setQuantity(this.quantity);
         typesettingInfo.setLeaveQuantity(this.leaveQuantity);
@@ -97,6 +101,8 @@ public class TypesettingPo extends BasePO<TypesettingInfo> {
         this.materialConfigs = _do.getMaterialConfigs();
         this.processingFlow = _do.getProcessingFlow();
         this.status = _do.getStatus();
+        this.confirmationWorkflowId = _do.getConfirmationWorkflowId();
+        this.confirmationPreviousStatus = _do.getConfirmationPreviousStatus();
         this.isUrgent = _do.getIsUrgent();
         this.quantity = _do.getQuantity();
         this.leaveQuantity = _do.getLeaveQuantity();

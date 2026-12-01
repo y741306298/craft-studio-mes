@@ -1,6 +1,9 @@
 package com.mes.infra.dal.graphics;
 
 import com.mongodb.client.*;
+import com.mes.infra.dal.manufacurer.typesetting.TypesettingRepositoryImp;
+import org.bson.Document;
+import org.springframework.test.util.ReflectionTestUtils;
 import de.bwaldvogel.mongo.MongoServer;
 import de.bwaldvogel.mongo.backend.memory.MemoryBackend;
 import org.junit.jupiter.api.*;
@@ -38,6 +41,41 @@ class GraphicsWorkflowRepositoryTest {
         assertEquals("success",new GraphicsWorkflowRepository(mongo).findByDedupKey("new-key").id());
         assertNull(repository.findByDedupKey("unknown"));
     }
+    @Test void confirmationIsClaimableOnlyAfterItsReservationIsPublished() {
+        var job = repository.prepareConfirmation("confirmation", "factory", "CONFIRM_LAYOUT", "layout", "{}", "key");
+        assertEquals("PREPARING", job.status());
+        assertNull(repository.claim("worker"));
+        assertEquals("QUEUED", repository.publishConfirmation(job.id()).status());
+        assertEquals(job.id(), repository.claim("worker").id());
+    }
+
+    @Test void reservationAndRollbackAreOwnedByTheSameWorkflow() {
+        var layouts = new TypesettingRepositoryImp();
+        ReflectionTestUtils.setField(layouts, "mongoTemplate", mongo);
+        for (String id : List.of("unsubmitted", "submitted")) {
+            mongo.insert(new Document("_id", id).append("manufacturerMetaId", "factory")
+                    .append("status", "confirming"), "typesetting");
+            assertTrue(layouts.reserveConfirmation(id, "factory", "confirming", "dispatch_in_progress", "owner"));
+            assertFalse(layouts.reserveConfirmation(id, "factory", "confirming", "confirm_in_progress", "other"));
+        }
+        assertTrue(layouts.findByStatusesFromPrimary("factory", List.of("confirming", "failed"), null).isEmpty());
+        mongo.updateFirst(Query.query(Criteria.where("_id").is("submitted")),
+                new Update().set("remark", "FORME_OP:PRINT:device"), "typesetting");
+        layouts.restoreUnsubmittedConfirmations("other", "stale");
+        assertEquals("dispatch_in_progress", layouts.findById("unsubmitted").getStatus());
+        layouts.restoreUnsubmittedConfirmations("owner", "graphics failed");
+        assertEquals("confirming", layouts.findById("unsubmitted").getStatus());
+        assertEquals("graphics failed", layouts.findById("unsubmitted").getRemark());
+        assertEquals(List.of("unsubmitted"), layouts.findByStatusesFromPrimary("factory", List.of("confirming", "failed"), null)
+                .stream().map(info -> info.getId()).toList());
+        assertNull(layouts.findById("unsubmitted").getConfirmationWorkflowId());
+        assertEquals("dispatch_in_progress", layouts.findById("submitted").getStatus());
+        layouts.restoreConfirmation("submitted", "other", "confirming", "stale callback");
+        assertEquals("dispatch_in_progress", layouts.findById("submitted").getStatus());
+        layouts.restoreConfirmation("submitted", "owner", "confirming", "forme failed");
+        assertEquals("confirming", layouts.findById("submitted").getStatus());
+    }
+
     @Test void callbackInboxIsDurableIdempotentAndRejectsForeignOrChangedResults(){
         var inbox=new GraphicsCallbackInbox(mongo);inbox.indexes();inbox.expect("task","workflow");
         assertNull(inbox.completed("task"));

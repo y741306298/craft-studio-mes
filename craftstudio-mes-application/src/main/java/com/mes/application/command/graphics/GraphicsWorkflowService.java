@@ -10,6 +10,7 @@ import com.mes.application.dto.req.productionpiece.*;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.enums.OrderStatus;
@@ -79,10 +80,67 @@ public class GraphicsWorkflowService {
             }
         }
         validateBeforeSubmit(kind, p);
+        if (isConfirmation(kind)) {
+            return submitConfirmation(kind, tenant, business, payload, dedup, p, batchField);
+        }
         return checkedReplay(repository.insert(UUID.randomUUID().toString(),tenant,kind,business,payload,dedup), payload);
     }
+
+    private boolean isConfirmation(String kind) {
+        return switch (kind) {
+            case "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT" -> true;
+            default -> false;
+        };
+    }
+
+    private GraphicsWorkflow submitConfirmation(String kind, String tenant, String business, String payload,
+                                                String dedup, JSONObject input, String batchField) {
+        String workflowId = UUID.randomUUID().toString();
+        GraphicsWorkflow job = repository.prepareConfirmation(workflowId, tenant, kind, business, payload, dedup);
+        if (!workflowId.equals(job.id())) {
+            return checkedReplay(job, payload);
+        }
+
+        TypesettingStatus progress = kind.endsWith("PRINT")
+                ? TypesettingStatus.DISPATCH_IN_PROGRESS : TypesettingStatus.CONFIRM_IN_PROGRESS;
+        List<String> ids = batchField == null ? List.of(input.getString("id"))
+                : input.getJSONArray(batchField).stream().map(row -> ((JSONObject) row).getString("id")).toList();
+        try {
+            for (String id : ids) {
+                if (!layouts.reserveConfirmation(id, tenant, progress, workflowId)) {
+                    throw new GraphicsWorkflowException(409, "印版状态已变化，无法确认或下发：" + id);
+                }
+            }
+            return repository.publishConfirmation(workflowId);
+        } catch (RuntimeException e) {
+            String reason = e.getMessage() == null ? "接收图形确认工作流失败" : e.getMessage();
+            try {
+                if (repository.cancelConfirmationPreparation(workflowId, reason)) {
+                    cancelConfirmation(workflowId, reason);
+                } else {
+                    GraphicsWorkflow current = repository.find(workflowId, tenant);
+                    if (current != null && Set.of("CANCELLING", "FAILED").contains(current.status())) {
+                        // Expiration may have started compensation while this request still held an in-flight write.
+                        layouts.restoreUnsubmittedConfirmations(workflowId, reason);
+                    }
+                }
+            } catch (RuntimeException cleanupError) {
+                e.addSuppressed(cleanupError);
+            }
+            throw e;
+        }
+    }
+
+    private void cancelConfirmation(String workflowId, String reason) {
+        layouts.restoreUnsubmittedConfirmations(workflowId, reason);
+        repository.finishCancelledConfirmation(workflowId);
+    }
+
     private GraphicsWorkflow checkedReplay(GraphicsWorkflow job, String payload) {
         if(!job.payload().equals(payload))throw new GraphicsWorkflowException(409,"图形请求编号已绑定不同参数");
+        if ("PREPARING".equals(job.status()) || "CANCELLING".equals(job.status())) {
+            throw new GraphicsWorkflowException(409, "图形确认工作流正在接收或回退，请稍后重试");
+        }
         if (!Set.of("PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK").contains(job.kind())
                 && Set.of("FAILED", "RECOVERY_REQUIRED").contains(job.status())) {
             throw new GraphicsWorkflowException(409,"图形工作流 " + job.id() + " " + job.status() + ": " + job.error() + "；请核对业务状态后使用重试接口");
@@ -119,10 +177,30 @@ public class GraphicsWorkflowService {
             try{job=repository.claim(owner);}catch(Exception e){slots.release();log.error("领取图形工作流失败",e);return;}
             if(job==null){slots.release();return;}
             active.add(job.id());
-            try{executor.execute(()->execute(job));}catch(RejectedExecutionException e){active.remove(job.id());slots.release();repository.finish(job.id(),owner,null,"服务正在停止，请重试");return;}
+            try{executor.execute(()->execute(job));}catch(RejectedExecutionException e){active.remove(job.id());slots.release();finishFailure(job,null,"服务正在停止，请重试");return;}
         }
     }
-    @Scheduled(fixedDelay=15000) public void heartbeat(){repository.heartbeat(owner,active);repository.failAbandoned();}
+    @Scheduled(fixedDelay=15000)
+    public void heartbeat() {
+        repository.heartbeat(owner, active);
+        repository.failAbandoned();
+        for (GraphicsWorkflow job : repository.findCancelledConfirmations()) {
+            cancelConfirmation(job.id(), job.error());
+        }
+        for (GraphicsWorkflow job : repository.findUnsubmittedRecoveries()) {
+            if (isConfirmation(job.kind())) {
+                layouts.restoreUnsubmittedConfirmations(job.id(), job.error());
+            }
+            repository.finishUnsubmittedRecovery(job.id());
+        }
+    }
+
+    private void finishFailure(GraphicsWorkflow job, String result, String reason) {
+        if (isConfirmation(job.kind())) {
+            layouts.restoreUnsubmittedConfirmations(job.id(), reason);
+        }
+        repository.finish(job.id(), owner, result, reason);
+    }
     private void execute(GraphicsWorkflow job){
         try{
             RemoteGraphics.enter(client,job.id());
@@ -158,10 +236,10 @@ public class GraphicsWorkflowService {
             };
             Object encoded=result==null?null:JSON.parse(JSON.toJSONString(result));
             if(encoded instanceof JSONObject value && Boolean.FALSE.equals(value.getBoolean("success"))){
-                repository.finish(job.id(),owner,JSON.toJSONString(result),value.getString("message") == null ? "业务执行失败" : value.getString("message"));return;
+                finishFailure(job, JSON.toJSONString(result), value.getString("message") == null ? "业务执行失败" : value.getString("message"));return;
             }
             if(encoded instanceof JSONArray batch && batch.stream().anyMatch(v->v instanceof JSONObject row && Boolean.FALSE.equals(row.getBoolean("success")))){
-                repository.finish(job.id(),owner,JSON.toJSONString(result),"批量任务存在失败项，请查看逐项 result 后重试失败项");return;
+                finishFailure(job, JSON.toJSONString(result), "批量任务存在失败项，请查看逐项 result 后重试失败项");return;
             }
             repository.finish(job.id(),owner,JSON.toJSONString(result),null);
         }catch(Exception e){
@@ -171,7 +249,7 @@ public class GraphicsWorkflowService {
                 JSONObject p=JSON.parseObject(job.payload());var item=items.findByOrderItemId(p.getString("orderItemId"));
                 if(item!=null && !OrderStatus.RETURNED.equals(item.getStatus()) && Objects.equals(item.getPreprocessRequestId(),p.getString("preprocessRequestId")))items.markAsFailed(item.getOrderItemId(),message);
             }
-            repository.finish(job.id(),owner,null,message);
+            finishFailure(job, null, message);
         }
         finally{RemoteGraphics.exit();active.remove(job.id());slots.release();}
     }

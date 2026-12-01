@@ -11,6 +11,10 @@ public final class RemoteGraphics {
     private record Scope(ImgUtilClient client, String workflowId, Runnable beforeFirstTask) {}
     private static final ThreadLocal<Scope> CURRENT=new ThreadLocal<>();
     public static boolean active(){return CURRENT.get()!=null;}
+    public static String workflowId() {
+        Scope scope = CURRENT.get();
+        return scope == null ? null : scope.workflowId();
+    }
     public static void enter(ImgUtilClient client,String id){if(active())throw new IllegalStateException("图形上下文重复进入");CURRENT.set(new Scope(client,id,null));}
     public static void exit(){CURRENT.remove();}
 

@@ -70,6 +70,8 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 
 注意区分 HTTP 状态 202、MES 响应包装 code=200、data.success=true：此时只代表接收成功。新增 data.accepted=true 和 data.status=QUEUED/RUNNING 明确表示尚未完成；前端必须继续查询 graphicsTaskId，不能立即提示“已完成排版/已下发打印”。兼容原 code=200 包装，最终业务结果以工作流 status/result/error 为准；查询接口 HTTP 200 仅表示查询成功。
 
+确认排版和确认打印在 HTTP 202 前分别把印版写为 `confirm_in_progress`（确认中）和 `dispatch_in_progress`（下发中）。批量确认会在全部目标印版写入状态后才让后台领取父工作流。制版准备、提交或算法回调明确失败时，恢复对应印版的原状态，并在 `remark` 保留原因。回调自定义 ID 使用 `<印版记录ID>#<工作流ID>`，算法服务应原样透传。后台失联时会恢复尚未进入制版提交的记录，已进入提交的记录按 `RECOVERY_REQUIRED` 核对后处理。打印交接期间发生异常且设备任务或数量可能已写入时，印版记录为 `failed` 并保留核对信息。
+
 入队前已统一执行只读业务预检：toLayout 的来源/数量/工厂归属、材料/工艺一致性、容器内缩及零件能否放入所选规格；确认排版/打印的记录、状态、模式、SVG/尺寸及设备存在性；重做的正数数量、零件存在性及待排版节点。批量请求先校验所有条目，任一已知错误都返回 HTTP 400，不创建父工作流。预检不占用数量、不写 Redis、不生成图形或提交算法；使用副本计算内缩，不改变原请求。后台执行仍在原锁内重新校验，排队后数据变化、绘图或算法故障仍会导致后续 FAILED。
 
 同一 X-Graphics-Request-Id 的已有任务优先于重新校验：QUEUED/RUNNING 返回原编号和 HTTP 202；SUCCEEDED 返回原编号、status=SUCCEEDED 和 HTTP 200；FAILED/RECOVERY_REQUIRED 返回 HTTP 409，message 含原任务编号和失败原因，不再包装为接收成功。失败重试走专用 retry 接口，重试前仍需核对已发生的业务写入。

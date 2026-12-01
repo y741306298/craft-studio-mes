@@ -1,6 +1,7 @@
 package com.mes.infra.dal.graphics;
 
 import com.mes.domain.shared.graphics.GraphicsWorkflow;
+import com.mongodb.ReadPreference;
 import jakarta.annotation.PostConstruct;
 import org.bson.Document;
 import org.springframework.dao.DuplicateKeyException;
@@ -24,12 +25,63 @@ public class GraphicsWorkflowRepository {
         mongo.indexOps(COLLECTION).ensureIndex(new Index().on("manufacturerMetaId",Sort.Direction.ASC).on("businessId",Sort.Direction.ASC));
     }
     public GraphicsWorkflow insert(String id,String tenant,String kind,String business,String payload,String dedup){
-        Date now=new Date();
-        Document doc=new Document("_id",id).append("manufacturerMetaId",tenant).append("kind",kind).append("businessId",business).append("status","QUEUED").append("payload",payload).append("dedupKey",dedup).append("createdAt",now).append("updatedAt",now);
-        try{mongo.insert(doc,COLLECTION);return view(doc);}catch(DuplicateKeyException e){return view(mongo.findOne(Query.query(Criteria.where("dedupKey").is(dedup)),Document.class,COLLECTION));}
+        return insert(id, tenant, kind, business, payload, dedup, "QUEUED");
     }
+
+    public GraphicsWorkflow prepareConfirmation(String id, String tenant, String kind, String business,
+                                                String payload, String dedup) {
+        return insert(id, tenant, kind, business, payload, dedup, "PREPARING");
+    }
+
+    private GraphicsWorkflow insert(String id, String tenant, String kind, String business,
+                                    String payload, String dedup, String status) {
+        Date now = new Date();
+        Document doc = new Document("_id", id).append("manufacturerMetaId", tenant).append("kind", kind)
+                .append("businessId", business).append("status", status).append("payload", payload)
+                .append("dedupKey", dedup).append("createdAt", now).append("updatedAt", now);
+        try { mongo.insert(doc, COLLECTION); return view(doc); }
+        catch (DuplicateKeyException e) { return findByDedupKey(dedup); }
+    }
+
+    public GraphicsWorkflow publishConfirmation(String id) {
+        Document job = mongo.findAndModify(inState(id, "PREPARING"),
+                new Update().set("status", "QUEUED").set("updatedAt", new Date()),
+                FindAndModifyOptions.options().returnNew(true), Document.class, COLLECTION);
+        if (job == null) {
+            throw new IllegalStateException("图形确认工作流已结束接收");
+        }
+        return view(job);
+    }
+
+    public boolean cancelConfirmationPreparation(String id, String reason) {
+        return mongo.updateFirst(inState(id, "PREPARING"), cancelPreparation(reason), COLLECTION)
+                .getModifiedCount() == 1;
+    }
+
+    public List<GraphicsWorkflow> findCancelledConfirmations() {
+        Query expired = Query.query(Criteria.where("status").is("PREPARING")
+                .and("updatedAt").lt(new Date(System.currentTimeMillis() - 120_000)));
+        mongo.updateMulti(expired, cancelPreparation("接收图形确认工作流超时"), COLLECTION);
+        return mongo.find(Query.query(Criteria.where("status").is("CANCELLING")).limit(100),
+                Document.class, COLLECTION).stream().map(this::view).toList();
+    }
+
+    public void finishCancelledConfirmation(String id) {
+        Date now = new Date();
+        mongo.updateFirst(inState(id, "CANCELLING"), new Update().set("status", "FAILED")
+                .set("updatedAt", now).set("expireAt", new Date(now.getTime() + Duration.ofDays(7).toMillis())), COLLECTION);
+    }
+
+    private Query inState(String id, String state) {
+        return Query.query(Criteria.where("_id").is(id).and("status").is(state));
+    }
+
+    private Update cancelPreparation(String reason) {
+        return new Update().set("status", "CANCELLING").set("error", reason).set("updatedAt", new Date());
+    }
+
     public GraphicsWorkflow findByDedupKey(String dedup) {
-        Document doc = mongo.findOne(Query.query(Criteria.where("dedupKey").is(dedup)), Document.class, COLLECTION);
+        Document doc = mongo.findOne(Query.query(Criteria.where("dedupKey").is(dedup)).withReadPreference(ReadPreference.primary()), Document.class, COLLECTION);
         return doc == null ? null : view(doc);
     }
     public GraphicsWorkflow claim(String owner){
@@ -47,9 +99,25 @@ public class GraphicsWorkflowRepository {
     public void failAbandoned(){
         Date now=new Date();
         // Do not replay a possibly committed production write automatically after a process crash.
-        mongo.updateMulti(Query.query(Criteria.where("status").is("RUNNING").and("leaseUntil").lt(now)),new Update().set("status","RECOVERY_REQUIRED").set("error","执行进程失联；请核对业务结果后重试，避免重复生产片或制版提交").set("updatedAt",now).set("expireAt",new Date(now.getTime()+Duration.ofDays(7).toMillis())),COLLECTION);
+        mongo.updateMulti(Query.query(Criteria.where("status").is("RUNNING").and("leaseUntil").lt(now)),
+                new Update().set("status", "RECOVERY_REQUIRED")
+                        .set("restoreUnsubmitted", true)
+                        .set("error", "执行进程失联；请核对业务结果后重试，避免重复生产片或制版提交")
+                        .set("updatedAt", now).set("expireAt", new Date(now.getTime() + Duration.ofDays(7).toMillis())),
+                COLLECTION);
     }
-    public GraphicsWorkflow find(String id,String tenant){Document doc=mongo.findOne(Query.query(Criteria.where("_id").is(id).and("manufacturerMetaId").is(tenant)),Document.class,COLLECTION);return doc==null?null:view(doc);}
+    public List<GraphicsWorkflow> findUnsubmittedRecoveries() {
+        Query query = Query.query(Criteria.where("status").is("RECOVERY_REQUIRED").and("restoreUnsubmitted").is(true))
+                .limit(100);
+        return mongo.find(query, Document.class, COLLECTION).stream().map(this::view).toList();
+    }
+
+    public void finishUnsubmittedRecovery(String id) {
+        mongo.updateFirst(inState(id, "RECOVERY_REQUIRED"), new Update().unset("restoreUnsubmitted"), COLLECTION);
+    }
+
+    public GraphicsWorkflow find(String id,String tenant){Document doc=mongo.findOne(Query.query(Criteria.where("_id").is(id).and("manufacturerMetaId").is(tenant))
+            .withReadPreference(ReadPreference.primary()),Document.class,COLLECTION);return doc==null?null:view(doc);}
     public List<GraphicsWorkflow> list(String business,String tenant){return mongo.find(Query.query(Criteria.where("manufacturerMetaId").is(tenant).and("businessId").is(business)).with(Sort.by(Sort.Direction.DESC,"createdAt")).limit(100),Document.class,COLLECTION).stream().map(this::view).toList();}
     private GraphicsWorkflow view(Document d){return new GraphicsWorkflow(d.getString("_id"),d.getString("manufacturerMetaId"),d.getString("kind"),d.getString("businessId"),d.getString("status"),d.getString("payload"),d.getString("result"),d.getString("error"),d.getDate("createdAt"),d.getDate("updatedAt"),d.getString("owner"));}
 }

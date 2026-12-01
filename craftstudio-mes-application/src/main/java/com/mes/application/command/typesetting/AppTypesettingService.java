@@ -1897,42 +1897,37 @@ public class AppTypesettingService {
         if (typesettingInfo == null) {
             throw new IllegalArgumentException("排版信息不存在：" + request.getId());
         }
+        String workflowId = currentConfirmationWorkflowId();
+        TypesettingInfo mirrorTypesettingInfo = null;
+        boolean submitted = false;
         try {
-            TypesettingLayoutMode layoutMode = validateConfirmation(typesettingInfo, request.getLayoutMode(), null);
+            TypesettingLayoutMode layoutMode = validateConfirmation(typesettingInfo, request.getLayoutMode(), null, workflowId);
+            beginConfirmation(typesettingInfo, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
             typesettingInfo.setLayoutMode(layoutMode.getCode());
             typesettingInfo.applyLayoutModeConfig();
 
             String businessId = resolveFormeBusinessId(typesettingInfo, layoutMode);
             FormeGenerationRequest formeRequest = buildConfirmFormeGenerationRequest(typesettingInfo, layoutMode, businessId);
             String formeOpRemark = "FORME_OP:LAYOUT";
-            // 先落库为确认中状态，再提交异步任务，避免算法服务快速回调时读不到 FORME_OP 标记而跳过回调落库。
-            typesettingInfo.setStatus(TypesettingStatus.CONFIRM_IN_PROGRESS.getCode());
-            typesettingInfo.setRemark(formeOpRemark);
-            mergeExistingMarksBeforeUpdate(typesettingInfo);
-            domainTypesettingService.updateTypesetting(typesettingInfo);
-            String formeRequestJson = JSON.toJSONString(formeRequest);
-            log.info("formeRequest========:{}", formeRequestJson);
-            algorithmCoreApiService.generateFormeAsync(formeRequestJson, formeRequest.getCallbackConfig().getCallbackUrl());
-
-            TypesettingInfo mirrorTypesettingInfo = resolveMirrorTypesettingInfo(typesettingInfo);
+            mirrorTypesettingInfo = resolveMirrorTypesettingInfo(typesettingInfo);
+            FormeGenerationRequest mirrorFormeRequest = null;
             if (mirrorTypesettingInfo != null) {
                 if (mirrorTypesettingInfo.getElement() != null && StringUtils.isNotBlank(mirrorTypesettingInfo.getElement().getNestedMirrorSvg())) {
                     mirrorTypesettingInfo.getElement().setNestedSvg(mirrorTypesettingInfo.getElement().getNestedMirrorSvg());
                 }
-                mirrorTypesettingInfo.setRemark(formeOpRemark);
                 mirrorTypesettingInfo.setStatus(TypesettingStatus.CONFIRM_IN_PROGRESS.getCode());
-                ensureMirrorTypesettingExists(mirrorTypesettingInfo);
-                FormeGenerationRequest mirrorFormeRequest = buildConfirmFormeGenerationRequest(
+                ensureMirrorTypesettingExists(mirrorTypesettingInfo, workflowId);
+                mirrorFormeRequest = buildConfirmFormeGenerationRequest(
                         mirrorTypesettingInfo,
                         TypesettingLayoutMode.fromCode(mirrorTypesettingInfo.getLayoutMode()),
                         resolveMirrorFormeBusinessId(mirrorTypesettingInfo, businessId)
                 );
-                // 同步构建器回填的资源；热升华反面保持无 mark。
-                mergeExistingMarksBeforeUpdate(mirrorTypesettingInfo);
-                domainTypesettingService.updateTypesetting(mirrorTypesettingInfo);
-                String mirrorFormeRequestJson = JSON.toJSONString(mirrorFormeRequest);
-                log.info("mirrorFormeRequest========:{}", mirrorFormeRequestJson);
-                algorithmCoreApiService.generateFormeAsync(mirrorFormeRequestJson, mirrorFormeRequest.getCallbackConfig().getCallbackUrl());
+            }
+
+            submitConfirmationForme(typesettingInfo, formeRequest, formeOpRemark);
+            submitted = true;
+            if (mirrorFormeRequest != null) {
+                submitConfirmationForme(mirrorTypesettingInfo, mirrorFormeRequest, formeOpRemark);
             }
 
             LayoutConfirmResult result = new LayoutConfirmResult();
@@ -1940,13 +1935,30 @@ public class AppTypesettingService {
             result.setMessage("确认排版任务已提交，等待回调");
             return result;
         } catch (TypesettingPreAlgorithmValidationException e) {
+            if (!submitted) {
+                restoreConfirmationAfterFailure(typesettingInfo, workflowId, e.getMessage());
+            }
+            restoreConfirmationAfterFailure(mirrorTypesettingInfo, workflowId, e.getMessage());
             return LayoutConfirmResult.failed(e.getMessage());
         } catch (Exception e) {
             String failureReason = "确认排版处理失败：" + resolveExceptionMessage(e);
             log.error(failureReason, e);
-            markTypesettingFailed(typesettingInfo, failureReason);
+            if (!submitted) {
+                restoreConfirmationAfterFailure(typesettingInfo, workflowId, failureReason);
+            }
+            restoreConfirmationAfterFailure(mirrorTypesettingInfo, workflowId, failureReason);
             return LayoutConfirmResult.failed(failureReason);
         }
+    }
+
+    private void submitConfirmationForme(TypesettingInfo info, FormeGenerationRequest request, String operation) {
+        // 持久化回调标记和构建器回填的资源后再提交，支持算法快速回调。
+        info.setRemark(operation);
+        mergeExistingMarksBeforeUpdate(info);
+        domainTypesettingService.updateTypesetting(info);
+        String requestJson = JSON.toJSONString(request);
+        log.info("提交印版生成任务, recordId={}, operation={}, formeRequest={}", info.getId(), operation, requestJson);
+        algorithmCoreApiService.generateFormeAsync(requestJson, request.getCallbackConfig().getCallbackUrl());
     }
 
     public void validateConfirmLayoutRequest(TypesettingInfo request) {
@@ -1968,12 +1980,21 @@ public class AppTypesettingService {
     }
 
     private void validateConfirmationAdmission(TypesettingInfo info, String mode, String device) {
-        try { validateConfirmation(info, mode, device); }
+        try { validateConfirmation(info, mode, device, null); }
         catch (TypesettingPreAlgorithmValidationException e) { throw new IllegalArgumentException(e.getMessage(), e); }
     }
 
-    private TypesettingLayoutMode validateConfirmation(TypesettingInfo info, String requestedMode, String device) {
+    private TypesettingLayoutMode validateConfirmation(TypesettingInfo info, String requestedMode, String device,
+                                                        String workflowId) {
         boolean printing = device != null;
+        TypesettingStatus expected = TypesettingStatus.CONFIRMING;
+        if (workflowId != null && workflowId.equals(info.getConfirmationWorkflowId())) {
+            expected = printing ? TypesettingStatus.DISPATCH_IN_PROGRESS : TypesettingStatus.CONFIRM_IN_PROGRESS;
+        }
+        if (!expected.getCode().equals(info.getStatus())) {
+            String message = printing ? "只有待确认的排版记录才能确认打印" : "只有待确认的排版记录才能确认排版";
+            throw new TypesettingPreAlgorithmValidationException(message + "，当前状态：" + info.getStatus());
+        }
         if (printing) validateConfirmPrintPreconditions(info); else validateConfirmLayoutPreconditions(info);
         TypesettingLayoutMode mode = TypesettingLayoutMode.fromCode(StringUtils.isNotBlank(requestedMode) ? requestedMode : info.getLayoutMode());
         if (info.getElement() == null || StringUtils.isBlank(info.getElement().getNestedSvg())) throw new TypesettingPreAlgorithmValidationException("排版信息缺少 nestedSvg，无法确认" + (printing ? "打印" : "排版"));
@@ -1994,10 +2015,48 @@ public class AppTypesettingService {
             if (isSublimationTypesetting(typesettingInfo)) {
                 throw new IllegalArgumentException("热升华印版不允许确认排版，必须直接下发");
             }
-            ensureTypesettingStatus(typesettingInfo, TypesettingStatus.CONFIRMING, "只有待确认的排版记录才能确认排版");
             validateNoSecondaryTypesettingCells(typesettingInfo);
         } catch (IllegalArgumentException | IllegalStateException e) {
             throw new TypesettingPreAlgorithmValidationException(e.getMessage(), e);
+        }
+    }
+
+    private String currentConfirmationWorkflowId() {
+        String workflowId = RemoteGraphics.workflowId();
+        return workflowId == null ? UUID.randomUUID().toString() : workflowId;
+    }
+
+    private void beginConfirmation(TypesettingInfo info, TypesettingStatus status, String workflowId) {
+        if (workflowId.equals(info.getConfirmationWorkflowId())) {
+            return;
+        }
+        if (!domainTypesettingService.reserveConfirmation(info.getId(), info.getManufacturerMetaId(), status, workflowId)) {
+            throw new TypesettingPreAlgorithmValidationException("印版状态已变化，无法确认或下发：" + info.getId());
+        }
+        info.setConfirmationPreviousStatus(info.getStatus());
+        info.setConfirmationWorkflowId(workflowId);
+        info.setStatus(status.getCode());
+        info.setRemark(null);
+    }
+
+    private void restoreConfirmationAfterFailure(TypesettingInfo info, String workflowId, String reason) {
+        if (info == null || info.getId() == null || !workflowId.equals(info.getConfirmationWorkflowId())) {
+            return;
+        }
+        // The algorithm can report a result even if the HTTP submission fails locally.
+        // A callback already holding this lock will apply the outcome itself.
+        List<String> keys = buildFormeCallbackLockKeys(info.getId());
+        String token;
+        try {
+            token = acquireOperationLocks(keys, "印版回调正在处理");
+        } catch (IllegalStateException callbackInProgress) {
+            log.info("印版回调正在处理，暂不回退，recordId={}, workflowId={}", info.getId(), workflowId);
+            return;
+        }
+        try {
+            domainTypesettingService.restoreConfirmation(info, workflowId, reason);
+        } finally {
+            releaseOperationLocks(keys, token);
         }
     }
 
@@ -2078,7 +2137,8 @@ public class AppTypesettingService {
         CallbackConfig callbackConfig = new CallbackConfig();
         callbackConfig.setCallbackUrl(generateFormeUrl);
         CallbackCustomValue callbackCustomValue = new CallbackCustomValue();
-        callbackCustomValue.setId(typesettingInfo.getId());
+        String workflowId = typesettingInfo.getConfirmationWorkflowId();
+        callbackCustomValue.setId(workflowId == null ? typesettingInfo.getId() : typesettingInfo.getId() + "#" + workflowId);
         callbackConfig.setCallbackCustomValue(callbackCustomValue);
         request.setCallbackConfig(callbackConfig);
         return request;
@@ -2395,7 +2455,7 @@ public class AppTypesettingService {
         return "-" + templateCode.replaceAll("[^A-Za-z0-9_-]", "_");
     }
 
-    private void ensureMirrorTypesettingExists(TypesettingInfo mirrorTypesettingInfo) {
+    private void ensureMirrorTypesettingExists(TypesettingInfo mirrorTypesettingInfo, String workflowId) {
         if (mirrorTypesettingInfo == null || StringUtils.isBlank(mirrorTypesettingInfo.getTypesettingId())) {
             return;
         }
@@ -2403,6 +2463,16 @@ public class AppTypesettingService {
                 mirrorTypesettingInfo.getTypesettingId(),
                 mirrorTypesettingInfo.getTemplateCode()
         );
+        if (existing != null && (TypesettingStatus.isFormeInProgress(existing.getStatus())
+                || !domainTypesettingService.reserveConfirmation(existing.getId(), existing.getManufacturerMetaId(),
+                existing.getStatus(), mirrorTypesettingInfo.getStatus(), workflowId))) {
+            throw new IllegalStateException("反面印版状态已变化：" + existing.getId());
+        }
+        String previousStatus = existing == null ? null : existing.getStatus();
+        mirrorTypesettingInfo.setRemark(null);
+        mirrorTypesettingInfo.setConfirmationWorkflowId(workflowId);
+        mirrorTypesettingInfo.setConfirmationPreviousStatus(
+                StringUtils.defaultIfBlank(previousStatus, TypesettingStatus.CONFIRMING.getCode()));
         if (existing == null) {
             mirrorTypesettingInfo.setId(null);
             TypesettingInfo created = domainTypesettingService.addTypesetting(mirrorTypesettingInfo);
@@ -3204,60 +3274,61 @@ public class AppTypesettingService {
         if (typesettingInfo == null) {
             throw new RuntimeException("排版信息不存在：" + request.getId());
         }
+        String workflowId = currentConfirmationWorkflowId();
+        TypesettingInfo mirrorTypesettingInfo = null;
+        boolean mirrorSubmitted = false;
         try {
-            TypesettingLayoutMode layoutMode = validateConfirmation(typesettingInfo, request.getLayoutMode(), request.getDeviceCode());
+            TypesettingLayoutMode layoutMode = validateConfirmation(
+                    typesettingInfo, request.getLayoutMode(), request.getDeviceCode(), workflowId);
+            beginConfirmation(typesettingInfo, TypesettingStatus.DISPATCH_IN_PROGRESS, workflowId);
             typesettingInfo.setLayoutMode(layoutMode.getCode());
             typesettingInfo.applyLayoutModeConfig();
 
             String businessId = resolveFormeBusinessId(typesettingInfo, layoutMode);
             FormeGenerationRequest formeRequest = buildConfirmFormeGenerationRequest(typesettingInfo, layoutMode, businessId);
             String formeOpRemark = "FORME_OP:PRINT:" + request.getDeviceCode();
-            TypesettingInfo mirrorTypesettingInfo = resolveMirrorTypesettingInfo(typesettingInfo);
+            mirrorTypesettingInfo = resolveMirrorTypesettingInfo(typesettingInfo);
             if (!isMirrorTypesettingInfo(typesettingInfo)
                     && ProcedureFlowNodeMatcher.hasSublimationBackImageNode(typesettingInfo.getProcedureFlow())
                     && mirrorTypesettingInfo == null) {
                 throw new TypesettingPreAlgorithmValidationException("热升华反面印版未能生成，无法直接下发");
             }
+            FormeGenerationRequest mirrorFormeRequest = null;
             if (mirrorTypesettingInfo != null) {
                 if (mirrorTypesettingInfo.getElement() != null && StringUtils.isNotBlank(mirrorTypesettingInfo.getElement().getNestedMirrorSvg())) {
                     mirrorTypesettingInfo.getElement().setNestedSvg(mirrorTypesettingInfo.getElement().getNestedMirrorSvg());
                 }
-                mirrorTypesettingInfo.setRemark(formeOpRemark);
                 mirrorTypesettingInfo.setDeviceCode(request.getDeviceCode());
                 mirrorTypesettingInfo.setStatus(TypesettingStatus.DISPATCH_IN_PROGRESS.getCode());
                 ManufacturerDeviceCfg mirrorDeviceCfg = findDeviceCfgByDeviceCode(typesettingInfo.getManufacturerMetaId(), request.getDeviceCode());
                 mirrorTypesettingInfo.setDeviceName(mirrorDeviceCfg.getDeviceName());
-                ensureMirrorTypesettingExists(mirrorTypesettingInfo);
-                FormeGenerationRequest mirrorFormeRequest = buildConfirmFormeGenerationRequest(
+                ensureMirrorTypesettingExists(mirrorTypesettingInfo, workflowId);
+                mirrorFormeRequest = buildConfirmFormeGenerationRequest(
                         mirrorTypesettingInfo,
                         TypesettingLayoutMode.fromCode(mirrorTypesettingInfo.getLayoutMode()),
                         resolveMirrorFormeBusinessId(mirrorTypesettingInfo, businessId)
                 );
-                // 同步构建器回填的资源；热升华反面保持无 mark。
-                mergeExistingMarksBeforeUpdate(mirrorTypesettingInfo);
-                domainTypesettingService.updateTypesetting(mirrorTypesettingInfo);
-                String mirrorFormeRequestJson = JSON.toJSONString(mirrorFormeRequest);
-                log.info("formeRequest-print-mirror========:{}", mirrorFormeRequestJson);
-                algorithmCoreApiService.generateFormeAsync(mirrorFormeRequestJson, mirrorFormeRequest.getCallbackConfig().getCallbackUrl());
             }
 
             ManufacturerDeviceCfg deviceCfg = findDeviceCfgByDeviceCode(typesettingInfo.getManufacturerMetaId(), request.getDeviceCode());
             typesettingInfo.setStatus(TypesettingStatus.DISPATCH_IN_PROGRESS.getCode());
-            typesettingInfo.setRemark(formeOpRemark);
             typesettingInfo.setDeviceCode(request.getDeviceCode());
             typesettingInfo.setDeviceName(deviceCfg.getDeviceName());
-            mergeExistingMarksBeforeUpdate(typesettingInfo);
-            domainTypesettingService.updateTypesetting(typesettingInfo);
-
-            String formeRequestJson = JSON.toJSONString(formeRequest);
-            log.info("formeRequest-print========:{}", formeRequestJson);
-            algorithmCoreApiService.generateFormeAsync(formeRequestJson, formeRequest.getCallbackConfig().getCallbackUrl());
+            if (mirrorFormeRequest != null) {
+                submitConfirmationForme(mirrorTypesettingInfo, mirrorFormeRequest, formeOpRemark);
+                mirrorSubmitted = true;
+            }
+            submitConfirmationForme(typesettingInfo, formeRequest, formeOpRemark);
 
             ConfirmPrintResult result = new ConfirmPrintResult();
             result.setSuccess(true);
             result.setMessage("确认打印任务已提交，等待回调");
             return result;
         } catch (TypesettingPreAlgorithmValidationException e) {
+            restoreConfirmationAfterFailure(typesettingInfo, workflowId, e.getMessage());
+            if (!mirrorSubmitted) {
+                restoreConfirmationAfterFailure(mirrorTypesettingInfo, workflowId, e.getMessage());
+            }
             ConfirmPrintResult result = new ConfirmPrintResult();
             result.setSuccess(false);
             result.setMessage(e.getMessage());
@@ -3265,7 +3336,10 @@ public class AppTypesettingService {
         } catch (Exception e) {
             String failureReason = "确认打印处理失败：" + resolveExceptionMessage(e);
             log.error(failureReason, e);
-            markTypesettingFailed(typesettingInfo, failureReason);
+            restoreConfirmationAfterFailure(typesettingInfo, workflowId, failureReason);
+            if (!mirrorSubmitted) {
+                restoreConfirmationAfterFailure(mirrorTypesettingInfo, workflowId, failureReason);
+            }
             ConfirmPrintResult result = new ConfirmPrintResult();
             result.setSuccess(false);
             result.setMessage(failureReason);
@@ -3275,7 +3349,6 @@ public class AppTypesettingService {
 
     private void validateConfirmPrintPreconditions(TypesettingInfo typesettingInfo) {
         try {
-            ensureTypesettingStatus(typesettingInfo, TypesettingStatus.CONFIRMING, "只有待确认的排版记录才能确认打印");
             validateConfirmPrintForDoubleSideMirror(typesettingInfo);
             if (!isMirrorTypesettingInfo(typesettingInfo)
                     && ProcedureFlowNodeMatcher.hasSublimationBackImageNode(typesettingInfo.getProcedureFlow())
@@ -3388,6 +3461,9 @@ public class AppTypesettingService {
             }
             String remark = StringUtils.trimToEmpty(latest.getRemark());
             if (!"FORME_OP:LAYOUT".equals(remark) && !remark.startsWith("FORME_OP:PRINT:")) {
+                if (latest.getConfirmationWorkflowId() != null) {
+                    return null;
+                }
                 throw new IllegalStateException(latest.getStatus() + " 印版缺少有效的生成操作标记，remark=" + latest.getRemark());
             }
             if (latest.getElement() == null || StringUtils.isBlank(latest.getElement().getNestedSvg())) {
@@ -3454,12 +3530,18 @@ public class AppTypesettingService {
         if (StringUtils.isBlank(recordId)) {
             throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
         }
+        String[] callbackIdentity = recordId.split("#", 2);
+        recordId = callbackIdentity[0];
+        if (StringUtils.isBlank(recordId)) {
+            throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
+        }
+        String workflowId = callbackIdentity.length == 2 ? callbackIdentity[1] : null;
         // 确认接口会持有排版操作锁直到算法提交返回；算法可能在提交尚未返回时就发起回调。
         // 回调必须使用独立锁防重，否则会与确认线程互相竞争，导致完整结果被直接拒绝而无法落库。
         List<String> callbackLockKeys = buildFormeCallbackLockKeys(recordId);
         String callbackLockToken = acquireOperationLocks(callbackLockKeys, "印版生成回调正在处理中，请稍后重试");
         try {
-            doHandleGenerateFormeCallback(response, recordId);
+            doHandleGenerateFormeCallback(response, recordId, workflowId);
         } finally {
             releaseOperationLocks(callbackLockKeys, callbackLockToken);
         }
@@ -3472,18 +3554,20 @@ public class AppTypesettingService {
         return Collections.singletonList(FORME_CALLBACK_LOCK_PREFIX + recordId);
     }
 
-    private void doHandleGenerateFormeCallback(FormeGenerationResponse response, String recordId) {
+    private void doHandleGenerateFormeCallback(FormeGenerationResponse response, String recordId, String workflowId) {
         TypesettingInfo typesettingInfo = domainTypesettingService.findById(recordId);
         if (typesettingInfo == null) {
             throw new IllegalArgumentException("印版生成回调对应的排版记录不存在：" + recordId);
         }
-        if (isFormeCallbackAlreadyHandled(typesettingInfo, response)) {
-            log.info("忽略重复的印版生成回调，recordId={}, status={}", recordId, typesettingInfo.getStatus());
+        if (!Objects.equals(workflowId, typesettingInfo.getConfirmationWorkflowId())
+                || isFormeCallbackAlreadyHandled(typesettingInfo, response)) {
+            log.info("忽略过期或已处理的印版生成回调，recordId={}, status={}", recordId, typesettingInfo.getStatus());
             return;
         }
+        boolean printSideEffectsPossible = false;
         try {
             if (!"success".equalsIgnoreCase(response.getStatus())) {
-                markTypesettingFailed(typesettingInfo,
+                restoreFormeCallbackFailure(typesettingInfo, workflowId,
                         StringUtils.isNotBlank(response.getError()) ? response.getError() : "印版异步生成失败");
                 return;
             }
@@ -3494,7 +3578,7 @@ public class AppTypesettingService {
             String remark = typesettingInfo.getRemark() == null ? "" : typesettingInfo.getRemark().trim();
             if ("FORME_OP:LAYOUT".equals(remark)) {
                 typesettingInfo.setStatus(TypesettingStatus.PENDING.getCode());
-                typesettingInfo.setRemark(null);
+                completeFormeConfirmation(typesettingInfo);
                 mergeExistingMarksBeforeUpdate(typesettingInfo);
                 domainTypesettingService.updateTypesetting(typesettingInfo);
                 return;
@@ -3504,7 +3588,6 @@ public class AppTypesettingService {
                 log.info("开始进行打印印版回调参数,{}", buildTypesettingInfoLogSummary(typesettingInfo));
                 String deviceCode = remark.substring("FORME_OP:PRINT:".length());
                 boolean repeatedPrintCallback = TypesettingStatus.PRINTING.getCode().equals(typesettingInfo.getStatus());
-                typesettingInfo.setStatus(TypesettingStatus.PRINTING.getCode());
                 typesettingInfo.setDeviceCode(deviceCode);
                 typesettingInfo.setLeaveQuantity(1);
                 boolean skipQuantityTransferForMirror = isMirrorTypesettingInfo(typesettingInfo);
@@ -3515,9 +3598,6 @@ public class AppTypesettingService {
                         ? typesettingInfo.getLeaveQuantity() : 1;
                 String callbackTypesettingId = StringUtils.isNotBlank(typesettingInfo.getTypesettingId())
                         ? typesettingInfo.getTypesettingId() : typesettingInfo.getId();
-                if (!repeatedPrintCallback && !skipQuantityTransferForMirror) {
-                    transferTypesettingQuantityToPrinting(productionPieceUsage, plateUseCount);
-                }
                 Set<String> productionPieceIds = collectProductionPieceIdsForDownload(typesettingInfo);
                 productionPieceIds.addAll(productionPieceUsage.keySet());
                 String printTaskTypesettingId = callbackTypesettingId;
@@ -3533,11 +3613,21 @@ public class AppTypesettingService {
                         allMarks,
                         productionPieceIds,
                         typesettingInfo);
-                typesettingInfo.setRemark(null);
-                domainTypesettingService.updateTypesetting(typesettingInfo);
                 TypesettingDownloadTaskData nonPltData = copyDownloadTaskDataWithoutPlts(downloadTaskData);
+                Map<String, Integer> requiredQuantities = repeatedPrintCallback || skipQuantityTransferForMirror
+                        ? Map.of() : resolveQuantitiesToPrinting(productionPieceUsage, plateUseCount);
+                printSideEffectsPossible = true;
+                long transferred = requiredQuantities.isEmpty() ? 0
+                        : productionPieceService.transferTypesettingQuantitiesToPrinting(requiredQuantities);
+                if (transferred != requiredQuantities.size()) {
+                    throw new IllegalStateException("生产工件数量并发变更，期望转移="
+                            + requiredQuantities.size() + "，实际转移=" + transferred);
+                }
                 savePrintTaskByDeviceCode(printTaskTypesettingId, printTaskTypesettingCode, typesettingInfo.getManufacturerMetaId(), deviceCode, nonPltData);
                 savePltBroadcastPrintTask(printTaskTypesettingId, printTaskTypesettingCode, typesettingInfo.getManufacturerMetaId(), downloadTaskData, typesettingInfo);
+                typesettingInfo.setStatus(TypesettingStatus.PRINTING.getCode());
+                completeFormeConfirmation(typesettingInfo);
+                domainTypesettingService.updateTypesetting(typesettingInfo);
                 return;
             }
             throw new IllegalStateException("印版生成回调无法识别排版操作类型，recordId=" + recordId
@@ -3545,25 +3635,48 @@ public class AppTypesettingService {
                     + "，remark=" + typesettingInfo.getRemark());
         }catch (Exception e) {
             log.error("处理印版生成回调异常", e);
-            markTypesettingFailed(typesettingInfo, "印版生成回调处理异常：" + resolveExceptionMessage(e));
+            String reason = "印版生成回调处理异常：" + resolveExceptionMessage(e);
+            if (printSideEffectsPossible) {
+                completeFormeConfirmation(typesettingInfo);
+                markTypesettingFailed(typesettingInfo, reason + "；打印交接可能已发生，请核对工件数量和设备任务后再处理");
+            } else {
+                restoreFormeCallbackFailure(typesettingInfo, workflowId, reason);
+            }
             throw new IllegalStateException("处理印版生成回调异常：" + resolveExceptionMessage(e), e);
         }
 
     }
 
-    private boolean isFormeCallbackAlreadyHandled(TypesettingInfo typesettingInfo, FormeGenerationResponse response) {
-        if (typesettingInfo == null || response == null) {
+    private void completeFormeConfirmation(TypesettingInfo info) {
+        info.setRemark(null);
+        info.setConfirmationWorkflowId(null);
+        info.setConfirmationPreviousStatus(null);
+    }
+
+    private void restoreFormeCallbackFailure(TypesettingInfo info, String workflowId, String reason) {
+        if (workflowId != null) {
+            TypesettingInfo current = info.getConfirmationWorkflowId() == null
+                    ? domainTypesettingService.findById(info.getId()) : info;
+            domainTypesettingService.restoreConfirmation(current, workflowId, reason);
+        } else if (TypesettingStatus.isFormeInProgress(info.getStatus())
+                || TypesettingStatus.CONFIRMED.getCode().equals(info.getStatus())) {
+            info.setStatus(TypesettingStatus.CONFIRMING.getCode());
+            info.setRemark(reason);
+            domainTypesettingService.updateTypesetting(info);
+        } else {
+            markTypesettingFailed(info, reason);
+        }
+    }
+
+    private boolean isFormeCallbackAlreadyHandled(TypesettingInfo info, FormeGenerationResponse response) {
+        String status = info.getStatus();
+        if (TypesettingStatus.isFormeInProgress(status) || TypesettingStatus.CONFIRMED.getCode().equals(status)) {
             return false;
         }
-        boolean success = "success".equalsIgnoreCase(response.getStatus());
-        if (!success) {
-            return TypesettingStatus.FAILED.getCode().equals(typesettingInfo.getStatus());
-        }
-        if (StringUtils.isNotBlank(typesettingInfo.getRemark())) {
-            return false;
-        }
-        return TypesettingStatus.PENDING.getCode().equals(typesettingInfo.getStatus())
-                || TypesettingStatus.PRINTING.getCode().equals(typesettingInfo.getStatus());
+        // Legacy printing callbacks can finish an already-persisted handoff with an operation marker.
+        return !("success".equalsIgnoreCase(response.getStatus())
+                && TypesettingStatus.PRINTING.getCode().equals(status)
+                && StringUtils.startsWith(info.getRemark(), "FORME_OP:PRINT:"));
     }
 
     private String buildTypesettingInfoLogSummary(TypesettingInfo typesettingInfo) {
@@ -3766,9 +3879,9 @@ public class AppTypesettingService {
         }
     }
 
-    private void transferTypesettingQuantityToPrinting(Map<String, Integer> productionPieceUsage, int plateUseCount) {
+    private Map<String, Integer> resolveQuantitiesToPrinting(Map<String, Integer> productionPieceUsage, int plateUseCount) {
         if (productionPieceUsage == null || productionPieceUsage.isEmpty() || plateUseCount <= 0) {
-            return;
+            return Map.of();
         }
         Map<String, ProductionPiece> piecesById = productionPieceService.findByIds(productionPieceUsage.keySet());
         Map<String, Integer> requiredQuantities = new LinkedHashMap<>();
@@ -3804,10 +3917,7 @@ public class AppTypesettingService {
             }
             requiredQuantities.put(productionPieceRecordId, requiredQuantity);
         }
-        long transferred = productionPieceService.transferTypesettingQuantitiesToPrinting(requiredQuantities);
-        if (transferred != requiredQuantities.size()) {
-            throw new RuntimeException("生产工件数量并发变更，期望转移=" + requiredQuantities.size() + "，实际转移=" + transferred);
-        }
+        return requiredQuantities;
     }
 
     private Map<String, String> collectTypesettingMarks(TypesettingInfo rootTypesettingInfo) {
@@ -4312,6 +4422,9 @@ public class AppTypesettingService {
                 continue;
             }
             TypesettingInfo info = domainTypesettingService.findById(typesettingId);
+            if (info != null && TypesettingStatus.isFormeInProgress(info.getStatus())) {
+                throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "存在正在确认或下发的印版，不允许释放");
+            }
             if (info != null && TypesettingStatus.isLayoutInProgress(info.getStatus())
                     && !canReleaseTimedOutNesting(info, nestingReleaseCutoff)) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams,
