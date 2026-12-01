@@ -299,7 +299,7 @@ public enum TypesettingLayoutMode {
             null,
             "none",
             10,
-            false
+            true
     ),
     /**
      * xy切割(切割辅助线-六渡小图模式）：
