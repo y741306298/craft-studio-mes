@@ -9,11 +9,13 @@ import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowE
 import com.piliofpala.craftstudio.shared.application.product.mtoproduct.dto.MTOProductSpecDTO;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.params.ProcessParam;
+import com.piliofpala.craftstudio.shared.domain.product.processmeta.ProcessParamMetaType;
 import org.springframework.stereotype.Service;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.stream.Collectors;
 
 @Service
@@ -212,19 +214,32 @@ public class OrderPreprocessingService {
         MTOProductSpecDTO.ProcessParamConfigDTO target = new MTOProductSpecDTO.ProcessParamConfigDTO();
         target.setCustomizable(source.isCustomizable());
 
-        if (source.getParam() == null) {
+        MTOProductSpecDTO.ProcessParamDTO param = source.getParam();
+        if (param == null) {
+            return target;
+        }
+
+        Object type = param.get("type");
+        if (ProcessParamMetaType.LINES.name().equals(type)
+                || (ProcessParamMetaType.ASSET.name().equals(type)
+                    && param.get("file") instanceof Map<?, ?> file
+                    && file.get("editDraft") instanceof Map<?, ?>)) {
+            // 保留线段和图片草稿的请求结构，MongoDB 读回后可直接交给共享 DTO 解析。
+            MTOProductSpecDTO.ProcessParamDTO snapshot = new MTOProductSpecDTO.ProcessParamDTO();
+            snapshot.putAll(param);
+            target.setParam(snapshot);
             return target;
         }
 
         try {
-            ProcessParam processParam = source.getParam().toDO();
+            ProcessParam processParam = param.toDO();
             MTOProductSpecDTO.ProcessParamDTO typedParam = MTOProductSpecDTO.ProcessParamDTO.fromDO(processParam);
-            copyFileParamMimeType(source.getParam(), typedParam);
+            copyFileParamMimeType(param, typedParam);
             target.setParam(typedParam);
             return target;
         } catch (Exception ex) {
             try {
-                target.setParam(source.getParam());
+                target.setParam(param);
                 return target;
             } catch (Exception fallbackEx) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams,
