@@ -1,29 +1,40 @@
 package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
-import com.mes.application.command.graphics.SvgResourceReader;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
+import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
-import org.apache.commons.lang3.StringUtils;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.net.URI;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 
 @Service
-public class LiuduLayoutBuildService extends AbstractLayoutModeBuildService {
+public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
     private static final int EXPAND_TOP_MM = 20;
     private static final int EXPAND_LEFT_MM = 21;
-    private static final int EXPAND_RIGHT_MM = 13;
-    private static final int GAP_TO_RIGHT_MM = 10;
+    private static final int EXPAND_RIGHT_MM = 11;
 
-    private final OssTagUploadService ossTagUploadService;
+    private static final int ELEMENT_A_WIDTH_MM = 3;
+    private static final int ELEMENT_A_X_MM = 8;
+    private static final int ELEMENT_B_WIDTH_MM = 10;
+    private static final int ELEMENT_B_FIRST_OFFSET_Y_MM = 70;
+    private static final int ELEMENT_B_SECOND_OFFSET_Y_MM = 90;
+    private static final int ELEMENT_C_WIDTH_MM = 5;
+    private static final int ELEMENT_C_OFFSET_UP_MM = 510;
+    private static final int ELEMENT_D_WIDTH_MM = 1;
+    private static final int BLOCK_HEIGHT_MM = 10;
+    private static final int TOP_REFERENCE_Y_MM = 10;
 
     public LiuduLayoutBuildService(OssTagUploadService ossTagUploadService) {
-        this.ossTagUploadService = ossTagUploadService;
+        super(ossTagUploadService);
     }
 
     /** XY切割-六渡大板模式构建器。 */
@@ -34,13 +45,13 @@ public class LiuduLayoutBuildService extends AbstractLayoutModeBuildService {
 
     @Override
     public FormeLayoutBuildResult build(FormeBuildContext context) {
-        String nestedSvg = context.getTypesettingInfo().getElement().getNestedSvg();
-        BoundingBox bounds = readFormeBounds(nestedSvg);
-
-        int originalWidth = context.getNestedWidth().intValue();
-        int originalHeight = context.getNestedHeight().intValue();
-        int finalWidth = originalWidth + EXPAND_LEFT_MM + EXPAND_RIGHT_MM;
-        int finalHeight = originalHeight + EXPAND_TOP_MM;
+        BigDecimal expandedHeight = context.getNestedHeight().add(BigDecimal.valueOf(EXPAND_TOP_MM));
+        int pngHeight = expandedHeight.setScale(0, RoundingMode.CEILING).intValueExact();
+        double bottomY = expandedHeight.doubleValue();
+        // 印版接口使用左上角原点和整数坐标，右侧标记向下取整以留在版面内。
+        int svgRightX = EXPAND_LEFT_MM + context.getNestedWidth().setScale(0, RoundingMode.FLOOR).intValueExact();
+        int leftBX = EXPAND_LEFT_MM - ELEMENT_B_WIDTH_MM;
+        int rightDX = svgRightX + EXPAND_RIGHT_MM - ELEMENT_D_WIDTH_MM;
 
         FormeLayoutBuildResult result = new FormeLayoutBuildResult();
         FormeGenerationRequest.Margin margin = new FormeGenerationRequest.Margin();
@@ -50,75 +61,79 @@ public class LiuduLayoutBuildService extends AbstractLayoutModeBuildService {
         margin.setBottom(0);
         result.setMargin(margin);
 
-        String elementA = ossTagUploadService.uploadLagPng(context.getBusinessId(), createBlackPng(3, finalHeight));
-        String elementB = ossTagUploadService.uploadLagPng(context.getBusinessId(), createBlackPng(10, 10));
-        String elementC = ossTagUploadService.uploadLagPng(context.getBusinessId(), createBlackPng(5, 10));
+        String businessId = context.getBusinessId();
+        String subDir = buildTagUploadSubDir(context);
+        String elementA = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_A_WIDTH_MM, pngHeight), subDir);
+        String elementB = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_B_WIDTH_MM, BLOCK_HEIGHT_MM), subDir);
+        String elementC = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_C_WIDTH_MM, BLOCK_HEIGHT_MM), subDir);
+        String elementD = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_D_WIDTH_MM, pngHeight), subDir);
 
-        List<FormeGenerationRequest.Mark> marks = new ArrayList<>();
-        // Step6: A at x=8,y=0
-        marks.add(createMark(elementA, 3, finalHeight, 8, 0));
-        // Step9: duplicate A to right side
-        marks.add(createMark(elementA, 3, finalHeight, 13 + originalWidth + GAP_TO_RIGHT_MM, 0));
-
-        // Step5: C based on left-bottom coordinate, put left 21 and up 500, overflow no place
-        double originRightX = finalWidth;
-        double lbXFromRight = originRightX - (bounds.getMinX().doubleValue() + EXPAND_LEFT_MM);
-        double lbYFromTop = bounds.getMaxY().doubleValue() + EXPAND_TOP_MM;
-        double cRightBasedX = lbXFromRight + EXPAND_LEFT_MM;
-        double cY = lbYFromTop - 500;
-        int cWidth = 5;
-        if (cRightBasedX + cWidth <= finalWidth && cY >= 0) {
-            int cLeftTopX = (int) Math.round(finalWidth - cRightBasedX - cWidth);
-            marks.add(createMark(elementC, 5, 10, cLeftTopX, (int) Math.round(cY)));
+        TypesettingInfo typesettingInfo = context.getTypesettingInfo();
+        Set<Integer> elementBYs = new LinkedHashSet<>();
+        Set<Integer> elementCYs = new LinkedHashSet<>();
+        for (Double y : collectReferenceYs(typesettingInfo, bottomY)) {
+            if (y == null || !Double.isFinite(y)) {
+                continue;
+            }
+            addBlockY(elementCYs, y - ELEMENT_C_OFFSET_UP_MM, bottomY);
+            addBlockY(elementBYs, y + ELEMENT_B_FIRST_OFFSET_Y_MM, bottomY);
+            addBlockY(elementBYs, y + ELEMENT_B_SECOND_OFFSET_Y_MM, bottomY);
         }
 
-        // Step7: B based on left-top coordinate (left10, down60 / down80)
-        double ltXFromRight = originRightX - (bounds.getMinX().doubleValue() + EXPAND_LEFT_MM);
-        double ltYFromTop = bounds.getMinY().doubleValue() + EXPAND_TOP_MM;
-        List<FormeGenerationRequest.Mark> bMarks = new ArrayList<>();
-        addBMark(bMarks, elementB, finalWidth, ltXFromRight + 10, ltYFromTop + 60);
-        addBMark(bMarks, elementB, finalWidth, ltXFromRight + 10, ltYFromTop + 80);
-        marks.addAll(bMarks);
+        List<FormeGenerationRequest.Mark> marks = new ArrayList<>();
+        for (int y : elementCYs) {
+            marks.add(createMark(elementC, ELEMENT_C_WIDTH_MM, BLOCK_HEIGHT_MM, 0, y));
+        }
+        marks.add(createFullHeightMark(elementA, ELEMENT_A_WIDTH_MM, expandedHeight, ELEMENT_A_X_MM));
+        for (int y : elementBYs) {
+            marks.add(createMark(elementB, ELEMENT_B_WIDTH_MM, BLOCK_HEIGHT_MM, leftBX, y));
+            marks.add(createMark(elementB, ELEMENT_B_WIDTH_MM, BLOCK_HEIGHT_MM, svgRightX, y));
+        }
+        marks.add(createFullHeightMark(elementD, ELEMENT_D_WIDTH_MM, expandedHeight, rightDX));
 
-        // Step8: duplicate B to right of original svg (+width +10)
-        for (FormeGenerationRequest.Mark mark : bMarks) {
-            FormeGenerationRequest.Position p = mark.getPosition();
-            marks.add(createMark(elementB, 10, 10, p.getX() + originalWidth + GAP_TO_RIGHT_MM, p.getY()));
+        if (typesettingInfo != null) {
+            LinkedHashMap<String, String> markFiles = new LinkedHashMap<>();
+            if (typesettingInfo.getMarks() != null) {
+                markFiles.putAll(typesettingInfo.getMarks());
+            }
+            markFiles.put("elementA", elementA);
+            markFiles.put("elementB", elementB);
+            markFiles.put("elementC", elementC);
+            markFiles.put("elementD", elementD);
+            typesettingInfo.setMarks(markFiles);
         }
 
         result.setMarks(marks);
         result.setAnchorPoints(Collections.emptyList());
         result.setOutputs(buildDefaultOutputs(supportMode(), context));
-        result.setUploadPath("forme/" + context.getBusinessId() + "/");
+        result.setUploadPath("forme/" + businessId + "/");
         return result;
     }
 
-    private void addBMark(List<FormeGenerationRequest.Mark> marks, String img, int finalWidth, double rightBasedX, double y) {
-        int width = 10;
-        int leftTopX = (int) Math.round(finalWidth - rightBasedX - width);
-        marks.add(createMark(img, width, 10, leftTopX, (int) Math.round(y)));
+    private Set<Double> collectReferenceYs(TypesettingInfo typesettingInfo, double bottomY) {
+        Set<Double> ys = new LinkedHashSet<>();
+        ys.add((double) TOP_REFERENCE_Y_MM);
+        TypesettingElement element = typesettingInfo == null ? null : typesettingInfo.getElement();
+        if (element != null && element.getGridLines() != null && element.getGridLines().getYs() != null) {
+            // 网格线的 y 原值与顶部、底部参考线一起用于计算标记偏移。
+            ys.addAll(element.getGridLines().getYs());
+        }
+        ys.add(bottomY);
+        return ys;
     }
 
-    private FormeGenerationRequest.Mark createMark(String img, int width, int height, int x, int y) {
+    private void addBlockY(Set<Integer> positions, double y, double bottomY) {
+        long roundedY = Math.round(y);
+        if (y >= 0 && y + BLOCK_HEIGHT_MM <= bottomY && roundedY + BLOCK_HEIGHT_MM <= bottomY) {
+            positions.add((int) roundedY);
+        }
+    }
+
+    private FormeGenerationRequest.Mark createFullHeightMark(String img, int width, BigDecimal height, int x) {
         FormeGenerationRequest.Mark mark = new FormeGenerationRequest.Mark();
         mark.setImg(img);
-        mark.setSize(createSize(BigDecimal.valueOf(width), BigDecimal.valueOf(height)));
-        mark.setPosition(createPosition(Math.max(0, x), Math.max(0, y)));
+        mark.setSize(createSize(BigDecimal.valueOf(width), height));
+        mark.setPosition(createPosition(x, 0));
         return mark;
-    }
-
-    private com.mes.application.command.graphics.RemotePng createBlackPng(int width, int height) {
-        return com.mes.application.command.graphics.RemoteGraphics.png("BLACK", com.mes.application.command.graphics.RemoteGraphics.params("width", width, "height", height));
-    }
-
-    private BoundingBox readFormeBounds(String nestedSvg) {
-        if (StringUtils.isBlank(nestedSvg)) {
-            throw new IllegalArgumentException("nestedSvg 不能为空");
-        }
-        try {
-            return SvgResourceReader.scanXml(URI.create(nestedSvg), this::parseFormeBoundingBox);
-        } catch (RuntimeException e) {
-            throw new IllegalArgumentException("读取六渡大板标记坐标失败: " + nestedSvg, e);
-        }
     }
 }
