@@ -18,7 +18,7 @@ public class NestingRequest {
         private Integer spacing;
         /** 启用折叠规范化。 */
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        private Boolean foldNorm;
+        private Boolean norm;
         /**
          * 是否需要生成 plt 结果
          */

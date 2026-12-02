@@ -2918,7 +2918,7 @@ public class AppTypesettingService {
         }
         NestingRequest.NestManifest manifest = new NestingRequest.NestManifest();
         if (layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING) {
-            manifest.setFoldNorm(Boolean.TRUE);
+            manifest.setNorm(Boolean.TRUE);
         }
         NestingRequestComposeService composeService = nestingRequestComposeServiceMap.get(ruleMode);
         manifest.setSpacing(composeService == null ? ruleMode.getNestingSpacingMm() : composeService.resolveSpacing(ruleMode));

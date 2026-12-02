@@ -66,7 +66,7 @@ class NormalizedShapedLayoutTest {
     @InjectMocks private AppTypesettingService service;
 
     @Test
-    void submitsPendingPiecesWithoutWritingStateAndAddsOnlyFoldNormToTheManifest() {
+    void submitsPendingPiecesWithoutWritingStateAndAddsOnlyNormToTheManifest() {
         String originalMode = TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE.getCode();
         String callbackUrl = "https://example.test/callback/generate_nested_files";
         String algorithmUrl = "https://algorithm.example.test/nesting";
@@ -149,7 +149,7 @@ class NormalizedShapedLayoutTest {
         JsonMapper mapper = JsonMapper.builder().build();
         ObjectNode normalizedManifest = mapper.valueToTree(normalized.getNestManifest());
         ObjectNode originalManifest = mapper.valueToTree(original.getNestManifest());
-        assertTrue(normalizedManifest.remove("foldNorm").asBoolean());
+        assertTrue(normalizedManifest.remove("norm").asBoolean());
         assertEquals(originalManifest, normalizedManifest);
 
         ArgumentCaptor<TypesettingInfo> plates = ArgumentCaptor.forClass(TypesettingInfo.class);
