@@ -292,8 +292,8 @@ public class AlgorithmCoreApiService {
             headers.set("X-Fc-Invocation-Type", "Async");
 
             HttpEntity<Object> requestEntity = new HttpEntity<>(requestBody, headers);
+            log.info("AlgorithmCoreApiService request start: mode=async, url={}, apiPath={}, callbackUrl={}, requestBody={}", url, apiPath, callbackUrl, JsonLogUtil.toJSONString(requestBody));
             if (recordCall) {
-                log.info("AlgorithmCoreApiService request start: mode=async, url={}, apiPath={}, callbackUrl={}, requestBody={}", url, apiPath, callbackUrl, JsonLogUtil.toJSONString(requestBody));
                 saveCallRecord("async", url, apiPath, requestBody, type);
             }
 

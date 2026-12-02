@@ -32,6 +32,8 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.http.HttpEntity;
@@ -45,11 +47,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({MockitoExtension.class, OutputCaptureExtension.class})
 class NormalizedShapedLayoutTest {
 
     @Mock private OrderItemService orderItems;
@@ -66,7 +69,7 @@ class NormalizedShapedLayoutTest {
     @InjectMocks private AppTypesettingService service;
 
     @Test
-    void submitsPendingPiecesWithoutWritingStateAndAddsOnlyNormToTheManifest() {
+    void logsAndSubmitsPendingPiecesAtFullWidthWithoutWritingState(CapturedOutput output) {
         String originalMode = TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE.getCode();
         String callbackUrl = "https://example.test/callback/generate_nested_files";
         String algorithmUrl = "https://algorithm.example.test/nesting";
@@ -78,6 +81,11 @@ class NormalizedShapedLayoutTest {
         ReflectionTestUtils.setField(algorithm, "algorithmCoreApiCallRecordRepository", algorithmRecords);
         ReflectionTestUtils.setField(algorithm, "nestFilesUrl", algorithmUrl);
         when(restTemplate.postForEntity(eq(algorithmUrl), any(HttpEntity.class), eq(NestingResponse.class)))
+                .thenAnswer(invocation -> {
+                    assertThat(output.getAll()).contains("AlgorithmCoreApiService request start: mode=async",
+                            "requestBody=", testRequestId, "\"width\":1250", "\"norm\":true");
+                    return ResponseEntity.accepted().build();
+                })
                 .thenReturn(ResponseEntity.accepted().build());
 
         ProductionPiece first = piece("piece-1", "item-1", 2);
@@ -85,13 +93,10 @@ class NormalizedShapedLayoutTest {
         when(orderItems.findAllByOrderId("order")).thenReturn(List.of(orderItem("item-1"), orderItem("item-2")));
         when(pieces.findByOrderItemIds(List.of("item-1", "item-2")))
                 .thenReturn(List.of(first, second, piece("piece-3", "item-2", 0)));
-        TypesettingContainerWidthInset inset = new TypesettingContainerWidthInset();
-        inset.setWidthInset(25);
-        when(insets.findByMaterialIdAndLayoutMode("material", originalMode)).thenReturn(inset);
 
         service.testNormalizedShapedLayout(" order ", testRequestId, "factory");
 
-        verifyNoInteractions(algorithmRecords, redis, sequences, typesettings);
+        verifyNoInteractions(algorithmRecords, redis, sequences, typesettings, insets);
         verify(pieces).findByOrderItemIds(List.of("item-1", "item-2"));
         verifyNoMoreInteractions(pieces);
         verify(restTemplate).postForEntity(eq(algorithmUrl),
@@ -113,6 +118,9 @@ class NormalizedShapedLayoutTest {
         when(redis.opsForValue()).thenReturn(redisValues);
         when(redisValues.setIfAbsent(anyString(), any(), anyLong(), eq(TimeUnit.MINUTES))).thenReturn(true);
         when(sequences.nextSequence("factory", TypesettingSequenceUsageType.LAYOUT_ID)).thenReturn(10);
+        TypesettingContainerWidthInset inset = new TypesettingContainerWidthInset();
+        inset.setWidthInset(25);
+        when(insets.findByMaterialIdAndLayoutMode("material", originalMode)).thenReturn(inset);
 
         LayoutConfirmRequest originalRequest = new LayoutConfirmRequest();
         originalRequest.setManufacturerMetaId("factory");
@@ -139,7 +147,9 @@ class NormalizedShapedLayoutTest {
         assertEquals(callbackUrl, original.getCallbackConfig().getCallbackUrl());
         assertEquals(List.of(2400, 1800, 1600), normalized.getNestManifest().getContainers().stream()
                 .map(NestingRequest.Container::getHeight).toList());
-        assertEquals(List.of(1225, 1225, 1225), normalized.getNestManifest().getContainers().stream()
+        assertEquals(List.of(1250, 1250, 1250), normalized.getNestManifest().getContainers().stream()
+                .map(NestingRequest.Container::getWidth).toList());
+        assertEquals(List.of(1225, 1225, 1225), original.getNestManifest().getContainers().stream()
                 .map(NestingRequest.Container::getWidth).toList());
         assertEquals(List.of(2, 1), normalized.getNestManifest().getElements().stream()
                 .map(NestingRequest.Element::getCounts).toList());
@@ -150,6 +160,8 @@ class NormalizedShapedLayoutTest {
         ObjectNode normalizedManifest = mapper.valueToTree(normalized.getNestManifest());
         ObjectNode originalManifest = mapper.valueToTree(original.getNestManifest());
         assertTrue(normalizedManifest.remove("norm").asBoolean());
+        normalizedManifest.remove("containers");
+        originalManifest.remove("containers");
         assertEquals(originalManifest, normalizedManifest);
 
         ArgumentCaptor<TypesettingInfo> plates = ArgumentCaptor.forClass(TypesettingInfo.class);

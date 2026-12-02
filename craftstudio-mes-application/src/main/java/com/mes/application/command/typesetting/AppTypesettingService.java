@@ -1294,7 +1294,6 @@ public class AppTypesettingService {
         validateAndBuildCommonProcedureFlow(productionPieces, typesettingInfos);
         requireSuccessfulLayoutValidation(validateMaterials(productionPieces));
         requireSuccessfulLayoutValidation(validateSpecialProcedureMaterials(productionPieces));
-        applyToLayoutContainerWidthInset(request, productionPieces, typesettingInfos);
         validateCellSizeAgainstContainers(request, productionPieces, typesettingInfos, layoutMode);
 
         if (StringUtils.isBlank(generateNestedFilesCallbackUrl)) {
