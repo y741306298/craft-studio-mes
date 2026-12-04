@@ -14,18 +14,27 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @RestController
 @RequestMapping("/api/configSide/typesetting/compbus")
-@ConditionalOnProperty(prefix = "mes.compbus", name = {"python", "svg.root"})
+@ConditionalOnProperty(prefix = "mes.compbus", name = "python")
 public class CompbusGangingController {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompbusGangingController.class);
     private static final int INVALID_DIRECTION_EXIT_CODE = 2;
+    private static final HttpClient OSS_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .build();
     private static final String GANG_SVGS = """
             import json
             import sys
@@ -52,12 +61,18 @@ public class CompbusGangingController {
             """;
 
     private final Path python;
-    private final Path svgRoot;
+    private final String ossHost;
+    private final String customOssHost;
 
     public CompbusGangingController(@Value("${mes.compbus.python}") String python,
-                                   @Value("${mes.compbus.svg.root}") String svgRoot) {
+                                   @Value("${ali-cloud.oss.endpoint:${spring.cloud.alicloud.oss.endpoint:}}") String ossEndpoint,
+                                   @Value("${ali-cloud.oss.raw-bucket:${spring.cloud.alicloud.oss.bucket-name:}}") String ossBucket,
+                                   @Value("${mes.compbus.oss.host:}") String customOssHost) {
         this.python = Path.of(python).toAbsolutePath();
-        this.svgRoot = Path.of(svgRoot).toAbsolutePath().normalize();
+        String endpointHost = URI.create(ossEndpoint.contains("://") ? ossEndpoint : "https://" + ossEndpoint + "/")
+                .getHost();
+        this.ossHost = endpointHost == null || ossBucket.isBlank() ? "" : ossBucket + "." + endpointHost;
+        this.customOssHost = customOssHost.strip();
     }
 
     @PostMapping(value = "/gang-up", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -72,17 +87,17 @@ public class CompbusGangingController {
         if (!Files.isRegularFile(python) || !Files.isExecutable(python)) {
             throw new IOException("compbus 的 Python 解释器不可执行，请检查 mes.compbus.python");
         }
-        if (!Files.isDirectory(svgRoot)) {
-            throw new IOException("compbus 的 SVG 输入目录不存在，请检查 mes.compbus.svg.root");
-        }
-        Path root = svgRoot.toRealPath();
-        Path first = resolveSvg(root, request.firstSvgPath(), "firstSvgPath");
-        Path second = resolveSvg(root, request.secondSvgPath(), "secondSvgPath");
+        URI firstUrl = resolveSvgUrl(request.firstSvgPath(), "firstSvgPath");
+        URI secondUrl = resolveSvgUrl(request.secondSvgPath(), "secondSvgPath");
 
         Path workDir = Files.createTempDirectory("mes-compbus-");
+        Path first = workDir.resolve("first.svg");
+        Path second = workDir.resolve("second.svg");
         Path output = workDir.resolve("gang_up.svg");
         Path processLog = workDir.resolve("compbus.log");
         try {
+            downloadSvg(firstUrl, first, "firstSvgPath");
+            downloadSvg(secondUrl, second, "secondSvgPath");
             String direction = request.direction().strip().toUpperCase(Locale.ROOT);
             runPython(first, second, output, processLog, direction, request.spacing());
             response.setContentType("image/svg+xml");
@@ -94,6 +109,8 @@ public class CompbusGangingController {
             try {
                 Files.deleteIfExists(processLog);
                 Files.deleteIfExists(output);
+                Files.deleteIfExists(first);
+                Files.deleteIfExists(second);
                 Files.deleteIfExists(workDir);
             } catch (IOException ex) {
                 LOGGER.warn("Failed to clean up compbus temporary files", ex);
@@ -101,23 +118,40 @@ public class CompbusGangingController {
         }
     }
 
-    private Path resolveSvg(Path root, String value, String field) {
-        if (value == null || value.isBlank() || !value.toLowerCase(Locale.ROOT).endsWith(".svg")) {
-            throw new IllegalArgumentException(field + " 必须提供 SVG 文件路径");
-        }
-        Path candidate = svgRoot.resolve(value).normalize();
-        if (!candidate.startsWith(svgRoot) && !candidate.startsWith(root)) {
-            throw new IllegalArgumentException(field + " 必须指向配置目录内的 SVG 文件");
-        }
+    private URI resolveSvgUrl(String value, String field) {
+        URI uri;
         try {
-            Path file = candidate.toRealPath();
-            if (file.startsWith(root) && Files.isRegularFile(file) && Files.isReadable(file)) {
-                return file;
-            }
-        } catch (IOException ex) {
-            throw new IllegalArgumentException(field + " 指向的 SVG 文件不存在或不可读取", ex);
+            uri = URI.create(value == null ? "" : value.strip());
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException(field + " 必须提供有效的 OSS HTTPS URL");
         }
-        throw new IllegalArgumentException(field + " 必须指向配置目录内可读取的 SVG 文件");
+        String host = uri.getHost();
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null || uri.getRawUserInfo() != null
+                || (uri.getPort() != -1 && uri.getPort() != 443) || uri.getRawFragment() != null
+                || !uri.getPath().toLowerCase(Locale.ROOT).endsWith(".svg")) {
+            throw new IllegalArgumentException(field + " 必须提供 OSS SVG 的 HTTPS URL");
+        }
+        if (!host.equalsIgnoreCase(ossHost) && !host.equalsIgnoreCase(customOssHost)
+                && !host.equalsIgnoreCase(ossHost.replace("-internal.aliyuncs.com", ".aliyuncs.com"))) {
+            throw new IllegalArgumentException(field + " 的域名不在 MES 配置的 OSS 域名内");
+        }
+        return uri;
+    }
+
+    private void downloadSvg(URI url, Path target, String field) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(url).timeout(Duration.ofSeconds(30)).GET().build();
+        HttpResponse<Path> response;
+        try {
+            response = OSS_CLIENT.send(request, HttpResponse.BodyHandlers.ofFile(target));
+        } catch (IOException ex) {
+            throw new IOException(field + " 从 OSS 下载失败，请检查网络和 OSS 地址", ex);
+        }
+        if (response.statusCode() != 200) {
+            throw new IOException(field + " 从 OSS 下载失败，OSS 返回 HTTP " + response.statusCode());
+        }
+        if (Files.size(target) == 0) {
+            throw new IOException(field + " 从 OSS 下载的 SVG 为空");
+        }
     }
 
     private void runPython(Path first, Path second, Path output, Path processLog, String direction, BigDecimal spacing)
