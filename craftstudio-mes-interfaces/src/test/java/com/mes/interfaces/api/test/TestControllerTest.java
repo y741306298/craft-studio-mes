@@ -1,0 +1,93 @@
+package com.mes.interfaces.api.test;
+
+import com.mes.application.command.typesetting.AppTypesettingService;
+import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
+import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
+import com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+class TestControllerTest {
+    private final AppTypesettingService typesettingService = mock(AppTypesettingService.class);
+    private final TypesettingResultController resultController = new TypesettingResultController(typesettingService, null);
+    private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
+
+    @Test
+    void normalizedPreviewWaitsForTheOriginalTestCallback() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
+        var pending = mvc.perform(post("/api/manufacturerSide/test/normalizedShapedLayout")
+                        .param("orderId", "order-1")
+                        .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        ArgumentCaptor<String> id = ArgumentCaptor.forClass(String.class);
+        verify(typesettingService).testNormalizedShapedLayout(eq("order-1"), id.capture(), eq("factory"));
+
+        mvc.perform(post("/api/manufacturerSide/typesetting/callback/generate_nested_files/test")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"id":"%s","status":"success","results":[{"nestedSvg":"layout.svg","algorithmDetail":123}]}
+                                """.formatted(id.getValue())))
+                .andExpect(status().isOk());
+
+        mvc.perform(asyncDispatch(pending))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.results[0].algorithmDetail").value(123));
+        verifyNoMoreInteractions(typesettingService);
+    }
+
+    @Test
+    void bothOrderLayoutPathsReturnThePersistedBatchReference() throws Exception {
+        when(typesettingService.autoNormalizedLayout("order-1", "factory"))
+                .thenReturn(new AutoLayoutResult("LAYOUT-1", "factory", "graphics-1"));
+
+        var mvc = MockMvcBuilders.standaloneSetup(controller(), resultController).build();
+        for (String path : new String[]{"/api/manufacturerSide/typesettingResult/toLayout",
+                "/api/manufacturerSide/test/autoLayout"}) {
+            mvc.perform(post(path)
+                            .param("orderId", "order-1")
+                            .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.layoutId").value("LAYOUT-1"))
+                    .andExpect(jsonPath("$.data.manufacturerMetaId").value("factory"));
+        }
+        verify(typesettingService, times(2)).autoNormalizedLayout("order-1", "factory");
+    }
+
+    @Test
+    void pythonGangingUsesTheSameServiceForBothConfigSideRoutes() throws Exception {
+        CompbusGangingService compbus = mock(CompbusGangingService.class);
+        beans.addBean("compbus", compbus);
+        var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
+        String body = """
+                {"firstSvgPath":"https://files.test/1.svg","secondSvgPath":"https://files.test/2.svg","direction":"RIGHT","spacing":5}
+                """;
+        mvc.perform(post("/api/configSide/test/compbus/gang-up")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+        mvc.perform(post("/api/configSide/typesetting/compbus/gang-up")
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk());
+        verify(compbus, times(2)).gangUp(any(CompbusGangingService.GangingRequest.class), any());
+    }
+
+    private TestController controller() {
+        return new TestController(typesettingService, resultController, beans.getBeanProvider(CompbusGangingService.class));
+    }
+}

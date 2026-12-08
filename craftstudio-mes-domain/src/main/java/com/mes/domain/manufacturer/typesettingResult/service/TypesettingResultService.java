@@ -1,0 +1,227 @@
+package com.mes.domain.manufacturer.typesettingResult.service;
+
+import com.mes.domain.manufacturer.printingPlate.entity.PrintingPlate;
+import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateElement;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
+import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.BeanUtils;
+import org.springframework.stereotype.Service;
+
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+@Service
+@RequiredArgsConstructor
+public class TypesettingResultService {
+    public static final String PRINT_OPERATION_PREFIX = "FORME_OP:PRINT:";
+
+    private final TypesettingResultRepository resultRepository;
+    private final PrintingPlateRepository plateRepository;
+
+    public List<TypesettingResult> findResults(String manufacturerMetaId, String typesettingId) {
+        return resultRepository.filterList(1, Integer.MAX_VALUE, batchFilters(manufacturerMetaId, typesettingId));
+    }
+
+    public List<PrintingPlate> findPlates(String manufacturerMetaId, String typesettingId) {
+        return plateRepository.filterList(1, Integer.MAX_VALUE, batchFilters(manufacturerMetaId, typesettingId));
+    }
+
+    private Map<String, Object> batchFilters(String manufacturerMetaId, String typesettingId) {
+        return Map.of("manufacturerMetaId", manufacturerMetaId,
+                "typesettingId_in", List.of(typesettingId, typesettingId + "-Mirror"));
+    }
+
+    public TypesettingResultInfo findInfoById(String id) {
+        TypesettingResult result = resultRepository.findById(id);
+        return result == null ? null : toInfo(result, plateRepository.findById(id));
+    }
+
+    public List<TypesettingResultInfo> findInfosByTypesettingId(String typesettingId) {
+        List<TypesettingResult> results = resultRepository.filterList(1, Integer.MAX_VALUE,
+                Map.of("typesettingId", typesettingId));
+        if (results.isEmpty()) {
+            return List.of();
+        }
+        Map<String, PrintingPlate> plates = plateRepository.findByIds(results.stream().map(TypesettingResult::getId).toList());
+        return results.stream().map(result -> toInfo(result, plates.get(result.getId()))).toList();
+    }
+
+    public TypesettingResultInfo findInfoByTemplate(String manufacturerMetaId, String typesettingId, String templateCode) {
+        Map<String, Object> filters = new HashMap<>();
+        filters.put("typesettingId", typesettingId);
+        if (StringUtils.isNotBlank(manufacturerMetaId)) {
+            filters.put("manufacturerMetaId", manufacturerMetaId);
+        }
+        if (StringUtils.isNotBlank(templateCode)) {
+            filters.put("templateCode", templateCode);
+        }
+        return resultRepository.filterList(1, 1, filters).stream().findFirst()
+                .map(result -> toInfo(result, plateRepository.findById(result.getId())))
+                .orElse(null);
+    }
+
+    public List<TypesettingResultInfo> findByProductionPieceSourceIds(Collection<String> sourceIds) {
+        return resultRepository.findByProductionPieceSourceIds(sourceIds).stream()
+                .map(result -> toInfo(result, null)).toList();
+    }
+
+    public TypesettingResultInfo add(TypesettingResultInfo info) {
+        return toInfo(resultRepository.add(toResult(info)), null);
+    }
+
+    public boolean reserveConfirmation(TypesettingResultInfo info, String previousStatus, String workflowId) {
+        return !TypesettingResultStatus.COMPLETED.getCode().equals(previousStatus)
+                && resultRepository.reserveConfirmation(info.getId(), info.getManufacturerMetaId(), previousStatus, workflowId);
+    }
+
+    public void restoreConfirmation(TypesettingResultInfo info, String workflowId, String reason) {
+        resultRepository.restoreConfirmation(info.getId(), workflowId, info.getConfirmationPreviousStatus(), reason);
+    }
+
+    public void restoreUnsubmittedConfirmations(String workflowId, String reason) {
+        resultRepository.restoreUnsubmittedConfirmations(workflowId, reason);
+    }
+
+    public void update(TypesettingResultInfo info, boolean generatedPlate) {
+        PrintingPlate previousPlate = plateRepository.findById(info.getId());
+        PrintingPlateStatus plateStatus = resolvePlateStatus(info);
+        if (!generatedPlate) {
+            TypesettingResult stored = resultRepository.findById(info.getId());
+            boolean completed = stored != null && stored.getStatus() == TypesettingResultStatus.COMPLETED;
+            if (completed && previousPlate == null) {
+                throw new IllegalStateException("印版不存在：" + info.getId());
+            }
+            if (previousPlate != null && (completed || (stored != null
+                    && stored.getStatus() == TypesettingResultStatus.PENDING) || isPrintStatus(previousPlate.getStatus()))) {
+                plateRepository.update(toPlate(info, previousPlate, plateStatus, false));
+                return;
+            }
+        }
+
+        if (generatedPlate || previousPlate != null) {
+            PrintingPlate plate = toPlate(info, previousPlate, plateStatus, generatedPlate);
+            if (previousPlate == null) {
+                plateRepository.add(plate);
+            } else {
+                plateRepository.update(plate);
+            }
+        }
+        TypesettingResult result = toResult(info);
+        if (generatedPlate) {
+            result.setStatus(TypesettingResultStatus.COMPLETED);
+            result.setRemark(null);
+        }
+        resultRepository.update(result);
+    }
+
+    public boolean compareAndSetPrintReport(String id, Integer expectedLeaveQuantity,
+                                            int leaveQuantity, String status, String remark) {
+        PrintingPlateStatus plateStatus = PrintingPlateStatus.getByCode(status);
+        return isPrintStatus(plateStatus)
+                && plateRepository.compareAndSetPrintReport(id, expectedLeaveQuantity, leaveQuantity, plateStatus, remark);
+    }
+
+    public void delete(TypesettingResultInfo info) {
+        PrintingPlate plate = plateRepository.findById(info.getId());
+        if (plate != null) {
+            plateRepository.delete(plate);
+        }
+        resultRepository.delete(toResult(info));
+    }
+
+    public void markFailed(Collection<String> ids, String remark) {
+        resultRepository.markFailed(ids, remark);
+    }
+
+    private TypesettingResult toResult(TypesettingResultInfo info) {
+        TypesettingResult result = new TypesettingResult();
+        BeanUtils.copyProperties(info, result, "element", "status");
+        TypesettingResultStatus status = TypesettingStatus.DISPATCH_IN_PROGRESS.getCode().equals(info.getStatus())
+                ? TypesettingResultStatus.CONFIRM_IN_PROGRESS : TypesettingResultStatus.getByCode(info.getStatus());
+        result.setStatus(status == null && isPrintStatus(resolvePlateStatus(info))
+                ? TypesettingResultStatus.CONFIRMED : status);
+        if (info.getElement() != null) {
+            TypesettingResultElement element = new TypesettingResultElement();
+            BeanUtils.copyProperties(info.getElement(), element);
+            result.setElement(element);
+        }
+        return result;
+    }
+
+    private TypesettingResultInfo toInfo(TypesettingResult result, PrintingPlate plate) {
+        TypesettingResultInfo info = new TypesettingResultInfo();
+        BeanUtils.copyProperties(result, info, "element", "status");
+        info.setStatus(result.getStatus() == null ? null : result.getStatus().getCode());
+        if (result.getElement() != null) {
+            TypesettingElement element = new TypesettingElement();
+            BeanUtils.copyProperties(result.getElement(), element);
+            info.setElement(element);
+        }
+        if (plate == null) {
+            return info;
+        }
+        if (plate.getStatus() != null && (result.getStatus() == TypesettingResultStatus.COMPLETED
+                || result.getStatus() == TypesettingResultStatus.PENDING
+                || (result.getStatus() == TypesettingResultStatus.CONFIRMED && isPrintStatus(plate.getStatus())))) {
+            BeanUtils.copyProperties(plate, info, "element", "status", "remark");
+            info.setStatus(plate.getStatus().getCode());
+            if (result.getStatus() == TypesettingResultStatus.COMPLETED || plate.getRemark() != null) {
+                info.setRemark(plate.getRemark());
+            }
+        }
+        if (plate.getElement() != null) {
+            if (info.getElement() == null) {
+                info.setElement(new TypesettingElement());
+            }
+            BeanUtils.copyProperties(plate.getElement(), info.getElement());
+        }
+        return info;
+    }
+
+    private PrintingPlate toPlate(TypesettingResultInfo info, PrintingPlate previous, PrintingPlateStatus status,
+                                  boolean generatedPlate) {
+        PrintingPlate plate = new PrintingPlate();
+        BeanUtils.copyProperties(info, plate, "element", "status");
+        plate.setTypesettingCode(info.getTypesettingId());
+        plate.setStatus(status == null ? PrintingPlateStatus.GENERATED : status);
+        if (previous != null) {
+            plate.setCreateTime(previous.getCreateTime());
+        }
+        if (info.getElement() != null) {
+            PrintingPlateElement element = new PrintingPlateElement();
+            BeanUtils.copyProperties(info.getElement(), element);
+            if (!generatedPlate && previous != null && previous.getElement() != null) {
+                element.setJson(previous.getElement().getJson());
+                element.setPlt(previous.getElement().getPlt());
+                element.setFormeSvg(previous.getElement().getFormeSvg());
+            }
+            plate.setElement(element);
+        }
+        return plate;
+    }
+
+    private PrintingPlateStatus resolvePlateStatus(TypesettingResultInfo info) {
+        if (TypesettingStatus.DISPATCH_IN_PROGRESS.getCode().equals(info.getStatus())
+                || (TypesettingStatus.CONFIRMED.getCode().equals(info.getStatus())
+                && StringUtils.trimToEmpty(info.getRemark()).startsWith(PRINT_OPERATION_PREFIX))) {
+            return PrintingPlateStatus.DISPATCHING;
+        }
+        return PrintingPlateStatus.getByCode(info.getStatus());
+    }
+
+    private boolean isPrintStatus(PrintingPlateStatus status) {
+        return status == PrintingPlateStatus.PRINTING || status == PrintingPlateStatus.PRINTING_IN_PROGRESS
+                || status == PrintingPlateStatus.COMPLETED;
+    }
+}

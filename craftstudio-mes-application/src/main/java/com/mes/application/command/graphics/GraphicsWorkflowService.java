@@ -51,7 +51,8 @@ public class GraphicsWorkflowService {
         executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(workers),Thread.ofPlatform().name("mes-graphics-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
     }
     public synchronized GraphicsWorkflow submit(String kind,Object input,String requestId){
-        if (!Set.of("TO_LAYOUT", "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT", "REDO", "BATCH_REDO", "PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK").contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
+        if (!Set.of("TO_LAYOUT", "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT", "REDO", "BATCH_REDO", "PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK",
+                "RESULT_TO_LAYOUT", "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT", "NORMALIZED_PREVIEW").contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
         if (input == null) throw new IllegalArgumentException("图形工作流参数不能为空");
         String payload = JSON.toJSONString(input);
         if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_MIB * 1024 * 1024) {
@@ -149,9 +150,11 @@ public class GraphicsWorkflowService {
     }
     private void validateBeforeSubmit(String kind, JSONObject p) {
         switch (kind) {
-            case "TO_LAYOUT" -> typesetting.getObject().validateToLayoutRequest(p.toJavaObject(LayoutConfirmRequest.class));
+            case "TO_LAYOUT", "RESULT_TO_LAYOUT" -> typesetting.getObject().validateToLayoutRequest(p.toJavaObject(LayoutConfirmRequest.class));
             case "CONFIRM_LAYOUT" -> typesetting.getObject().validateConfirmLayoutRequest(p.toJavaObject(TypesettingInfo.class));
             case "CONFIRM_PRINT" -> typesetting.getObject().validateConfirmPrintRequest(p.toJavaObject(ConfirmPrintRequest.class));
+            case "RESULT_CONFIRM_LAYOUT" -> typesetting.getObject().validateResultLayoutConfirmation(p.toJavaObject(TypesettingInfo.class));
+            case "RESULT_CONFIRM_PRINT" -> typesetting.getObject().validateResultPrintConfirmation(p.toJavaObject(ConfirmPrintRequest.class));
             case "BATCH_LAYOUT" -> p.getList("typesettingInfos", TypesettingInfo.class).forEach(typesetting.getObject()::validateConfirmLayoutRequest);
             case "BATCH_PRINT" -> p.getList("requests", ConfirmPrintRequest.class).forEach(typesetting.getObject()::validateConfirmPrintRequest);
             case "REDO" -> production.getObject().validateRedoRequest(p.getString("productionPieceId"),p.getInteger("increaseQuantity"));
@@ -188,15 +191,19 @@ public class GraphicsWorkflowService {
             cancelConfirmation(job.id(), job.error());
         }
         for (GraphicsWorkflow job : repository.findUnsubmittedRecoveries()) {
-            if (isConfirmation(job.kind())) {
+            if (requiresConfirmationCleanup(job.kind())) {
                 layouts.restoreUnsubmittedConfirmations(job.id(), job.error());
             }
             repository.finishUnsubmittedRecovery(job.id());
         }
     }
 
+    private boolean requiresConfirmationCleanup(String kind) {
+        return isConfirmation(kind) || kind.equals("RESULT_CONFIRM_LAYOUT") || kind.equals("RESULT_CONFIRM_PRINT");
+    }
+
     private void finishFailure(GraphicsWorkflow job, String result, String reason) {
-        if (isConfirmation(job.kind())) {
+        if (requiresConfirmationCleanup(job.kind())) {
             layouts.restoreUnsubmittedConfirmations(job.id(), reason);
         }
         repository.finish(job.id(), owner, result, reason);
@@ -206,6 +213,14 @@ public class GraphicsWorkflowService {
             RemoteGraphics.enter(client,job.id());
             JSONObject p=JSON.parseObject(job.payload());Object result=switch(job.kind()){
                 case "TO_LAYOUT" -> typesetting.getObject().toLayout(p.toJavaObject(LayoutConfirmRequest.class));
+                case "RESULT_TO_LAYOUT" -> typesetting.getObject().toLayoutResult(p.toJavaObject(LayoutConfirmRequest.class));
+                case "RESULT_CONFIRM_LAYOUT" -> typesetting.getObject().confirmResultLayout(p.getString("id"), p.getString("layoutMode"));
+                case "RESULT_CONFIRM_PRINT" -> typesetting.getObject().confirmResultPrint(p.toJavaObject(ConfirmPrintRequest.class));
+                case "NORMALIZED_PREVIEW" -> {
+                    typesetting.getObject().testNormalizedShapedLayout(
+                            p.getString("orderId"), p.getString("requestId"), p.getString("manufacturerMetaId"));
+                    yield Map.of("accepted", true);
+                }
                 case "CONFIRM_LAYOUT" -> typesetting.getObject().confirmLayout(p.toJavaObject(TypesettingInfo.class));
                 case "CONFIRM_PRINT" -> typesetting.getObject().confirmPrint(p.toJavaObject(ConfirmPrintRequest.class));
                 case "BATCH_LAYOUT" -> executeConfirmationBatch(p.getJSONArray("typesettingInfos"), false);
@@ -281,7 +296,7 @@ public class GraphicsWorkflowService {
         if("REDO".equals(kind)){var piece=pieces.findByProductionPieceId(p.getString("productionPieceId"));return piece==null?null:piece.getManufacturerId();}
         if("BATCH_REDO".equals(kind))return tenant("REDO",p.getJSONArray("pieces").getJSONObject(0));
         if(p.getJSONArray("typesettingInfos")!=null && !p.getJSONArray("typesettingInfos").isEmpty())return tenant("CONFIRM_LAYOUT",p.getJSONArray("typesettingInfos").getJSONObject(0));
-        if (Set.of("CONFIRM_LAYOUT", "CONFIRM_PRINT").contains(kind)) {
+        if (Set.of("CONFIRM_LAYOUT", "CONFIRM_PRINT", "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT").contains(kind)) {
             var layout = p.getString("id") == null ? null : layouts.findById(p.getString("id"));
             return layout == null ? null : layout.getManufacturerMetaId();
         }

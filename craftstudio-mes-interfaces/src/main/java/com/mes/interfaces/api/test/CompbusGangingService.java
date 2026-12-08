@@ -1,4 +1,4 @@
-package com.mes.interfaces.api.platform.configSide.typesetting;
+package com.mes.interfaces.api.test;
 
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -6,11 +6,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -25,11 +21,10 @@ import java.time.Duration;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
-@RestController
-@RequestMapping("/api/configSide/typesetting/compbus")
+@Component
 @ConditionalOnProperty(prefix = "mes.compbus", name = "python")
-public class CompbusGangingController {
-    private static final Logger LOGGER = LoggerFactory.getLogger(CompbusGangingController.class);
+public class CompbusGangingService {
+    private static final Logger LOGGER = LoggerFactory.getLogger(CompbusGangingService.class);
     private static final int INVALID_DIRECTION_EXIT_CODE = 2;
     private static final HttpClient OSS_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
@@ -64,7 +59,7 @@ public class CompbusGangingController {
     private final String ossHost;
     private final String customOssHost;
 
-    public CompbusGangingController(@Value("${mes.compbus.python}") String python,
+    public CompbusGangingService(@Value("${mes.compbus.python}") String python,
                                    @Value("${ali-cloud.oss.endpoint:${spring.cloud.alicloud.oss.endpoint:}}") String ossEndpoint,
                                    @Value("${ali-cloud.oss.raw-bucket:${spring.cloud.alicloud.oss.bucket-name:}}") String ossBucket,
                                    @Value("${mes.compbus.oss.host:}") String customOssHost) {
@@ -75,8 +70,7 @@ public class CompbusGangingController {
         this.customOssHost = customOssHost.strip();
     }
 
-    @PostMapping(value = "/gang-up", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public void gangUp(@RequestBody GangingRequest request, HttpServletResponse response)
+    public void gangUp(GangingRequest request, HttpServletResponse response)
             throws IOException, InterruptedException {
         if (request.direction() == null || request.direction().isBlank()) {
             throw new IllegalArgumentException("direction 必须提供拼版方向");

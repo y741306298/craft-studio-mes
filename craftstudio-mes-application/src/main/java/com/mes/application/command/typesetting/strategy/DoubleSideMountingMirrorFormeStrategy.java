@@ -7,6 +7,7 @@ import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.manufacturer.procedureFlow.util.ProcedureFlowNodeMatcher;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
@@ -41,7 +42,9 @@ public class DoubleSideMountingMirrorFormeStrategy implements MirrorFormeStrateg
         if (StringUtils.isBlank(origin.getElement().getNestedMirrorSvg())) {
             return null;
         }
-        TypesettingInfo mirror = JSON.parseObject(JSON.toJSONString(origin), TypesettingInfo.class);
+        boolean resultWorkflow = origin instanceof TypesettingResultInfo;
+        Class<? extends TypesettingInfo> mirrorType = resultWorkflow ? TypesettingResultInfo.class : TypesettingInfo.class;
+        TypesettingInfo mirror = JSON.parseObject(JSON.toJSONString(origin), mirrorType);
         restoreMissingProcedureFlowNodes(origin, mirror);
         mirror.setId(null);
         mirror.setTypesettingId(buildMirrorTypesettingId(origin));
@@ -50,6 +53,11 @@ public class DoubleSideMountingMirrorFormeStrategy implements MirrorFormeStrateg
                 : TypesettingLayoutMode.DOUBLE_SIDE_MOUNTING_LAYOUT).getCode());
         mirror.applyLayoutModeConfig();
         mirror.getElement().setNestedSvg(origin.getElement().getNestedMirrorSvg());
+        if (resultWorkflow) {
+            mirror.getElement().setJson(null);
+            mirror.getElement().setPlt(null);
+            mirror.getElement().setFormeSvg(null);
+        }
         if (sublimation) {
             // 反面保留原材料与尺寸，不复制正面工艺 mark，也不采用双面对裱的标签/留边模式。
             mirror.setMarks(new LinkedHashMap<>());

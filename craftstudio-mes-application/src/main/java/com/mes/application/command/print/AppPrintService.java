@@ -17,6 +17,7 @@ import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingPrintTaskService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowException;
 import com.piliofpala.craftstudio.shared.domain.base.repository.PagedResult;
 import io.micrometer.common.util.StringUtils;
@@ -165,6 +166,12 @@ public class AppPrintService {
         if (dbInfo == null) {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "排版信息不存在：" + request.getId());
         }
+        String currentStatus = dbInfo.getStatus();
+        if (dbInfo instanceof TypesettingResultInfo && !TypesettingStatus.PRINTING.getCode().equals(currentStatus)
+                && !TypesettingStatus.PRINTING_IN_PROGRESS.getCode().equals(currentStatus)
+                && !TypesettingStatus.COMPLETED.getCode().equals(currentStatus)) {
+            throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "印版尚未进入打印流程");
+        }
 
         Integer reportQuantity = request.getQuantity();
         if (reportQuantity != null && reportQuantity < 0) {
@@ -174,7 +181,7 @@ public class AppPrintService {
         int effectiveReportQuantity = 0;
         Integer expectedLeaveQuantity = dbInfo.getLeaveQuantity();
         int newLeaveQuantity = expectedLeaveQuantity == null ? 0 : expectedLeaveQuantity;
-        String newStatus = dbInfo.getStatus();
+        String newStatus = currentStatus;
         if (reportQuantity != null && reportQuantity > 0) {
             int currentLeaveQuantity = expectedLeaveQuantity == null ? 0 : expectedLeaveQuantity;
             effectiveReportQuantity = Math.min(reportQuantity, currentLeaveQuantity);
@@ -241,7 +248,7 @@ public class AppPrintService {
 
         // 印版状态和剩余数量必须最后更新，避免零件处理失败时留下“已完成”的印版。
         if (reportQuantity != null && reportQuantity > 0 && effectiveReportQuantity > 0) {
-            if (!typesettingService.compareAndSetPrintReport(request.getId(), expectedLeaveQuantity,
+            if (!typesettingService.compareAndSetPrintReport(dbInfo, expectedLeaveQuantity,
                     newLeaveQuantity, newStatus, reportRemark)) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams,
                         "排版信息已发生变化，请刷新后重试：" + request.getId());

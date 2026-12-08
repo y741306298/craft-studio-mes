@@ -29,14 +29,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-import org.springframework.web.context.request.async.DeferredResult;
-import tools.jackson.databind.JsonNode;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Logger;
 import java.util.function.Supplier;
@@ -57,8 +52,6 @@ public class TypesettingController {
     Logger logger = Logger.getLogger(TypesettingController.class.getName());
 
     private static final java.util.Set<String> PREPROCESS_NODE_NAMES = new java.util.HashSet<>(Arrays.asList("预处理", "待排版", "排版中", "打印中", "待打包", "已打包"));
-    private static final long TEST_LAYOUT_CALLBACK_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
-    private final Map<String, DeferredResult<ResponseEntity<ApiResponse<JsonNode>>>> pendingTestLayouts = new ConcurrentHashMap<>();
 
     /**
      * 统一查询排版和生产工件列表
@@ -229,27 +222,6 @@ public class TypesettingController {
         logger.info("response: " + JsonLogUtil.toJSONString(response));
         logger.info("========== toLayout 出参结束 ==========");
         return response;
-    }
-
-    /** 按订单提交规范异形排版测试并等待算法回调。 */
-    @PostMapping("/test/normalizedShapedLayout")
-    public DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> testNormalizedShapedLayout(
-            @RequestParam("orderId") String orderId,
-            @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
-            String authenticatedManufacturerMetaId) {
-        String requestId = "LAYOUT-TEST-" + UUID.randomUUID();
-        DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> result = new DeferredResult<>(
-                TEST_LAYOUT_CALLBACK_TIMEOUT_MS, ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
-                        .body(ApiResponse.fail(HttpStatus.GATEWAY_TIMEOUT.value(), "等待排版算法回调超时")));
-        pendingTestLayouts.put(requestId, result);
-        result.onCompletion(() -> pendingTestLayouts.remove(requestId, result));
-        try {
-            appTypesettingService.testNormalizedShapedLayout(orderId, requestId, authenticatedManufacturerMetaId);
-        } catch (RuntimeException | Error ex) {
-            pendingTestLayouts.remove(requestId, result);
-            throw ex;
-        }
-        return result;
     }
 
     /** Restricts list response logging to identifiers and state needed for diagnostics. */
@@ -435,21 +407,6 @@ public class TypesettingController {
         logger.info("========== handleGenerateNestedFilesCallback 入参结束 ==========");
         appTypesettingService.handleNestingCallback(response);
         return ApiResponse.success("回调处理成功");
-    }
-
-    @PostMapping("/callback/generate_nested_files/test")
-    public ApiResponse<JsonNode> handleTestNestedFilesCallback(@RequestBody JsonNode response) {
-        String requestId = response.path("id").asString("");
-        if (StringUtils.isBlank(requestId)) {
-            throw new IllegalArgumentException("回调 ID 不能为空");
-        }
-        log.info("规范异形排版测试回调：{}", response);
-        ApiResponse<JsonNode> body = ApiResponse.success(response);
-        DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> pending = pendingTestLayouts.remove(requestId);
-        if (pending != null) {
-            pending.setResult(ResponseEntity.ok(body));
-        }
-        return body;
     }
 
     /**

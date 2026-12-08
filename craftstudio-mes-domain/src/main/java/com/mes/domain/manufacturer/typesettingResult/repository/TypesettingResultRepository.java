@@ -1,0 +1,19 @@
+package com.mes.domain.manufacturer.typesettingResult.repository;
+
+import com.mes.domain.base.repository.BaseRepository;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+
+import java.util.Collection;
+import java.util.List;
+
+public interface TypesettingResultRepository extends BaseRepository<TypesettingResult> {
+    List<TypesettingResult> findByProductionPieceSourceIds(Collection<String> sourceIds);
+
+    boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String workflowId);
+
+    void restoreConfirmation(String id, String workflowId, String previousStatus, String reason);
+
+    void restoreUnsubmittedConfirmations(String workflowId, String reason);
+
+    void markFailed(Collection<String> ids, String remark);
+}

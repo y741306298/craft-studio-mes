@@ -1,0 +1,95 @@
+package com.mes.infra.dal.manufacurer.typesettingResult;
+
+import com.mongodb.ReadPreference;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
+import com.mes.infra.base.BasePO;
+import com.mes.infra.base.BaseRepositoryImp;
+import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
+import com.mes.infra.db.mongodb.SoftDeleteQuery;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.stereotype.Repository;
+
+import java.util.Collection;
+import java.util.Date;
+import java.util.List;
+
+@Repository
+public class TypesettingResultRepositoryImp extends BaseRepositoryImp<TypesettingResult, TypesettingResultPo>
+        implements TypesettingResultRepository {
+
+    @Override
+    public Class<TypesettingResultPo> poClass() {
+        return TypesettingResultPo.class;
+    }
+
+    @Override
+    public List<TypesettingResult> findByProductionPieceSourceIds(Collection<String> sourceIds) {
+        Criteria source = Criteria.where("sourceType").is("PRODUCTION_PIECE").and("sourceId").in(sourceIds);
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("typesettingCells").elemMatch(source));
+        query.fields().include("typesettingId").include("typesettingCells");
+        return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
+    }
+
+    @Override
+    public void update(TypesettingResult result) {
+        result.setUpdateTime(new Date());
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("_id").is(result.getId()));
+        if (mongoTemplate.replace(query, BasePO.fromDO(result, poClass())).getMatchedCount() == 0) {
+            throw new IllegalStateException("排版结果不存在：" + result.getId());
+        }
+    }
+
+    @Override
+    public boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String workflowId) {
+        Criteria criteria = Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId)
+                .and("status").is(previousStatus).and("confirmationWorkflowId").is(null);
+        Update update = new Update().set("status", TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode())
+                .set("confirmationWorkflowId", workflowId).set("confirmationPreviousStatus", previousStatus)
+                .unset("remark").set("updateTime", new Date());
+        return mongoTemplate.updateFirst(new SoftDeleteQuery(criteria), update, poClass()).getModifiedCount() == 1;
+    }
+
+    @Override
+    public void restoreConfirmation(String id, String workflowId, String previousStatus, String reason) {
+        Criteria criteria = confirmationOwnedBy(workflowId).and("_id").is(id);
+        mongoTemplate.updateFirst(new SoftDeleteQuery(criteria), restoreUpdate(previousStatus, reason), poClass());
+    }
+
+    @Override
+    public void restoreUnsubmittedConfirmations(String workflowId, String reason) {
+        Query query = new SoftDeleteQuery(unsubmittedConfirmationOwnedBy(workflowId))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("confirmationPreviousStatus");
+        for (TypesettingResultPo record : mongoTemplate.find(query, poClass())) {
+            Criteria criteria = unsubmittedConfirmationOwnedBy(workflowId).and("_id").is(record.getId());
+            mongoTemplate.updateFirst(new SoftDeleteQuery(criteria),
+                    restoreUpdate(record.getConfirmationPreviousStatus(), reason), poClass());
+        }
+    }
+
+    private Criteria confirmationOwnedBy(String workflowId) {
+        return Criteria.where("confirmationWorkflowId").is(workflowId)
+                .and("status").is(TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode());
+    }
+
+    private Criteria unsubmittedConfirmationOwnedBy(String workflowId) {
+        return confirmationOwnedBy(workflowId).and("remark").not().regex("^FORME_OP:");
+    }
+
+    private Update restoreUpdate(String previousStatus, String reason) {
+        String status = previousStatus == null ? TypesettingResultStatus.CONFIRMING.getCode() : previousStatus;
+        return new Update().set("status", status).set("remark", reason)
+                .unset("confirmationWorkflowId").unset("confirmationPreviousStatus").set("updateTime", new Date());
+    }
+
+    @Override
+    public void markFailed(Collection<String> ids, String remark) {
+        mongoTemplate.updateMulti(new SoftDeleteQuery(Criteria.where("_id").in(ids)),
+                new Update().set("status", TypesettingResultStatus.FAILED.getCode())
+                        .set("remark", remark).set("updateTime", new Date()), poClass());
+    }
+}

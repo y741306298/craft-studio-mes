@@ -1,0 +1,12 @@
+package com.mes.domain.manufacturer.typesettingResult.vo;
+
+import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
+import lombok.Getter;
+import lombok.Setter;
+
+/** 供排版和印版流程复用现有算法参数的数据视图。 */
+public class TypesettingResultInfo extends TypesettingInfo {
+    @Getter
+    @Setter
+    private String boardType;
+}

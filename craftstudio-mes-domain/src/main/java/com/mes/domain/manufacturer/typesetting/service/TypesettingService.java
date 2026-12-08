@@ -5,6 +5,8 @@ import com.mes.domain.base.repository.ApiResponse;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.repository.TypesettingRepository;
+import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowException;
 import io.micrometer.common.util.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,6 +20,9 @@ public class TypesettingService {
 
     @Autowired
     private TypesettingRepository typesettingRepository;
+
+    @Autowired
+    private TypesettingResultService typesettingResultService;
 
     /**
      * 根据多条件查询排版信息（支持分页）
@@ -310,7 +315,8 @@ public class TypesettingService {
         if (typesettingInfos.size() > 0) {
             return typesettingInfos.get(0);
         }
-        return null;
+        return StringUtils.isBlank(typesettingId) ? null
+                : typesettingResultService.findInfoByTemplate(null, typesettingId, null);
     }
 
     /**
@@ -329,7 +335,7 @@ public class TypesettingService {
         if (typesettingInfos != null && !typesettingInfos.isEmpty()) {
             return typesettingInfos.get(0);
         }
-        return null;
+        return typesettingResultService.findInfoByTemplate(null, typesettingId, templateCode);
     }
 
     /**
@@ -343,21 +349,28 @@ public class TypesettingService {
         }
         Map<String, String> searchFilters = new HashMap<>();
         searchFilters.put("typesettingId", typesettingId);
-        return typesettingRepository.fuzzySearch(searchFilters, 1, 1000);
+        List<TypesettingInfo> infos = typesettingRepository.fuzzySearch(searchFilters, 1, 1000);
+        return infos.isEmpty() ? new ArrayList<>(typesettingResultService.findInfosByTypesettingId(typesettingId)) : infos;
     }
 
     public List<TypesettingInfo> findByExactTypesettingIdFromPrimary(String typesettingId) {
         if (StringUtils.isBlank(typesettingId)) {
             return Collections.emptyList();
         }
-        return typesettingRepository.findByExactTypesettingIdFromPrimary(typesettingId);
+        List<TypesettingInfo> infos = typesettingRepository.findByExactTypesettingIdFromPrimary(typesettingId);
+        return infos.isEmpty() ? new ArrayList<>(typesettingResultService.findInfosByTypesettingId(typesettingId)) : infos;
     }
 
     public List<TypesettingInfo> findByProductionPieceSourceIds(Collection<String> sourceIds) {
         if (sourceIds == null || sourceIds.isEmpty()) {
             return Collections.emptyList();
         }
-        return typesettingRepository.findByProductionPieceSourceIds(sourceIds);
+        List<TypesettingInfo> layouts = new ArrayList<>(typesettingRepository.findByProductionPieceSourceIds(sourceIds));
+        Set<String> ids = layouts.stream().map(TypesettingInfo::getId).collect(Collectors.toSet());
+        typesettingResultService.findByProductionPieceSourceIds(sourceIds).stream()
+                .filter(result -> ids.add(result.getId()))
+                .forEach(layouts::add);
+        return layouts;
     }
 
     /**
@@ -471,6 +484,9 @@ public class TypesettingService {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "剩余数量不能为负数");
         }
         typesettingInfo.applyLayoutModeConfig();
+        if (typesettingInfo instanceof TypesettingResultInfo resultInfo) {
+            return typesettingResultService.add(resultInfo);
+        }
         return typesettingRepository.add(typesettingInfo);
     }
 
@@ -479,6 +495,14 @@ public class TypesettingService {
      * @param typesettingInfo 排版信息实体
      */
     public void updateTypesetting(TypesettingInfo typesettingInfo) {
+        updateTypesetting(typesettingInfo, false);
+    }
+
+    public void saveGeneratedPlate(TypesettingInfo typesettingInfo) {
+        updateTypesetting(typesettingInfo, true);
+    }
+
+    private void updateTypesetting(TypesettingInfo typesettingInfo, boolean generatedPlate) {
         if (typesettingInfo == null) {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "排版信息不能为空");
         }
@@ -495,7 +519,11 @@ public class TypesettingService {
         }
 
         typesettingInfo.applyLayoutModeConfig();
-        typesettingRepository.update(typesettingInfo);
+        if (typesettingInfo instanceof TypesettingResultInfo resultInfo) {
+            typesettingResultService.update(resultInfo, generatedPlate);
+        } else {
+            typesettingRepository.update(typesettingInfo);
+        }
     }
 
     public boolean reserveConfirmation(String id, String manufacturerMetaId, TypesettingStatus status, String workflowId) {
@@ -507,23 +535,39 @@ public class TypesettingService {
         return typesettingRepository.reserveConfirmation(id, manufacturerMetaId, previousStatus, status, workflowId);
     }
 
+    public boolean reserveConfirmation(TypesettingInfo info, String previousStatus, String status, String workflowId) {
+        if (info instanceof TypesettingResultInfo result) {
+            return typesettingResultService.reserveConfirmation(result, previousStatus, workflowId);
+        }
+        return reserveConfirmation(info.getId(), info.getManufacturerMetaId(), previousStatus, status, workflowId);
+    }
+
     public void restoreConfirmation(TypesettingInfo info, String workflowId, String reason) {
         if (info != null && workflowId != null && workflowId.equals(info.getConfirmationWorkflowId())) {
-            typesettingRepository.restoreConfirmation(info.getId(), workflowId, info.getConfirmationPreviousStatus(), reason);
+            if (info instanceof TypesettingResultInfo result) {
+                typesettingResultService.restoreConfirmation(result, workflowId, reason);
+            } else {
+                typesettingRepository.restoreConfirmation(info.getId(), workflowId, info.getConfirmationPreviousStatus(), reason);
+            }
         }
     }
 
     public void restoreUnsubmittedConfirmations(String workflowId, String reason) {
         typesettingRepository.restoreUnsubmittedConfirmations(workflowId, reason);
+        typesettingResultService.restoreUnsubmittedConfirmations(workflowId, reason);
     }
 
     /**
      * 按当前剩余数量原子更新打印报备，避免并发或重试请求重复扣减和划转工件数量。
      */
-    public boolean compareAndSetPrintReport(String id, Integer expectedLeaveQuantity, int leaveQuantity,
+    public boolean compareAndSetPrintReport(TypesettingInfo info, Integer expectedLeaveQuantity, int leaveQuantity,
                                             String status, String remark) {
+        if (info instanceof TypesettingResultInfo) {
+            return typesettingResultService.compareAndSetPrintReport(
+                    info.getId(), expectedLeaveQuantity, leaveQuantity, status, remark);
+        }
         return typesettingRepository.compareAndSetPrintReport(
-                id, expectedLeaveQuantity, leaveQuantity, status, remark);
+                info.getId(), expectedLeaveQuantity, leaveQuantity, status, remark);
     }
 
     /**
@@ -613,8 +657,10 @@ public class TypesettingService {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "ID 不能为空");
         }
         
-        TypesettingInfo typesettingInfo = typesettingRepository.findById(id);
-        if (typesettingInfo != null) {
+        TypesettingInfo typesettingInfo = findById(id);
+        if (typesettingInfo instanceof TypesettingResultInfo resultInfo) {
+            typesettingResultService.delete(resultInfo);
+        } else if (typesettingInfo != null) {
             typesettingRepository.delete(typesettingInfo);
         }
     }
@@ -628,7 +674,8 @@ public class TypesettingService {
         if (StringUtils.isBlank(id)) {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "ID 不能为空");
         }
-        return typesettingRepository.findById(id);
+        TypesettingInfo info = typesettingRepository.findById(id);
+        return info == null ? typesettingResultService.findInfoById(id) : info;
     }
 
     /** Updates only callback failure fields, preserving marks and concurrent document changes. */
@@ -636,14 +683,19 @@ public class TypesettingService {
         if (items == null || items.isEmpty()) {
             return;
         }
-        Set<String> ids = items.stream()
-                .filter(Objects::nonNull)
-                .filter(item -> StringUtils.isNotBlank(item.getId()))
-                .map(TypesettingInfo::getId)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (!ids.isEmpty()) {
-            typesettingRepository.batchUpdateCallbackFailure(ids, TypesettingStatus.FAILED.getCode(),
-                    StringUtils.isNotBlank(reason) ? reason : "印版处理失败");
+        Set<String> resultIds = new LinkedHashSet<>();
+        Set<String> legacyIds = new LinkedHashSet<>();
+        for (TypesettingInfo item : items) {
+            if (item != null && StringUtils.isNotBlank(item.getId())) {
+                (item instanceof TypesettingResultInfo ? resultIds : legacyIds).add(item.getId());
+            }
+        }
+        String remark = StringUtils.isNotBlank(reason) ? reason : "印版处理失败";
+        if (!legacyIds.isEmpty()) {
+            typesettingRepository.batchUpdateCallbackFailure(legacyIds, TypesettingStatus.FAILED.getCode(), remark);
+        }
+        if (!resultIds.isEmpty()) {
+            typesettingResultService.markFailed(resultIds, remark);
         }
     }
 }
