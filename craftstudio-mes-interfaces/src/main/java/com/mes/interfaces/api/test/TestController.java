@@ -26,6 +26,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+/** 提供 Python 拼版测试、规范化排版预览和按订单提交正式排版的接口。 */
 @RestController
 @RequiredArgsConstructor
 public class TestController {
@@ -37,6 +38,13 @@ public class TestController {
     private final Map<String, DeferredResult<ResponseEntity<ApiResponse<JsonNode>>>> pendingTestLayouts =
             new ConcurrentHashMap<>();
 
+    /**
+     * 调用 Python compbus 合并两份 SVG，并以 {@code image/svg+xml} 下载 {@code gang_up.svg}。
+     *
+     * @param request JSON 请求体。{@code firstSvgPath} 和 {@code secondSvgPath} 为 MES 配置的 OSS SVG HTTPS 地址，
+     *                {@code direction} 为拼版方向，{@code spacing} 为拼版间距
+     * @param response 文件下载响应。compbus 服务未启用时返回 HTTP 404
+     */
     @PostMapping(value = {"/api/configSide/test/compbus/gang-up", "/api/configSide/typesetting/compbus/gang-up"},
             consumes = MediaType.APPLICATION_JSON_VALUE)
     public void gangUp(@RequestBody CompbusGangingService.GangingRequest request, HttpServletResponse response)
@@ -49,6 +57,13 @@ public class TestController {
         service.gangUp(request, response);
     }
 
+    /**
+     * 按订单预览规范化排版。预览只提交算法试算，工件数量和排版记录保持原样。
+     *
+     * @param orderId 订单 ID，从请求查询参数传入
+     * @param authenticatedManufacturerMetaId 登录工厂 ID，由鉴权拦截器注入
+     * @return 异步返回算法回调的原始 JSON，最长等待两分钟，超时返回 HTTP 504
+     */
     @PostMapping({"/api/manufacturerSide/test/normalizedShapedLayout",
             "/api/manufacturerSide/typesetting/test/normalizedShapedLayout"})
     public DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> testNormalizedShapedLayout(
@@ -70,6 +85,12 @@ public class TestController {
         return result;
     }
 
+    /**
+     * 接收规范化排版预览的算法回调，按回调 ID 唤醒对应的预览请求。
+     *
+     * @param response 算法回调 JSON，顶层 {@code id} 必须与提交给算法的预览请求 ID 一致
+     * @return 包装后的原始回调 JSON
+     */
     @PostMapping({"/api/manufacturerSide/test/callback/generate_nested_files",
             "/api/manufacturerSide/typesetting/callback/generate_nested_files/test"})
     public ApiResponse<JsonNode> handleTestNestedFilesCallback(@RequestBody JsonNode response) {
@@ -85,6 +106,15 @@ public class TestController {
         return body;
     }
 
+    /**
+     * 复用 {@code /api/manufacturerSide/typesettingResult/toLayout} 的按订单入口，提交该订单待排版工件。
+     * 排版回调会把排版结果标记为单板、满版或残版。单个结果标记为单板，多个结果逐版按 SVG 高度判定，
+     * 高度为 2400 mm 的标记为满版，其余标记为残版。
+     *
+     * @param orderId 订单 ID，从请求查询参数传入
+     * @param authenticatedManufacturerMetaId 登录工厂 ID，由鉴权拦截器注入
+     * @return 任务受理信息，包含排版批次 ID、工厂 ID 和图形工作流任务 ID
+     */
     @PostMapping("/api/manufacturerSide/test/autoLayout")
     public ApiResponse<AutoLayoutResult> autoLayout(
             @RequestParam("orderId") String orderId,
