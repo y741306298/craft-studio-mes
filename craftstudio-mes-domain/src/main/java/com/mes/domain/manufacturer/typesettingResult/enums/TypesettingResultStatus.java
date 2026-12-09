@@ -10,6 +10,8 @@ public enum TypesettingResultStatus {
     LAYOUT_PROCESSING("layout_processing", "排版处理中"),
     IN_PROGRESS("in_progress", "排版中"),
     CONFIRMING("confirming", "待确认"),
+    PENDING_GANGING("pending_ganging", "待拼版"),
+    PENDING_FORME("pending_forme", "待制版"),
     CONFIRM_IN_PROGRESS("confirm_in_progress", "确认中"),
     CONFIRMED("confirmed", "已确认"),
     COMPLETED("completed", "已完成"),

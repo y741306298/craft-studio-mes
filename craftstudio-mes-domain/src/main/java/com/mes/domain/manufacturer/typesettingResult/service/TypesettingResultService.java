@@ -47,6 +47,12 @@ public class TypesettingResultService {
         return result == null ? null : toInfo(result, plateRepository.findById(id));
     }
 
+    /** 读取原排版尺寸和制版状态，避免叠加已经生成的印版尺寸。 */
+    public TypesettingResultInfo findResultInfoById(String id) {
+        TypesettingResult result = resultRepository.findById(id);
+        return result == null ? null : toInfo(result, null);
+    }
+
     public List<TypesettingResultInfo> findInfosByTypesettingId(String typesettingId) {
         List<TypesettingResult> results = resultRepository.filterList(1, Integer.MAX_VALUE,
                 Map.of("typesettingId", typesettingId));
@@ -123,6 +129,38 @@ public class TypesettingResultService {
             result.setRemark(null);
         }
         resultRepository.update(result);
+    }
+
+    public boolean hasPendingGanging(String manufacturerMetaId, String orderId) {
+        return resultRepository.existsPendingGanging(manufacturerMetaId, orderId);
+    }
+
+    public void saveNormalizedPlate(TypesettingResultInfo info, PrintingPlateStatus status, String workflowId) {
+        PrintingPlate plate = toPlate(info, null, status, true);
+        plate.setDeviceCode(null);
+        plate.setDeviceName(null);
+        plate.setRemark(null);
+        plate.setCreateTime(null);
+        plate.setUpdateTime(null);
+        plateRepository.add(plate);
+        completeConfirmation(info.getId(), workflowId);
+    }
+
+    /** MongoDB 跨集合写入中断时，已生成的印版可以补齐原排版结果的完成状态。 */
+    public boolean completeExistingNormalizedPlate(String id, String workflowId) {
+        PrintingPlate plate = plateRepository.findById(id);
+        if (plate == null || (plate.getStatus() != PrintingPlateStatus.WAITING
+                && plate.getStatus() != PrintingPlateStatus.PENDING_GROUPING)) {
+            return false;
+        }
+        completeConfirmation(id, workflowId);
+        return true;
+    }
+
+    private void completeConfirmation(String id, String workflowId) {
+        if (!resultRepository.completeConfirmation(id, workflowId)) {
+            throw new IllegalStateException("规范化制版任务状态已变化：" + id);
+        }
     }
 
     public boolean compareAndSetPrintReport(String id, Integer expectedLeaveQuantity,

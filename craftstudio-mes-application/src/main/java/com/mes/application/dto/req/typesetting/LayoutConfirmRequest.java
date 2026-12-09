@@ -15,6 +15,9 @@ public class LayoutConfirmRequest extends ApiRequest {
 
     private String manufacturerMetaId;
 
+    /** 由按订单自动排版入口填充，随后台工作流保存。 */
+    private String orderId;
+
     private List<TypesettingProductionPieceVO> typesettingCells;
 
     private List<ContainerInfo> containers;

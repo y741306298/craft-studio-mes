@@ -16,6 +16,7 @@ public class TypesettingSequencePoolPo extends BasePO<TypesettingSequencePool> {
     private String manufacturerMetaId;
     private String usageType;
     private List<Integer> sequenceArray;
+    private Integer parcelNumber;
 
     @Override
     public TypesettingSequencePool toDO() {

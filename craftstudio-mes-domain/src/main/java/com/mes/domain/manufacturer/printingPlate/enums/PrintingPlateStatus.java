@@ -7,6 +7,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public enum PrintingPlateStatus {
     GENERATED("pending", "已生成"),
+    PENDING_GROUPING("pending_grouping", "待分组"),
+    WAITING("waiting", "等待中"),
     DISPATCHING("dispatching", "下发中"),
     PRINTING("printing", "待打印"),
     PRINTING_IN_PROGRESS("printing_in_progress", "打印中"),

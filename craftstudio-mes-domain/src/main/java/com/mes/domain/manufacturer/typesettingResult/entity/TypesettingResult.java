@@ -17,6 +17,8 @@ import java.util.Map;
 public class TypesettingResult extends BaseEntity {
     private String manufacturerMetaId;
     private String typesettingId;
+    private String orderId;
+    private Integer parcelNumber;
     private TypesettingResultElement element;
     private MaterialConfig materialConfig;
     private String oriName;

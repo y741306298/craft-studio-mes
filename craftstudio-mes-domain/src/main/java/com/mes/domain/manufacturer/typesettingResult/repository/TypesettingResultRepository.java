@@ -15,5 +15,9 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
 
     void restoreUnsubmittedConfirmations(String workflowId, String reason);
 
+    boolean existsPendingGanging(String manufacturerMetaId, String orderId);
+
+    boolean completeConfirmation(String id, String workflowId);
+
     void markFailed(Collection<String> ids, String remark);
 }

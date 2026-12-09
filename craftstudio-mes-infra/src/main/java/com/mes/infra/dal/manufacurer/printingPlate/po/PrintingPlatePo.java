@@ -21,6 +21,8 @@ import java.util.Map;
 public class PrintingPlatePo extends BasePO<PrintingPlate> {
     private String manufacturerMetaId;
     private String typesettingId;
+    private String orderId;
+    private Integer parcelNumber;
     private String typesettingCode;
     private Element element;
     private String status;

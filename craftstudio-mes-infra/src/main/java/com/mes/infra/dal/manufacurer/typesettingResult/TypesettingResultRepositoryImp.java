@@ -87,6 +87,23 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
+    public boolean existsPendingGanging(String manufacturerMetaId, String orderId) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("orderId").is(orderId).and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode()))
+                .withReadPreference(ReadPreference.primary());
+        return mongoTemplate.exists(query, poClass());
+    }
+
+    @Override
+    public boolean completeConfirmation(String id, String workflowId) {
+        Criteria criteria = confirmationOwnedBy(workflowId).and("_id").is(id);
+        Update update = new Update().set("status", TypesettingResultStatus.COMPLETED.getCode())
+                .unset("confirmationWorkflowId").unset("confirmationPreviousStatus").unset("remark")
+                .set("updateTime", new Date());
+        return mongoTemplate.updateFirst(new SoftDeleteQuery(criteria), update, poClass()).getModifiedCount() == 1;
+    }
+
+    @Override
     public void markFailed(Collection<String> ids, String remark) {
         mongoTemplate.updateMulti(new SoftDeleteQuery(Criteria.where("_id").in(ids)),
                 new Update().set("status", TypesettingResultStatus.FAILED.getCode())

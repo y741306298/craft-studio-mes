@@ -1,5 +1,6 @@
 package com.mes.interfaces.api.test;
 
+import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
@@ -88,6 +89,23 @@ class TestControllerTest {
         verify(typesettingService).handleNormalizedNestingCallback(callback.capture());
         assertEquals("LAYOUT-RESULT-test", callback.getValue().getId());
         assertEquals("board.svg", callback.getValue().getResults().getFirst().getNestedSvg());
+        verifyNoMoreInteractions(typesettingService);
+    }
+
+    @Test
+    void normalizedFormeCallbackUsesItsDedicatedHandler() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
+        mvc.perform(post("/api/manufacturerSide/test/callback/normalized_forme")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"id":"board#task","status":"success","result":{"formeSvg":"plate.svg"}}
+                                """))
+                .andExpect(status().isOk());
+
+        var callback = ArgumentCaptor.forClass(FormeGenerationResponse.class);
+        verify(typesettingService).handleNormalizedFormeCallback(callback.capture());
+        assertEquals("board#task", callback.getValue().getId());
+        assertEquals("plate.svg", callback.getValue().getResult().getFormeSvg());
         verifyNoMoreInteractions(typesettingService);
     }
 

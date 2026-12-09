@@ -25,6 +25,8 @@ import java.util.Map;
 public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private String manufacturerMetaId;
     private String typesettingId;
+    private String orderId;
+    private Integer parcelNumber;
     private Element element;
     private MaterialConfig materialConfig;
     private String oriName;

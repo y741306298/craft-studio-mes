@@ -1,5 +1,6 @@
 package com.mes.interfaces.api.test;
 
+import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
@@ -130,10 +131,19 @@ public class TestController {
         return ApiResponse.success("回调已受理");
     }
 
+    /** 接收满版制版算法回调并保存规范化印版。 */
+    @PostMapping(AppTypesettingService.NORMALIZED_FORME_CALLBACK_PATH)
+    public ApiResponse<String> handleNormalizedFormeCallback(@RequestBody FormeGenerationResponse response) {
+        log.info("收到规范化制版算法回调，requestBody={}", jsonMapper.writeValueAsString(response));
+        appTypesettingService.handleNormalizedFormeCallback(response);
+        return ApiResponse.success("回调处理成功");
+    }
+
     /**
      * 复用 {@code /api/manufacturerSide/typesettingResult/toLayout} 的按订单入口，提交该订单待排版工件。
-     * 排版回调会把排版结果标记为单板、满版或残版。单个结果标记为单板，多个结果逐版按 SVG 高度判定，
-     * 高度为 2400、1800 或 1600 mm 的标记为满版，其余标记为残版。
+     * 逐版按 SVG 高度判定板型。高度为 2400、1800 或 1600 mm 的标记为满版，其余标记为残版。
+     * 单板编号为 1/1。残版进入待拼版，单板满版制版后进入待分组。
+     * 多板中的满版制版后，同订单有待拼版残版则进入等待中，否则进入待分组。
      *
      * @param orderId 订单 ID，从请求查询参数传入
      * @param authenticatedManufacturerMetaId 登录工厂 ID，由鉴权拦截器注入

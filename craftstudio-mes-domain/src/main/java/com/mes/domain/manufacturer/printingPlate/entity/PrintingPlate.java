@@ -13,6 +13,8 @@ import java.util.Map;
 public class PrintingPlate extends BaseEntity {
     private String manufacturerMetaId;
     private String typesettingId;
+    private String orderId;
+    private Integer parcelNumber;
     private String typesettingCode;
     private PrintingPlateElement element;
     private PrintingPlateStatus status;

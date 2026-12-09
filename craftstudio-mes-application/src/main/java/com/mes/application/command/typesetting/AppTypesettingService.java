@@ -2,6 +2,7 @@ package com.mes.application.command.typesetting;
 
 import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.AlgorithmCoreApiService;
+import com.mes.application.command.graphics.GraphicsWorkflowService;
 import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.graphics.SvgResourceReader;
 import com.mes.application.command.api.ProductCoreApiService;
@@ -21,6 +22,7 @@ import com.mes.application.command.typesetting.layout.FormeBuildContext;
 import com.mes.application.command.typesetting.layout.CaifuOpenBackA30HFilmNestingRuleService;
 import com.mes.application.command.typesetting.layout.FormeLayoutBuildResult;
 import com.mes.application.command.typesetting.layout.NestingRequestRuleService;
+import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
 import com.mes.application.command.typesetting.nesting.NestingRequestComposeService;
 import com.mes.application.command.typesetting.service.MarkedNestingElementService;
 import com.mes.application.command.typesetting.layout.TypesettingLayoutModeBuildService;
@@ -72,6 +74,7 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolSe
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
@@ -159,6 +162,11 @@ public class AppTypesettingService {
     private static final int TAG_STRIP_HEIGHT_MM = 20;
     private static final String RESULT_LAYOUT_ID_PREFIX = "LAYOUT-RESULT-";
     public static final String NORMALIZED_LAYOUT_CALLBACK_PATH = "/api/manufacturerSide/test/callback/normalized_layout";
+    public static final String NORMALIZED_FORME_CALLBACK_PATH = "/api/manufacturerSide/test/callback/normalized_forme";
+    private static final String FORME_CALLBACK_PATH = "/api/manufacturerSide/typesetting/callback/generate_forme";
+    private static final String NORMALIZED_FORME_OPERATION = "FORME_OP:NORMALIZED";
+    private static final String FULL_BOARD = "满版";
+    private static final String REMAINDER_BOARD = "残版";
     private static final String NESTING_CALLBACK_PATH = "/api/manufacturerSide/typesetting/callback/generate_nested_files";
     private static final List<Integer> NORMALIZED_BOARD_HEIGHTS_MM = List.of(2400, 1800, 1600);
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_COVER_BOARD_PARTS_MM = 16;
@@ -178,6 +186,10 @@ public class AppTypesettingService {
     private TypesettingService domainTypesettingService;
     @Autowired
     private TypesettingResultService typesettingResultService;
+    @Autowired
+    private GraphicsWorkflowService graphicsWorkflowService;
+    @Autowired
+    private NormalizedFormeLayoutBuildService normalizedFormeLayoutBuildService;
     @Autowired
     private TypesettingContainerWidthInsetService containerWidthInsetService;
     @Autowired
@@ -1282,12 +1294,14 @@ public class AppTypesettingService {
             throw new IllegalArgumentException("规范化排版回调地址未配置");
         }
 
-        URI legacyCallback = URI.create(generateNestedFilesCallbackUrl.trim());
-        String path = StringUtils.removeEnd(legacyCallback.getRawPath(), "/");
-        String contextPath = StringUtils.endsWith(path, NESTING_CALLBACK_PATH)
-                ? StringUtils.removeEnd(path, NESTING_CALLBACK_PATH) : "";
-        return UriComponentsBuilder.fromUri(legacyCallback)
-                .replacePath(contextPath + NORMALIZED_LAYOUT_CALLBACK_PATH).build(true).toUriString();
+        return replaceCallbackPath(generateNestedFilesCallbackUrl, NESTING_CALLBACK_PATH, NORMALIZED_LAYOUT_CALLBACK_PATH);
+    }
+
+    private String replaceCallbackPath(String callbackUrl, String originalPath, String newPath) {
+        URI callback = URI.create(callbackUrl.trim());
+        String path = StringUtils.removeEnd(callback.getRawPath(), "/");
+        String contextPath = StringUtils.endsWith(path, originalPath) ? StringUtils.removeEnd(path, originalPath) : "";
+        return UriComponentsBuilder.fromUri(callback).replacePath(contextPath + newPath).build(true).toUriString();
     }
 
     public AutoLayoutResult autoNormalizedLayout(String orderId, String authenticatedManufacturerMetaId) {
@@ -1347,6 +1361,7 @@ public class AppTypesettingService {
 
         LayoutConfirmRequest request = new LayoutConfirmRequest();
         request.setManufacturerMetaId(manufacturerMetaId);
+        request.setOrderId(orderId.trim());
         request.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
         request.setTypesettingCells(cells);
         request.setContainers(Stream.of(1200, 1000)
@@ -1676,6 +1691,9 @@ public class AppTypesettingService {
         List<TypesettingInfo> typesettingInfos = prepared.layouts();
         ProcedureFlow commonProcedureFlow = prepared.flow();
         typesettingInfo.setTypesettingId(typesettingId);
+        if (typesettingInfo instanceof TypesettingResultInfo resultInfo) {
+            resultInfo.setOrderId(request.getOrderId());
+        }
         List<String> materialConfigs = productionPieces.stream()
                 .map(ProductionPiece::getMaterialConfig)
                 .filter(Objects::nonNull)
@@ -3708,36 +3726,170 @@ public class AppTypesettingService {
         return result;
     }
 
+    /** 在独立的图形工作流中生成满版标签，并提交规范化制版。 */
+    public void generateNormalizedForme(String recordId) {
+        List<String> lockKeys = List.of(buildTypesettingOperationLockKey(recordId));
+        String lockToken = acquireOperationLocks(lockKeys, "规范化制版正在处理中");
+        try {
+            TypesettingResultInfo result = typesettingResultService.findResultInfoById(recordId);
+            if (result == null || !FULL_BOARD.equals(result.getBoardType()) || StringUtils.isBlank(result.getOrderId())
+                    || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(result.getLayoutMode())) {
+                throw new IllegalArgumentException("找不到可制版的规范化满版排版结果：" + recordId);
+            }
+            if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
+                log.info("跳过已提交或已处理的规范化制版任务，resultId={}, status={}", recordId, result.getStatus());
+                return;
+            }
+            String workflowId = currentConfirmationWorkflowId();
+            beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
+            try {
+                FormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
+                Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
+                marks.put("elementF", request.getForme().getMarks().getFirst().getImg());
+                result.setMarks(marks);
+                result.setRemark(NORMALIZED_FORME_OPERATION);
+                domainTypesettingService.updateTypesetting(result);
+                FormeGenerationResponse admission = algorithmCoreApiService.generateFormeAsync(request);
+                if (admission != null && ("error".equalsIgnoreCase(admission.getStatus())
+                        || "failed".equalsIgnoreCase(admission.getStatus()))) {
+                    throw new IllegalStateException(StringUtils.defaultIfBlank(admission.getError(), "规范化制版算法拒绝任务"));
+                }
+                log.info("规范化制版任务已提交，typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}",
+                        result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId);
+            } catch (RuntimeException e) {
+                restoreConfirmationAfterFailure(result, workflowId, resolveExceptionMessage(e));
+                throw e;
+            }
+        } finally {
+            releaseOperationLocks(lockKeys, lockToken);
+        }
+    }
+
+    private FormeGenerationRequest buildNormalizedFormeGenerationRequest(TypesettingResultInfo result) {
+        TypesettingElement element = result.getElement();
+        if (element == null || StringUtils.isBlank(element.getNestedSvg()) || !isPositiveDimension(element.getWidth())
+                || !isPositiveDimension(element.getHeight()) || result.getParcelNumber() == null
+                || StringUtils.isBlank(result.getTemplateCode())) {
+            throw new IllegalArgumentException("规范化满版缺少原排版 SVG、尺寸或标签数据：" + result.getId());
+        }
+        if (StringUtils.isBlank(generateFormeUrl)) {
+            throw new IllegalArgumentException("制版回调地址未配置");
+        }
+        String manufacturerMetaId = result.getManufacturerMetaId();
+        FormeBuildContext context = new FormeBuildContext();
+        context.setTypesettingInfo(result);
+        context.setBusinessId(result.getId());
+        context.setNestedWidth(element.getWidth());
+        context.setNestedHeight(element.getHeight());
+        context.setPlateNameSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
+        context.setPlateNameBBSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
+        context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
+        FormeLayoutBuildResult layout = normalizedFormeLayoutBuildService.build(context);
+
+        FormeGenerationRequest.FormeInfo forme = new FormeGenerationRequest.FormeInfo();
+        forme.setSvgUrl(buildCompleteOssUrl(element.getNestedSvg()));
+        forme.setKnife(resolveFormeKnife(result));
+        forme.setMargin(layout.getMargin());
+        forme.setMarks(layout.getMarks());
+        forme.setAnchorPoints(layout.getAnchorPoints());
+        forme.getMachiningManifest().setItems(buildMachiningItems(result));
+
+        UploadConfig upload = new UploadConfig();
+        // 每次提交有独立目录，重试时旧任务写入的资产不会覆盖新任务。
+        upload.setUploadPath(appendManufacturerMetaIdToUploadPath(layout.getUploadPath(), result)
+                + result.getId() + "/" + result.getConfirmationWorkflowId() + "/");
+        upload.setOssConfig(aliCloudAuthService.getObjectStorageTempAuthConfig(result.getId()));
+
+        CallbackConfig callback = new CallbackConfig();
+        callback.setCallbackUrl(replaceCallbackPath(generateFormeUrl, FORME_CALLBACK_PATH, NORMALIZED_FORME_CALLBACK_PATH));
+        CallbackCustomValue identity = new CallbackCustomValue();
+        identity.setId(result.getId() + "#" + result.getConfirmationWorkflowId());
+        callback.setCallbackCustomValue(identity);
+
+        FormeGenerationRequest request = new FormeGenerationRequest();
+        request.setForme(forme);
+        request.setOutputs(layout.getOutputs());
+        request.setUploadConfig(upload);
+        request.setCallbackConfig(callback);
+        return request;
+    }
+
+    public void handleNormalizedFormeCallback(FormeGenerationResponse response) {
+        FormeCallbackIdentity identity = readFormeCallbackIdentity(response);
+        String recordId = identity.recordId();
+        String workflowId = identity.workflowId();
+        if (StringUtils.isBlank(workflowId)) {
+            throw new IllegalArgumentException("规范化制版回调缺少工作流 ID");
+        }
+        List<String> lockKeys = buildFormeCallbackLockKeys(recordId);
+        String lockToken = acquireOperationLocks(lockKeys, "印版生成回调正在处理中，请稍后重试");
+        try {
+            TypesettingResultInfo result = typesettingResultService.findResultInfoById(recordId);
+            if (result == null || !workflowId.equals(result.getConfirmationWorkflowId())
+                    || !TypesettingStatus.CONFIRM_IN_PROGRESS.getCode().equals(result.getStatus())
+                    || !NORMALIZED_FORME_OPERATION.equals(result.getRemark())) {
+                log.info("忽略过期或已处理的规范化制版回调，resultId={}, graphicsTaskId={}", recordId, workflowId);
+                return;
+            }
+            if (typesettingResultService.completeExistingNormalizedPlate(recordId, workflowId)) {
+                log.info("已补齐规范化排版结果的完成状态，resultId={}, graphicsTaskId={}", recordId, workflowId);
+                return;
+            }
+            FormeGenerationResponse.Result files = response.getResult();
+            if (!"success".equalsIgnoreCase(response.getStatus()) || files == null
+                    || StringUtils.isAnyBlank(files.getJson(), files.getFormeSvg()) || files.getPlt() == null
+                    || StringUtils.isAnyBlank(files.getPlt().getNormal(), files.getPlt().getReverse())) {
+                String reason = StringUtils.defaultIfBlank(response.getError(), "规范化制版回调未返回完整的 JSON、PLT 和 SVG");
+                domainTypesettingService.restoreConfirmation(result, workflowId, reason);
+                log.warn("规范化制版失败，resultId={}, graphicsTaskId={}, reason={}", recordId, workflowId, reason);
+                return;
+            }
+            PrintingPlateStatus status = !"1/1".equals(result.getTemplateCode()) && typesettingResultService.hasPendingGanging(
+                    result.getManufacturerMetaId(), result.getOrderId())
+                    ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
+            applyFormeGenerationResult(result, files);
+            TypesettingElement element = result.getElement();
+            element.setWidth(element.getWidth().add(BigDecimal.valueOf(NormalizedFormeLayoutBuildService.LABEL_WIDTH_MM)));
+            typesettingResultService.saveNormalizedPlate(result, status, workflowId);
+            log.info("规范化制版回调已落库，orderId={}, typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}, plateStatus={}",
+                    result.getOrderId(), result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId, status.getCode());
+        } finally {
+            releaseOperationLocks(lockKeys, lockToken);
+        }
+    }
+
     public void handleGenerateFormeCallback(FormeGenerationResponse response) {
-        if (response == null) {
-            throw new IllegalArgumentException("印版生成回调参数不能为空");
-        }
-        String recordId = null;
-        if (response.getCallbackConfig() != null && response.getCallbackConfig().getCallbackCustomValue() != null) {
-            recordId = response.getCallbackConfig().getCallbackCustomValue().getId();
-        }
-        if (StringUtils.isBlank(recordId)) {
-            recordId = response.getId();
-        }
-        if (StringUtils.isBlank(recordId)) {
-            throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
-        }
-        String[] callbackIdentity = recordId.split("#", 2);
-        recordId = callbackIdentity[0];
-        if (StringUtils.isBlank(recordId)) {
-            throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
-        }
-        String workflowId = callbackIdentity.length == 2 ? callbackIdentity[1] : null;
-        // 确认接口会持有排版操作锁直到算法提交返回；算法可能在提交尚未返回时就发起回调。
-        // 回调必须使用独立锁防重，否则会与确认线程互相竞争，导致完整结果被直接拒绝而无法落库。
-        List<String> callbackLockKeys = buildFormeCallbackLockKeys(recordId);
+        FormeCallbackIdentity identity = readFormeCallbackIdentity(response);
+        // 确认线程和快速返回的算法回调使用不同的锁。
+        List<String> callbackLockKeys = buildFormeCallbackLockKeys(identity.recordId());
         String callbackLockToken = acquireOperationLocks(callbackLockKeys, "印版生成回调正在处理中，请稍后重试");
         try {
-            doHandleGenerateFormeCallback(response, recordId, workflowId);
+            doHandleGenerateFormeCallback(response, identity.recordId(), identity.workflowId());
         } finally {
             releaseOperationLocks(callbackLockKeys, callbackLockToken);
         }
     }
+
+    private FormeCallbackIdentity readFormeCallbackIdentity(FormeGenerationResponse response) {
+        if (response == null) {
+            throw new IllegalArgumentException("印版生成回调参数不能为空");
+        }
+        String id = null;
+        if (response.getCallbackConfig() != null && response.getCallbackConfig().getCallbackCustomValue() != null) {
+            id = response.getCallbackConfig().getCallbackCustomValue().getId();
+        }
+        id = StringUtils.defaultIfBlank(id, response.getId());
+        if (StringUtils.isBlank(id)) {
+            throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
+        }
+        String[] identity = id.split("#", 2);
+        if (StringUtils.isBlank(identity[0])) {
+            throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
+        }
+        return new FormeCallbackIdentity(identity[0], identity.length == 2 ? identity[1] : null);
+    }
+
+    private record FormeCallbackIdentity(String recordId, String workflowId) {}
 
     private List<String> buildFormeCallbackLockKeys(String recordId) {
         if (StringUtils.isBlank(recordId)) {
@@ -3755,6 +3907,9 @@ public class AppTypesettingService {
                 || isFormeCallbackAlreadyHandled(typesettingInfo, response)) {
             log.info("忽略过期或已处理的印版生成回调，recordId={}, status={}", recordId, typesettingInfo.getStatus());
             return;
+        }
+        if (NORMALIZED_FORME_OPERATION.equals(typesettingInfo.getRemark())) {
+            throw new IllegalArgumentException("规范化制版需要使用专用回调接口");
         }
         boolean printSideEffectsPossible = false;
         boolean generatedPlateSaved = typesettingInfo instanceof TypesettingResultInfo
@@ -5201,12 +5356,24 @@ public class AppTypesettingService {
         if (normalizedOnly && !normalizedResult) {
             throw new IllegalArgumentException("回调批次不是规范化排版结果：" + typesettingId);
         }
+        boolean autoLayout = normalizedResult && StringUtils.isNotBlank(((TypesettingResultInfo) baseTypesettingInfo).getOrderId());
         if (isNestingCallbackAlreadyHandled(typesettingInfos)) {
+            if (autoLayout && "success".equals(response.getStatus())) {
+                submitNormalizedFormeJobs(typesettingInfos);
+            }
             log.info("忽略重复的排版算法回调，typesettingId={}, statuses={}", typesettingId,
                     typesettingInfos.stream().filter(Objects::nonNull).map(TypesettingInfo::getStatus).distinct().toList());
             return;
         }
 
+        if (autoLayout) {
+            // 自动排版先保存副版，主版作为整批结果保存完成的标记。
+            baseTypesettingInfo = typesettingInfos.stream()
+                    .filter(info -> TypesettingStatus.IN_PROGRESS.getCode().equals(info.getStatus()))
+                    .findFirst().orElse(baseTypesettingInfo);
+        }
+        List<TypesettingResultInfo> autoLayoutBoards = new ArrayList<>();
+        boolean savingAutoLayoutBatch = false;
         try {
             if ("success".equals(response.getStatus())) {
                 List<NestingResponse.Result> results = response.getResults();
@@ -5225,6 +5392,10 @@ public class AppTypesettingService {
                     List<TypesettingSourceCell> usedCells;
                     if (total == 1) {
                         usedCells = baseTypesettingInfo.getTypesettingCells();
+                        if (autoLayout) {
+                            NestingSvgData svg = readNestingSvg(null, callbackResult.getNestedSvg(), true);
+                            normalizedBoards.add(classifyNormalizedBoard(callbackResult, svg.size()));
+                        }
                     } else if (normalizedResult) {
                         NestingSvgData svg = readNestingSvg(cachedRequest, callbackResult.getNestedSvg(), true);
                         normalizedBoards.add(classifyNormalizedBoard(callbackResult, svg.size()));
@@ -5237,6 +5408,8 @@ public class AppTypesettingService {
                         taskHaveBlood = true;
                     }
                 }
+                Integer parcelNumber = autoLayout && normalizedBoards.stream().anyMatch(board -> FULL_BOARD.equals(board.type()))
+                        ? resolveNormalizedParcelNumber(typesettingInfos, baseTypesettingInfo.getManufacturerMetaId()) : null;
                 for (int i = 0; i < total; i++) {
                     NestingResponse.Result callbackResult = results.get(i);
                     List<TypesettingSourceCell> usedCells = usedCellsByResult.get(i);
@@ -5266,12 +5439,15 @@ public class AppTypesettingService {
                     }
                     TypesettingInfo result = i == 0 ? baseTypesettingInfo : cloneForCallback(baseTypesettingInfo);
                     if (normalizedResult && result instanceof TypesettingResultInfo resultInfo) {
-                        if (total == 1) {
+                        if (total == 1 && !autoLayout) {
                             resultInfo.setBoardType("单板");
                         } else {
                             NormalizedBoard board = normalizedBoards.get(i);
                             resultInfo.setBoardType(board.type());
                             element.setHeight(board.height());
+                            if (autoLayout && isPositiveDimension(board.width())) {
+                                element.setWidth(board.width());
+                            }
                         }
                     }
                     result.setStatus(TypesettingStatus.CONFIRMING.getCode());
@@ -5280,6 +5456,22 @@ public class AppTypesettingService {
                     }
                     result.setHaveBlood(taskHaveBlood);
                     result.setTemplateCode(templateCode);
+                    if (autoLayout && result instanceof TypesettingResultInfo resultInfo) {
+                        TypesettingResultInfo orderLayout = (TypesettingResultInfo) baseTypesettingInfo;
+                        resultInfo.setOrderId(orderLayout.getOrderId());
+                        resultInfo.setParcelNumber(parcelNumber);
+                        resultInfo.setManufacturerMetaId(orderLayout.getManufacturerMetaId());
+                        resultInfo.setIsUrgent(orderLayout.getIsUrgent());
+                        resultInfo.setMarks(orderLayout.getMarks());
+                        if (FULL_BOARD.equals(resultInfo.getBoardType())) {
+                            resultInfo.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
+                        } else if (REMAINDER_BOARD.equals(resultInfo.getBoardType())) {
+                            resultInfo.setStatus(TypesettingResultStatus.PENDING_GANGING.getCode());
+                        }
+                        resultInfo.setElement(mergeElementKeepingSize(resultInfo.getElement(), element));
+                        autoLayoutBoards.add(resultInfo);
+                        continue;
+                    }
                     if (i == 0) {
                         result.setElement(mergeElementKeepingSize(result.getElement(), element));
                         domainTypesettingService.updateTypesetting(result);
@@ -5290,10 +5482,12 @@ public class AppTypesettingService {
                         domainTypesettingService.addTypesetting(result);
                     }
                     if (normalizedResult && result instanceof TypesettingResultInfo resultInfo) {
-                        log.info("规范化排版板型已落库，typesettingId={}, templateCode={}, boardType={}, height={}, status={}",
-                                typesettingId, templateCode, resultInfo.getBoardType(), result.getElement().getHeight(),
-                                result.getStatus());
+                        logPersistedNormalizedBoard(resultInfo);
                     }
+                }
+                if (autoLayout) {
+                    savingAutoLayoutBatch = true;
+                    persistAutoLayoutBoards(typesettingInfos, autoLayoutBoards);
                 }
                 if (resultWorkflow) {
                     log.info("排版结果回调处理完成，typesettingId={}, graphicsTaskId={}, resultCount={}",
@@ -5309,8 +5503,68 @@ public class AppTypesettingService {
             String failureReason = "排版回调处理异常：" + resolveExceptionMessage(e);
             log.error("处理排版算法回调异常，typesettingId={}, graphicsTaskId={}",
                     typesettingId, RemoteGraphics.workflowId(), e);
-            markTypesettingsFailed(typesettingInfos, failureReason);
+            if (!savingAutoLayoutBatch) {
+                markTypesettingsFailed(typesettingInfos, failureReason);
+            }
             throw new RuntimeException(failureReason, e);
+        }
+        // 先让整批残版状态对制版回调可见，再逐个提交满版图形工作流。
+        submitNormalizedFormeJobs(autoLayoutBoards);
+    }
+
+    private void persistAutoLayoutBoards(List<TypesettingInfo> existing, List<TypesettingResultInfo> boards) {
+        Map<String, TypesettingInfo> existingByTemplate = existing.stream()
+                .filter(info -> StringUtils.isNotBlank(info.getTemplateCode()))
+                .collect(Collectors.toMap(TypesettingInfo::getTemplateCode, Function.identity(), (first, second) -> first));
+        for (TypesettingResultInfo board : boards.subList(1, boards.size())) {
+            TypesettingInfo previous = existingByTemplate.get(board.getTemplateCode());
+            if (previous == null) {
+                TypesettingInfo saved = domainTypesettingService.addTypesetting(board);
+                board.setId(saved.getId());
+            } else {
+                board.setId(previous.getId());
+                board.setCreateTime(previous.getCreateTime());
+                domainTypesettingService.updateTypesetting(board);
+            }
+            logPersistedNormalizedBoard(board);
+        }
+        TypesettingResultInfo first = boards.getFirst();
+        domainTypesettingService.updateTypesetting(first);
+        logPersistedNormalizedBoard(first);
+    }
+
+    private void logPersistedNormalizedBoard(TypesettingResultInfo board) {
+        log.info("规范化排版板型已落库，typesettingId={}, templateCode={}, boardType={}, height={}, status={}",
+                board.getTypesettingId(), board.getTemplateCode(), board.getBoardType(),
+                board.getElement().getHeight(), board.getStatus());
+    }
+
+    private int resolveNormalizedParcelNumber(List<TypesettingInfo> existing, String manufacturerMetaId) {
+        return existing.stream().filter(TypesettingResultInfo.class::isInstance).map(TypesettingResultInfo.class::cast)
+                .map(TypesettingResultInfo::getParcelNumber).filter(Objects::nonNull).findFirst()
+                .orElseGet(() -> typesettingSequencePoolService.nextSequence(
+                        manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER));
+    }
+
+    private void submitNormalizedFormeJobs(Collection<? extends TypesettingInfo> boards) {
+        RuntimeException lastFailure = null;
+        for (TypesettingInfo board : boards) {
+            if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(board.getStatus())) {
+                continue;
+            }
+            try {
+                var job = graphicsWorkflowService.submit(GraphicsWorkflowService.NORMALIZED_FORME,
+                        Map.of("id", board.getId()), "normalized-forme:" + board.getId());
+                log.info("规范化制版任务已入队，typesettingId={}, resultId={}, graphicsTaskId={}",
+                        board.getTypesettingId(), board.getId(), job.id());
+            } catch (RuntimeException e) {
+                lastFailure = e;
+                log.error("规范化制版任务入队失败，typesettingId={}, resultId={}",
+                        board.getTypesettingId(), board.getId(), e);
+            }
+        }
+        if (lastFailure != null) {
+            throw new IllegalStateException("有规范化制版任务未能入队", lastFailure);
         }
     }
 
@@ -5328,11 +5582,10 @@ public class AppTypesettingService {
         BigDecimal boardHeight = height;
         boolean full = NORMALIZED_BOARD_HEIGHTS_MM.stream()
                 .anyMatch(standardHeight -> boardHeight.compareTo(BigDecimal.valueOf(standardHeight)) == 0);
-        String type = full ? "满版" : "残版";
-        return new NormalizedBoard(type, height);
+        return new NormalizedBoard(full ? FULL_BOARD : REMAINDER_BOARD, height, svgSize == null ? null : svgSize.width);
     }
 
-    private record NormalizedBoard(String type, BigDecimal height) {
+    private record NormalizedBoard(String type, BigDecimal height, BigDecimal width) {
     }
 
     /** 只有多结果回调成功解析出来源时才允许重分配 cells；失败时保留原值。 */

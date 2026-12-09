@@ -9,4 +9,10 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private String boardType;
+    @Getter
+    @Setter
+    private String orderId;
+    @Getter
+    @Setter
+    private Integer parcelNumber;
 }

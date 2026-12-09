@@ -11,6 +11,7 @@ import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceServic
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.enums.OrderStatus;
@@ -29,6 +30,7 @@ import java.util.concurrent.*;
 
 @Service
 public class GraphicsWorkflowService {
+    public static final String NORMALIZED_FORME = "NORMALIZED_FORME";
     private static final Logger log=LoggerFactory.getLogger(GraphicsWorkflowService.class);
     private static final int MAX_PAYLOAD_MIB = 10;
     private final GraphicsWorkflowRepository repository;
@@ -53,7 +55,7 @@ public class GraphicsWorkflowService {
     public synchronized GraphicsWorkflow submit(String kind,Object input,String requestId){
         if (!Set.of("TO_LAYOUT", "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT", "REDO", "BATCH_REDO", "PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK",
                 "RESULT_TO_LAYOUT", "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT", "NORMALIZED_PREVIEW",
-                "NORMALIZED_NESTING_CALLBACK").contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
+                "NORMALIZED_NESTING_CALLBACK", NORMALIZED_FORME).contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
         if (input == null) throw new IllegalArgumentException("图形工作流参数不能为空");
         String payload = JSON.toJSONString(input);
         if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_MIB * 1024 * 1024) {
@@ -170,11 +172,22 @@ public class GraphicsWorkflowService {
     public List<GraphicsWorkflow> list(String business,String tenant){return repository.list(business,tenant);}
     public GraphicsWorkflow retry(String id,String tenant){
         GraphicsWorkflow old=find(id,tenant);
-        if(!Set.of("FAILED","RECOVERY_REQUIRED").contains(old.status()))throw new IllegalArgumentException("仅失败或待人工恢复的工作流可以重试");
         JSONObject payload=JSON.parseObject(old.payload());
+        boolean failed = Set.of("FAILED", "RECOVERY_REQUIRED").contains(old.status());
+        if (!failed && !canRetryNormalizedForme(old, payload)) {
+            throw new IllegalArgumentException("仅失败或待人工恢复的工作流可以重试");
+        }
         if (!Objects.equals(tenant, tenant(old.kind(),payload))) throw new GraphicsWorkflowException(403,"工作流业务对象已不属于当前工厂，不能重试");
         return submit(old.kind(),payload,null);
     }
+    private boolean canRetryNormalizedForme(GraphicsWorkflow job, JSONObject payload) {
+        if (!NORMALIZED_FORME.equals(job.kind()) || !"SUCCEEDED".equals(job.status())) {
+            return false;
+        }
+        TypesettingInfo result = layouts.findById(payload.getString("id"));
+        return result != null && TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus());
+    }
+
     @Scheduled(fixedDelayString="${graphics.workflow.poll-ms:500}") public void dispatch(){
         while(slots.tryAcquire()){
             GraphicsWorkflow job;
@@ -200,7 +213,8 @@ public class GraphicsWorkflowService {
     }
 
     private boolean requiresConfirmationCleanup(String kind) {
-        return isConfirmation(kind) || kind.equals("RESULT_CONFIRM_LAYOUT") || kind.equals("RESULT_CONFIRM_PRINT");
+        return isConfirmation(kind) || kind.equals("RESULT_CONFIRM_LAYOUT") || kind.equals("RESULT_CONFIRM_PRINT")
+                || NORMALIZED_FORME.equals(kind);
     }
 
     private void finishFailure(GraphicsWorkflow job, String result, String reason) {
@@ -217,6 +231,10 @@ public class GraphicsWorkflowService {
                 case "RESULT_TO_LAYOUT" -> typesetting.getObject().toLayoutResult(p.toJavaObject(LayoutConfirmRequest.class));
                 case "RESULT_CONFIRM_LAYOUT" -> typesetting.getObject().confirmResultLayout(p.getString("id"), p.getString("layoutMode"));
                 case "RESULT_CONFIRM_PRINT" -> typesetting.getObject().confirmResultPrint(p.toJavaObject(ConfirmPrintRequest.class));
+                case NORMALIZED_FORME -> {
+                    typesetting.getObject().generateNormalizedForme(p.getString("id"));
+                    yield Map.of("accepted", true);
+                }
                 case "NORMALIZED_PREVIEW" -> {
                     typesetting.getObject().testNormalizedShapedLayout(
                             p.getString("orderId"), p.getString("requestId"), p.getString("manufacturerMetaId"));

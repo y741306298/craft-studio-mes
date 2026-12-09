@@ -27,6 +27,9 @@ public class TypesettingSequencePoolService {
         if (usageType == null) {
             throw new IllegalArgumentException("usageType不能为空");
         }
+        if (usageType == TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER) {
+            return sequencePoolRepository.nextNormalizedParcelNumber(manufacturerMetaId, DEFAULT_MAX);
+        }
         TypesettingSequencePool pool = findByManufacturerAndUsage(manufacturerMetaId, usageType);
         if (pool == null) {
             pool = new TypesettingSequencePool();
