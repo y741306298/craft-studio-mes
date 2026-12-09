@@ -398,13 +398,13 @@ public class TypesettingController {
     }
 
     /**
-     * 异形排版算法异步回调
+     * 接收异形排版算法的异步回调，包括按订单自动规范化排版。
      */
     @PostMapping("/callback/generate_nested_files")
     public ApiResponse<String> handleGenerateNestedFilesCallback(@RequestBody NestingResponse response) {
-        logger.info("========== handleGenerateNestedFilesCallback 入参开始 ==========");
-        logger.info("response: " + JsonLogUtil.toJSONString(response));
-        logger.info("========== handleGenerateNestedFilesCallback 入参结束 ==========");
+        int resultCount = response.getResults() == null ? 0 : response.getResults().size();
+        logger.info("收到异形排版算法回调，typesettingId={}, status={}, resultCount={}",
+                response.getId(), response.getStatus(), resultCount);
         appTypesettingService.handleNestingCallback(response);
         return ApiResponse.success("回调处理成功");
     }

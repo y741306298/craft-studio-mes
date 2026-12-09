@@ -83,7 +83,7 @@ class NormalizedShapedLayoutTest {
         when(restTemplate.postForEntity(eq(algorithmUrl), any(HttpEntity.class), eq(NestingResponse.class)))
                 .thenAnswer(invocation -> {
                     assertThat(output.getAll()).contains("AlgorithmCoreApiService request start: mode=async",
-                            "requestBody=", testRequestId, "\"width\":1250", "\"norm\":true");
+                            "requestBody=", testRequestId, "\"width\":1200", "\"norm\":true");
                     return ResponseEntity.accepted().build();
                 })
                 .thenReturn(ResponseEntity.accepted().build());
@@ -145,9 +145,9 @@ class NormalizedShapedLayoutTest {
         assertEquals(callbackUrl + "/test", normalized.getCallbackConfig().getCallbackUrl());
         assertEquals(testRequestId, normalized.getCallbackConfig().getCallbackCustomValue().getId());
         assertEquals(callbackUrl, original.getCallbackConfig().getCallbackUrl());
-        assertEquals(List.of(2400, 1800, 1600), normalized.getNestManifest().getContainers().stream()
+        assertEquals(List.of(2400, 1800, 1600, 2400, 1800, 1600), normalized.getNestManifest().getContainers().stream()
                 .map(NestingRequest.Container::getHeight).toList());
-        assertEquals(List.of(1250, 1250, 1250), normalized.getNestManifest().getContainers().stream()
+        assertEquals(List.of(1200, 1200, 1200, 1000, 1000, 1000), normalized.getNestManifest().getContainers().stream()
                 .map(NestingRequest.Container::getWidth).toList());
         assertEquals(List.of(1225, 1225, 1225), original.getNestManifest().getContainers().stream()
                 .map(NestingRequest.Container::getWidth).toList());

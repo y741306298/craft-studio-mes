@@ -157,7 +157,9 @@ public class AppTypesettingService {
             "\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?:px|mm)?\\s*", Pattern.CASE_INSENSITIVE);
     private static final String MARKED_NESTING_PREFIX = "marked-nesting-";
     private static final int TAG_STRIP_HEIGHT_MM = 20;
-    private static final int NORMALIZED_FULL_BOARD_HEIGHT_MM = 2400;
+    private static final String RESULT_LAYOUT_ID_PREFIX = "LAYOUT-RESULT-";
+    public static final String AUTO_LAYOUT_CALLBACK_SUFFIX = "auto_layout";
+    private static final List<Integer> NORMALIZED_BOARD_HEIGHTS_MM = List.of(2400, 1800, 1600);
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_COVER_BOARD_PARTS_MM = 16;
     private static final int DEFAULT_CONTAINER_HEIGHT_INSET_COVER_BOARD_PARTS_MM = 40;
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_STANDARD_MM = 28;
@@ -1333,10 +1335,10 @@ public class AppTypesettingService {
         request.setManufacturerMetaId(manufacturerMetaId);
         request.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
         request.setTypesettingCells(cells);
-        request.setContainers(List.of(
-                new LayoutConfirmRequest.ContainerInfo(1250, NORMALIZED_FULL_BOARD_HEIGHT_MM),
-                new LayoutConfirmRequest.ContainerInfo(1250, 1800),
-                new LayoutConfirmRequest.ContainerInfo(1250, 1600)));
+        request.setContainers(Stream.of(1200, 1000)
+                .flatMap(width -> NORMALIZED_BOARD_HEIGHTS_MM.stream()
+                        .map(height -> new LayoutConfirmRequest.ContainerInfo(width, height)))
+                .toList());
         return new NormalizedLayoutInput(request, pieces);
     }
 
@@ -1567,7 +1569,7 @@ public class AppTypesettingService {
                 TypesettingInfo saved = domainTypesettingService.addTypesetting(typesettingInfo);
                 typesettingInfo.setId(saved.getId());
                 typesettingInfo.setCreateTime(saved.getCreateTime());
-            }, () -> buildNestingRequest(request, cacheKey));
+            }, () -> buildNestingRequest(request, cacheKey, typesettingInfo instanceof TypesettingResultInfo));
 
             LinkedHashMap<String, String> mergedMarks = new LinkedHashMap<>();
             mergeSourceProductionPieceMarks(prepared.pieces(), mergedMarks);
@@ -2685,7 +2687,7 @@ public class AppTypesettingService {
     }
 
     public static String resultLayoutId(String workflowId) {
-        return "LAYOUT-RESULT-" + workflowId;
+        return RESULT_LAYOUT_ID_PREFIX + workflowId;
     }
 
     /**
@@ -2871,7 +2873,11 @@ public class AppTypesettingService {
                 .orElse(null);
     }
 
-    private NestingRequest buildNestingRequest(LayoutConfirmRequest request, String cacheKey) {
+    public static boolean isResultLayoutId(String id) {
+        return id != null && id.startsWith(RESULT_LAYOUT_ID_PREFIX) && id.length() > RESULT_LAYOUT_ID_PREFIX.length();
+    }
+
+    private NestingRequest buildNestingRequest(LayoutConfirmRequest request, String cacheKey, boolean resultWorkflow) {
         if (StringUtils.isBlank(generateNestedFilesCallbackUrl)) {
             throw new IllegalArgumentException("排版回调地址未配置");
         }
@@ -2910,6 +2916,10 @@ public class AppTypesettingService {
         String callbackUrl = "grid_typesetting".equals(layoutMode.getLayoutCategory())
                 || "vertical_typesetting".equals(layoutMode.getLayoutCategory())
                 ? generateGridNestedFilesCallbackUrl : generateNestedFilesCallbackUrl;
+        if (resultWorkflow && layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING) {
+            callbackUrl = UriComponentsBuilder.fromUriString(callbackUrl)
+                    .pathSegment(AUTO_LAYOUT_CALLBACK_SUFFIX).build().toUriString();
+        }
         return buildNestingRequest(request, cacheKey, productionPieces, typesettingInfos, callbackUrl);
     }
 
@@ -5149,8 +5159,15 @@ public class AppTypesettingService {
     }
 
     private void doHandleNestingCallback(NestingResponse response, String typesettingId) {
+        boolean resultWorkflow = isResultLayoutId(typesettingId);
+        if (resultWorkflow) {
+            log.info("开始处理排版结果回调，typesettingId={}, graphicsTaskId={}, algorithmStatus={}",
+                    typesettingId, RemoteGraphics.workflowId(), response.getStatus());
+        }
         List<TypesettingInfo> typesettingInfos = waitForTypesettingRecords(typesettingId);
         if (typesettingInfos == null || typesettingInfos.isEmpty()) {
+            log.warn("排版算法回调找不到排版记录，typesettingId={}, graphicsTaskId={}",
+                    typesettingId, RemoteGraphics.workflowId());
             throw new RuntimeException("排版信息不存在：" + typesettingId);
         }
         if (isNestingCallbackAlreadyHandled(typesettingInfos)) {
@@ -5244,10 +5261,21 @@ public class AppTypesettingService {
                         result.setElement(element);
                         domainTypesettingService.addTypesetting(result);
                     }
+                    if (classifyBoards && result instanceof TypesettingResultInfo resultInfo) {
+                        log.info("规范化排版板型已落库，typesettingId={}, templateCode={}, boardType={}, height={}, status={}",
+                                typesettingId, templateCode, resultInfo.getBoardType(), result.getElement().getHeight(),
+                                result.getStatus());
+                    }
+                }
+                if (resultWorkflow) {
+                    log.info("排版结果回调处理完成，typesettingId={}, graphicsTaskId={}, resultCount={}",
+                            typesettingId, RemoteGraphics.workflowId(), total);
                 }
             } else {
                 markTypesettingsFailed(typesettingInfos,
                         StringUtils.isNotBlank(response.getError()) ? response.getError() : "排版异步生成失败");
+                log.warn("排版算法返回失败，已标记排版记录，typesettingId={}, graphicsTaskId={}, algorithmStatus={}",
+                        typesettingId, RemoteGraphics.workflowId(), response.getStatus());
             }
         } catch (Exception e) {
             String failureReason = "排版回调处理异常：" + resolveExceptionMessage(e);
@@ -5268,7 +5296,10 @@ public class AppTypesettingService {
         if (!isPositiveDimension(height)) {
             throw new IllegalArgumentException("规范化排版回调缺少有效的 SVG 高度");
         }
-        String type = height.compareTo(BigDecimal.valueOf(NORMALIZED_FULL_BOARD_HEIGHT_MM)) == 0 ? "满版" : "残版";
+        BigDecimal boardHeight = height;
+        boolean full = NORMALIZED_BOARD_HEIGHTS_MM.stream()
+                .anyMatch(standardHeight -> boardHeight.compareTo(BigDecimal.valueOf(standardHeight)) == 0);
+        String type = full ? "满版" : "残版";
         return new NormalizedBoard(type, height);
     }
 

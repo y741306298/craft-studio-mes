@@ -1,5 +1,6 @@
 package com.mes.interfaces.api.test;
 
+import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
 import com.mes.domain.base.repository.ApiResponse;
@@ -7,6 +8,7 @@ import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
 import com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
@@ -27,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /** 提供 Python 拼版测试、规范化排版预览和按订单提交正式排版的接口。 */
+@Slf4j
 @RestController
 @RequiredArgsConstructor
 public class TestController {
@@ -107,9 +110,28 @@ public class TestController {
     }
 
     /**
+     * 接收规范化排版结果回调，记录接收信息并提交异步落库。
+     *
+     * @param response 算法回调，顶层 {@code id} 为排版结果批次 ID
+     * @return 回调受理结果
+     */
+    @PostMapping({"/api/manufacturerSide/test/callback/auto_layout",
+            "/api/manufacturerSide/typesetting/callback/generate_nested_files/" + AppTypesettingService.AUTO_LAYOUT_CALLBACK_SUFFIX})
+    public ApiResponse<String> handleAutoLayoutCallback(@RequestBody NestingResponse response) {
+        int resultCount = response.getResults() == null ? 0 : response.getResults().size();
+        log.info("收到自动规范化排版回调，typesettingId={}, status={}, resultCount={}",
+                response.getId(), response.getStatus(), resultCount);
+        if (!AppTypesettingService.isResultLayoutId(response.getId())) {
+            return ApiResponse.fail(ApiResponse.RepStatusCode.badParams, "自动排版回调缺少有效的排版结果批次 ID");
+        }
+        appTypesettingService.handleNestingCallback(response);
+        return ApiResponse.success("回调已受理");
+    }
+
+    /**
      * 复用 {@code /api/manufacturerSide/typesettingResult/toLayout} 的按订单入口，提交该订单待排版工件。
      * 排版回调会把排版结果标记为单板、满版或残版。单个结果标记为单板，多个结果逐版按 SVG 高度判定，
-     * 高度为 2400 mm 的标记为满版，其余标记为残版。
+     * 高度为 2400、1800 或 1600 mm 的标记为满版，其余标记为残版。
      *
      * @param orderId 订单 ID，从请求查询参数传入
      * @param authenticatedManufacturerMetaId 登录工厂 ID，由鉴权拦截器注入

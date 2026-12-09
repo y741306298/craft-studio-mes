@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -60,14 +61,16 @@ class NormalizedBoardClassificationTest {
     void classifiesEachTemplateBySvgHeightBeforeCallbackMetadata() throws IOException {
         Path svg = Files.writeString(svgDirectory.resolve("full.svg"), "<svg width='1250' height='2400.00mm'/>");
 
-        service.handleNestingCallback(callback(board(svg.toString(), 1600), board(null, 1800)));
+        service.handleNestingCallback(callback(board(svg.toString(), 1500), board(null, 1800), board(null, 1600), board(null, 1599)));
 
-        ArgumentCaptor<TypesettingInfo> second = ArgumentCaptor.forClass(TypesettingInfo.class);
+        ArgumentCaptor<TypesettingInfo> remaining = ArgumentCaptor.forClass(TypesettingInfo.class);
         verify(typesettings).updateTypesetting(result);
-        verify(typesettings).addTypesetting(second.capture());
+        verify(typesettings, times(3)).addTypesetting(remaining.capture());
         assertThat(result.getBoardType()).isEqualTo("满版");
         assertThat(result.getElement().getHeight()).isEqualByComparingTo("2400");
-        assertThat(((TypesettingResultInfo) second.getValue()).getBoardType()).isEqualTo("残版");
+        assertThat(remaining.getAllValues())
+                .extracting(board -> ((TypesettingResultInfo) board).getBoardType())
+                .containsExactly("满版", "满版", "残版");
     }
 
     @Test

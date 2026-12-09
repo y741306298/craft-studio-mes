@@ -1,6 +1,8 @@
 package com.mes.application.command.graphics;
 
 import com.alibaba.fastjson2.JSON;
+import com.mes.application.command.api.resp.NestingResponse;
+import lombok.extern.slf4j.Slf4j;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
 import com.mes.application.command.typesetting.vo.*;
@@ -14,6 +16,7 @@ import org.springframework.web.context.request.*;
 import java.util.*;
 
 /** Existing application APIs enqueue durable workflows; worker re-entry executes the original business guards. */
+@Slf4j
 @Aspect
 @Component
 public class GraphicsWorkflowAspect {
@@ -63,6 +66,11 @@ public class GraphicsWorkflowAspect {
         String key=requestId();
         if(kind.endsWith("CALLBACK"))key=kind+":"+JSON.toJSONString(input);
         var job=workflows.submit(kind,input,key);
+        if ("NESTING_CALLBACK".equals(kind) && input instanceof NestingResponse response
+                && AppTypesettingService.isResultLayoutId(response.getId())) {
+            log.info("排版结果回调任务已受理，typesettingId={}, graphicsTaskId={}, workflowStatus={}",
+                    response.getId(), job.id(), job.status());
+        }
         respond(job.status().equals("SUCCEEDED") ? 200 : 202);
         if(kind.endsWith("CALLBACK"))return null;
         if (kind.equals("RESULT_TO_LAYOUT") && method.equals("autoNormalizedLayout")) {

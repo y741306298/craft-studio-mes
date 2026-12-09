@@ -1,5 +1,6 @@
 package com.mes.interfaces.api.test;
 
+import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
 import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
@@ -10,6 +11,7 @@ import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -68,6 +70,22 @@ class TestControllerTest {
                     .andExpect(jsonPath("$.data.manufacturerMetaId").value("factory"));
         }
         verify(typesettingService, times(2)).autoNormalizedLayout("order-1", "factory");
+    }
+
+    @Test
+    void autoLayoutCallbackSubmitsTheResultBatchForProcessing() throws Exception {
+        var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
+        mvc.perform(post("/api/manufacturerSide/typesetting/callback/generate_nested_files/auto_layout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"id":"LAYOUT-RESULT-test","status":"success","results":[{"nestedSvg":"board.svg"}]}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").value("回调已受理"));
+
+        var callback = ArgumentCaptor.forClass(NestingResponse.class);
+        verify(typesettingService).handleNestingCallback(callback.capture());
+        assertEquals("LAYOUT-RESULT-test", callback.getValue().getId());
     }
 
     @Test
