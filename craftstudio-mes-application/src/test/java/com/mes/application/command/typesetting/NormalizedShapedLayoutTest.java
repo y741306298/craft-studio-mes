@@ -71,7 +71,8 @@ class NormalizedShapedLayoutTest {
     @Test
     void logsAndSubmitsPendingPiecesAtFullWidthWithoutWritingState(CapturedOutput output) {
         String originalMode = TypesettingLayoutMode.SHAPED_CUTTING_PLT_QR_CIRCLE.getCode();
-        String callbackUrl = "https://example.test/callback/generate_nested_files";
+        String callbackUrl = "https://example.test/mes/api/manufacturerSide/typesetting/callback/generate_nested_files";
+        String normalizedCallbackUrl = "https://example.test/mes/api/manufacturerSide/test/callback/normalized_layout";
         String algorithmUrl = "https://algorithm.example.test/nesting";
         String testRequestId = "LAYOUT-TEST-123";
         ReflectionTestUtils.setField(service, "generateNestedFilesCallbackUrl", callbackUrl);
@@ -137,12 +138,16 @@ class NormalizedShapedLayoutTest {
         LayoutConfirmResult originalResult = service.toLayout(originalRequest);
         assertTrue(originalResult.isSuccess(), originalResult.getMessage());
 
+        AppTypesettingService.AutoLayoutResult autoLayout = service.autoNormalizedLayout("order", "factory");
         ArgumentCaptor<NestingRequest> requests = ArgumentCaptor.forClass(NestingRequest.class);
         verify(algorithm).generateTestNestedFilesAsync(requests.capture());
-        verify(algorithm).generateNestedFilesAsync(requests.capture());
+        verify(algorithm, times(2)).generateNestedFilesAsync(requests.capture());
         NestingRequest normalized = requests.getAllValues().get(0);
         NestingRequest original = requests.getAllValues().get(1);
-        assertEquals(callbackUrl + "/test", normalized.getCallbackConfig().getCallbackUrl());
+        NestingRequest automatic = requests.getAllValues().get(2);
+        assertEquals(normalizedCallbackUrl, normalized.getCallbackConfig().getCallbackUrl());
+        assertEquals(normalizedCallbackUrl, automatic.getCallbackConfig().getCallbackUrl());
+        assertEquals(autoLayout.layoutId(), automatic.getCallbackConfig().getCallbackCustomValue().getId());
         assertEquals(testRequestId, normalized.getCallbackConfig().getCallbackCustomValue().getId());
         assertEquals(callbackUrl, original.getCallbackConfig().getCallbackUrl());
         assertEquals(List.of(2400, 1800, 1600, 2400, 1800, 1600), normalized.getNestManifest().getContainers().stream()
@@ -153,8 +158,8 @@ class NormalizedShapedLayoutTest {
                 .map(NestingRequest.Container::getWidth).toList());
         assertEquals(List.of(2, 1), normalized.getNestManifest().getElements().stream()
                 .map(NestingRequest.Element::getCounts).toList());
-        verify(pieces).reservePendingTypesettingQuantities(firstReservation);
-        verify(pieces).reservePendingTypesettingQuantities(secondReservation);
+        verify(pieces, times(2)).reservePendingTypesettingQuantities(firstReservation);
+        verify(pieces, times(2)).reservePendingTypesettingQuantities(secondReservation);
 
         JsonMapper mapper = JsonMapper.builder().build();
         ObjectNode normalizedManifest = mapper.valueToTree(normalized.getNestManifest());
@@ -165,9 +170,10 @@ class NormalizedShapedLayoutTest {
         assertEquals(originalManifest, normalizedManifest);
 
         ArgumentCaptor<TypesettingInfo> plates = ArgumentCaptor.forClass(TypesettingInfo.class);
-        verify(typesettings).addTypesetting(plates.capture());
-        assertEquals(originalMode, plates.getValue().getLayoutMode());
-        assertEquals(plates.getValue().getTypesettingId(), original.getCallbackConfig().getCallbackCustomValue().getId());
+        verify(typesettings, times(2)).addTypesetting(plates.capture());
+        TypesettingInfo originalPlate = plates.getAllValues().getFirst();
+        assertEquals(originalMode, originalPlate.getLayoutMode());
+        assertEquals(originalPlate.getTypesettingId(), original.getCallbackConfig().getCallbackCustomValue().getId());
     }
 
     @Test

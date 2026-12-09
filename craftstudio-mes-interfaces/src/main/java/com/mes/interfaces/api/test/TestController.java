@@ -20,7 +20,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.async.DeferredResult;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.util.Map;
@@ -33,11 +35,13 @@ import java.util.concurrent.TimeUnit;
 @RestController
 @RequiredArgsConstructor
 public class TestController {
+    private static final String PREVIEW_LAYOUT_ID_PREFIX = "LAYOUT-TEST-";
     private static final long TEST_LAYOUT_CALLBACK_TIMEOUT_MS = TimeUnit.MINUTES.toMillis(2);
 
     private final AppTypesettingService appTypesettingService;
     private final TypesettingResultController typesettingResultController;
     private final ObjectProvider<CompbusGangingService> compbusGangingService;
+    private final JsonMapper jsonMapper;
     private final Map<String, DeferredResult<ResponseEntity<ApiResponse<JsonNode>>>> pendingTestLayouts =
             new ConcurrentHashMap<>();
 
@@ -73,7 +77,7 @@ public class TestController {
             @RequestParam("orderId") String orderId,
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedManufacturerMetaId) {
-        String requestId = "LAYOUT-TEST-" + UUID.randomUUID();
+        String requestId = PREVIEW_LAYOUT_ID_PREFIX + UUID.randomUUID();
         DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> result = new DeferredResult<>(
                 TEST_LAYOUT_CALLBACK_TIMEOUT_MS, ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT)
                         .body(ApiResponse.fail(HttpStatus.GATEWAY_TIMEOUT.value(), "等待排版算法回调超时")));
@@ -89,42 +93,40 @@ public class TestController {
     }
 
     /**
-     * 接收规范化排版预览的算法回调，按回调 ID 唤醒对应的预览请求。
+     * 接收规范化排版算法回调。预览批次返回原始结果，正式批次提交异步落库。
      *
-     * @param response 算法回调 JSON，顶层 {@code id} 必须与提交给算法的预览请求 ID 一致
-     * @return 包装后的原始回调 JSON
+     * @param response 算法回调 JSON，顶层 {@code id} 为请求 ID 或排版结果批次 ID
+     * @return 预览回调的原始 JSON 或正式排版的受理结果
      */
-    @PostMapping({"/api/manufacturerSide/test/callback/generate_nested_files",
-            "/api/manufacturerSide/typesetting/callback/generate_nested_files/test"})
-    public ApiResponse<JsonNode> handleTestNestedFilesCallback(@RequestBody JsonNode response) {
+    @PostMapping({AppTypesettingService.NORMALIZED_LAYOUT_CALLBACK_PATH,
+            "/api/manufacturerSide/test/callback/generate_nested_files",
+            "/api/manufacturerSide/typesetting/callback/generate_nested_files/test",
+            "/api/manufacturerSide/test/callback/auto_layout",
+            "/api/manufacturerSide/typesetting/callback/generate_nested_files/auto_layout"})
+    public ApiResponse<?> handleNormalizedLayoutCallback(@RequestBody JsonNode response) {
         String requestId = response.path("id").asString("");
+        log.info("收到规范化排版算法回调，typesettingId={}, status={}, resultCount={}, requestBody={}",
+                requestId, response.path("status").asString(""), response.path("results").size(), response);
         if (StringUtils.isBlank(requestId)) {
             throw new IllegalArgumentException("回调 ID 不能为空");
         }
-        ApiResponse<JsonNode> body = ApiResponse.success(response);
-        DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> pending = pendingTestLayouts.remove(requestId);
-        if (pending != null) {
-            pending.setResult(ResponseEntity.ok(body));
+        if (requestId.startsWith(PREVIEW_LAYOUT_ID_PREFIX) && requestId.length() > PREVIEW_LAYOUT_ID_PREFIX.length()) {
+            ApiResponse<JsonNode> body = ApiResponse.success(response);
+            DeferredResult<ResponseEntity<ApiResponse<JsonNode>>> pending = pendingTestLayouts.remove(requestId);
+            if (pending != null) {
+                pending.setResult(ResponseEntity.ok(body));
+                log.info("规范化排版预览已返回，typesettingId={}", requestId);
+            } else {
+                log.info("规范化排版预览请求已结束，typesettingId={}", requestId);
+            }
+            return body;
         }
-        return body;
-    }
-
-    /**
-     * 接收规范化排版结果回调，记录接收信息并提交异步落库。
-     *
-     * @param response 算法回调，顶层 {@code id} 为排版结果批次 ID
-     * @return 回调受理结果
-     */
-    @PostMapping({"/api/manufacturerSide/test/callback/auto_layout",
-            "/api/manufacturerSide/typesetting/callback/generate_nested_files/" + AppTypesettingService.AUTO_LAYOUT_CALLBACK_SUFFIX})
-    public ApiResponse<String> handleAutoLayoutCallback(@RequestBody NestingResponse response) {
-        int resultCount = response.getResults() == null ? 0 : response.getResults().size();
-        log.info("收到自动规范化排版回调，typesettingId={}, status={}, resultCount={}",
-                response.getId(), response.getStatus(), resultCount);
-        if (!AppTypesettingService.isResultLayoutId(response.getId())) {
-            return ApiResponse.fail(ApiResponse.RepStatusCode.badParams, "自动排版回调缺少有效的排版结果批次 ID");
+        if (!AppTypesettingService.isResultLayoutId(requestId)) {
+            return ApiResponse.fail(ApiResponse.RepStatusCode.badParams, "规范化排版回调缺少有效的批次 ID");
         }
-        appTypesettingService.handleNestingCallback(response);
+        NestingResponse nestingResponse = jsonMapper.readerFor(NestingResponse.class)
+                .without(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).readValue(response);
+        appTypesettingService.handleNormalizedNestingCallback(nestingResponse);
         return ApiResponse.success("回调已受理");
     }
 

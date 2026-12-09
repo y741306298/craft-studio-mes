@@ -52,7 +52,8 @@ public class GraphicsWorkflowService {
     }
     public synchronized GraphicsWorkflow submit(String kind,Object input,String requestId){
         if (!Set.of("TO_LAYOUT", "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT", "REDO", "BATCH_REDO", "PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK",
-                "RESULT_TO_LAYOUT", "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT", "NORMALIZED_PREVIEW").contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
+                "RESULT_TO_LAYOUT", "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT", "NORMALIZED_PREVIEW",
+                "NORMALIZED_NESTING_CALLBACK").contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
         if (input == null) throw new IllegalArgumentException("图形工作流参数不能为空");
         String payload = JSON.toJSONString(input);
         if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_MIB * 1024 * 1024) {
@@ -142,7 +143,7 @@ public class GraphicsWorkflowService {
         if ("PREPARING".equals(job.status()) || "CANCELLING".equals(job.status())) {
             throw new GraphicsWorkflowException(409, "图形确认工作流正在接收或回退，请稍后重试");
         }
-        if (!Set.of("PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK").contains(job.kind())
+        if (!Set.of("PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK").contains(job.kind())
                 && Set.of("FAILED", "RECOVERY_REQUIRED").contains(job.status())) {
             throw new GraphicsWorkflowException(409,"图形工作流 " + job.id() + " " + job.status() + ": " + job.error() + "；请核对业务状态后使用重试接口");
         }
@@ -235,8 +236,13 @@ public class GraphicsWorkflowService {
                     if (current!=null && OrderStatus.FAILED.equals(current.getStatus()) && (request==null || Objects.equals(current.getPreprocessRequestId(),request))) error=current.getFailureReason()==null?"图像蒙版处理失败":current.getFailureReason();
                     yield callbackOutcome(error);
                 }
-                case "NESTING_CALLBACK" -> {
-                    var response=p.toJavaObject(NestingResponse.class);typesetting.getObject().handleNestingCallback(response);
+                case "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK" -> {
+                    NestingResponse response = p.toJavaObject(NestingResponse.class);
+                    if ("NORMALIZED_NESTING_CALLBACK".equals(job.kind())) {
+                        typesetting.getObject().handleNormalizedNestingCallback(response);
+                    } else {
+                        typesetting.getObject().handleNestingCallback(response);
+                    }
                     yield callbackOutcome("success".equalsIgnoreCase(response.getStatus())?null:response.getError()==null?"排版异步生成失败":response.getError());
                 }
                 case "PREPROCESS" -> {
@@ -290,7 +296,10 @@ public class GraphicsWorkflowService {
         return results;
     }
     private String tenant(String kind,JSONObject p){
-        if("NESTING_CALLBACK".equals(kind)){var layout=layouts.findTypesettingByTypesettingId(p.getString("id"));return layout==null?null:layout.getManufacturerMetaId();}
+        if ("NESTING_CALLBACK".equals(kind) || "NORMALIZED_NESTING_CALLBACK".equals(kind)) {
+            TypesettingInfo layout = layouts.findTypesettingByTypesettingId(p.getString("id"));
+            return layout == null ? null : layout.getManufacturerMetaId();
+        }
         if("PREPROCESS".equals(kind)){var item=items.findByOrderItemId(p.getString("orderItemId"));return item==null?null:item.getManufacturerId();}
         if("MASK_CALLBACK".equals(kind)){String callback=p.getString("callbackId");var item=items.findByOrderItemId(callback.split("#",2)[0]);return item==null?null:item.getManufacturerId();}
         if("REDO".equals(kind)){var piece=pieces.findByProductionPieceId(p.getString("productionPieceId"));return piece==null?null:piece.getManufacturerId();}

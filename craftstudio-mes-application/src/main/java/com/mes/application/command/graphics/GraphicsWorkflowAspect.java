@@ -28,6 +28,7 @@ public class GraphicsWorkflowAspect {
             + " || execution(public * com.mes.application.command.typesetting.AppTypesettingService.confirmResultLayout(..))"
             + " || execution(public * com.mes.application.command.typesetting.AppTypesettingService.confirmResultPrint(..))"
             + " || execution(public * com.mes.application.command.typesetting.AppTypesettingService.testNormalizedShapedLayout(..))"
+            + " || execution(public * com.mes.application.command.typesetting.AppTypesettingService.handleNormalizedNestingCallback(..))"
             + " || execution(public * com.mes.application.command.typesetting.AppTypesettingService.confirmLayout(..)) || execution(public * com.mes.application.command.typesetting.AppTypesettingService.confirmPrint(..)) || execution(public * com.mes.application.command.typesetting.AppTypesettingService.batchConfirmLayout(..)) || execution(public * com.mes.application.command.typesetting.AppTypesettingService.batchConfirmPrint(..)) || execution(public * com.mes.application.command.typesetting.AppTypesettingService.handleNestingCallback(..)) || execution(public * com.mes.application.command.orderPreprocessing.AppOrderPreprocessingService.preprocessOrder(..)) || execution(public * com.mes.application.command.orderPreprocessing.AppOrderPreprocessingService.handleGenerateMaskFilesCallback(..))")
     public Object enqueue(ProceedingJoinPoint call)throws Throwable {
         if(RemoteGraphics.active())return call.proceed();
@@ -51,7 +52,9 @@ public class GraphicsWorkflowAspect {
         String kind=switch(method){case "toLayout"->"TO_LAYOUT";
             case "toLayoutResult", "autoNormalizedLayout" -> "RESULT_TO_LAYOUT";
             case "confirmResultLayout" -> "RESULT_CONFIRM_LAYOUT";
-            case "confirmResultPrint" -> "RESULT_CONFIRM_PRINT";case "confirmLayout"->"CONFIRM_LAYOUT";case "confirmPrint"->"CONFIRM_PRINT";case "batchConfirmLayout"->"BATCH_LAYOUT";case "batchConfirmPrint"->"BATCH_PRINT";case "handleNestingCallback"->"NESTING_CALLBACK";default->"MASK_CALLBACK";};
+            case "confirmResultPrint" -> "RESULT_CONFIRM_PRINT";case "confirmLayout"->"CONFIRM_LAYOUT";case "confirmPrint"->"CONFIRM_PRINT";case "batchConfirmLayout"->"BATCH_LAYOUT";case "batchConfirmPrint"->"BATCH_PRINT";case "handleNestingCallback"->"NESTING_CALLBACK";
+            case "handleNormalizedNestingCallback" -> "NORMALIZED_NESTING_CALLBACK";
+            default->"MASK_CALLBACK";};
         Object input = switch (method) {
             case "autoNormalizedLayout" -> ((AppTypesettingService) call.getTarget())
                     .normalizedLayoutRequest((String) args[0], (String) args[1]);
@@ -66,8 +69,7 @@ public class GraphicsWorkflowAspect {
         String key=requestId();
         if(kind.endsWith("CALLBACK"))key=kind+":"+JSON.toJSONString(input);
         var job=workflows.submit(kind,input,key);
-        if ("NESTING_CALLBACK".equals(kind) && input instanceof NestingResponse response
-                && AppTypesettingService.isResultLayoutId(response.getId())) {
+        if ("NORMALIZED_NESTING_CALLBACK".equals(kind) && input instanceof NestingResponse response) {
             log.info("排版结果回调任务已受理，typesettingId={}, graphicsTaskId={}, workflowStatus={}",
                     response.getId(), job.id(), job.status());
         }

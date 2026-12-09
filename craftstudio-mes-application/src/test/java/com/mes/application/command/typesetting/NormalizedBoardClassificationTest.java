@@ -35,7 +35,7 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class NormalizedBoardClassificationTest {
-    private static final String BATCH = "LAYOUT-normalized";
+    private static final String BATCH = "LAYOUT-RESULT-normalized";
 
     @Mock private TypesettingService typesettings;
     @Mock private RedisTemplate<String, Object> redis;
@@ -61,7 +61,7 @@ class NormalizedBoardClassificationTest {
     void classifiesEachTemplateBySvgHeightBeforeCallbackMetadata() throws IOException {
         Path svg = Files.writeString(svgDirectory.resolve("full.svg"), "<svg width='1250' height='2400.00mm'/>");
 
-        service.handleNestingCallback(callback(board(svg.toString(), 1500), board(null, 1800), board(null, 1600), board(null, 1599)));
+        service.handleNormalizedNestingCallback(callback(board(svg.toString(), 1500), board(null, 1800), board(null, 1600), board(null, 1599)));
 
         ArgumentCaptor<TypesettingInfo> remaining = ArgumentCaptor.forClass(TypesettingInfo.class);
         verify(typesettings).updateTypesetting(result);
@@ -75,7 +75,7 @@ class NormalizedBoardClassificationTest {
 
     @Test
     void aSingleTemplateIsSingleEvenAtFullHeight() {
-        service.handleNestingCallback(callback(board("https://example.test/one.svg", 2400)));
+        service.handleNormalizedNestingCallback(callback(board("https://example.test/one.svg", 2400)));
 
         verify(typesettings).updateTypesetting(result);
         assertThat(result.getBoardType()).isEqualTo("单板");

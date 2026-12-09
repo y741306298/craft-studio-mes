@@ -10,6 +10,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import tools.jackson.databind.json.JsonMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -31,7 +32,7 @@ class TestControllerTest {
     private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
 
     @Test
-    void normalizedPreviewWaitsForTheOriginalTestCallback() throws Exception {
+    void normalizedPreviewWaitsForTheDedicatedCallback() throws Exception {
         var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
         var pending = mvc.perform(post("/api/manufacturerSide/test/normalizedShapedLayout")
                         .param("orderId", "order-1")
@@ -41,7 +42,7 @@ class TestControllerTest {
         ArgumentCaptor<String> id = ArgumentCaptor.forClass(String.class);
         verify(typesettingService).testNormalizedShapedLayout(eq("order-1"), id.capture(), eq("factory"));
 
-        mvc.perform(post("/api/manufacturerSide/typesetting/callback/generate_nested_files/test")
+        mvc.perform(post("/api/manufacturerSide/test/callback/normalized_layout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"id":"%s","status":"success","results":[{"nestedSvg":"layout.svg","algorithmDetail":123}]}
@@ -75,17 +76,19 @@ class TestControllerTest {
     @Test
     void autoLayoutCallbackSubmitsTheResultBatchForProcessing() throws Exception {
         var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
-        mvc.perform(post("/api/manufacturerSide/typesetting/callback/generate_nested_files/auto_layout")
+        mvc.perform(post("/api/manufacturerSide/test/callback/normalized_layout")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"id":"LAYOUT-RESULT-test","status":"success","results":[{"nestedSvg":"board.svg"}]}
+                                {"id":"LAYOUT-RESULT-test","status":"success","results":[{"nestedSvg":"board.svg","algorithmDetail":123}]}
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data").value("回调已受理"));
 
         var callback = ArgumentCaptor.forClass(NestingResponse.class);
-        verify(typesettingService).handleNestingCallback(callback.capture());
+        verify(typesettingService).handleNormalizedNestingCallback(callback.capture());
         assertEquals("LAYOUT-RESULT-test", callback.getValue().getId());
+        assertEquals("board.svg", callback.getValue().getResults().getFirst().getNestedSvg());
+        verifyNoMoreInteractions(typesettingService);
     }
 
     @Test
@@ -106,6 +109,7 @@ class TestControllerTest {
     }
 
     private TestController controller() {
-        return new TestController(typesettingService, resultController, beans.getBeanProvider(CompbusGangingService.class));
+        return new TestController(typesettingService, resultController, beans.getBeanProvider(CompbusGangingService.class),
+                JsonMapper.builder().build());
     }
 }
