@@ -22,6 +22,7 @@ public enum AlgorithmCoreApiCallType {
     GENERATE_RECT_NESTED_FILES_ASYNC("generateRectNestedFilesAsync", "异步矩形排版", "id"),
     GENERATE_VERTICAL_NESTED_FILES_ASYNC("generateVerticalNestedFilesAsync", "异步竖排排版", "id"),
     GENERATE_FORME_ASYNC("generateFormeAsync", "异步生成印版", "id"),
+    GENERATE_NORMALIZED_FORME_ASYNC("generateNormalizedFormeAsync", "异步生成规范化印版", "id"),
     GENERATE_FORME("generateForme", "同步生成印版", "id");
 
     private final String value;

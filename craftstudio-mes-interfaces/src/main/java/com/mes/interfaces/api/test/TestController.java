@@ -131,7 +131,7 @@ public class TestController {
         return ApiResponse.success("回调已受理");
     }
 
-    /** 接收满版制版算法回调并保存规范化印版。 */
+    /** 接收 autoLayout 满版的独立制版回调，保存 JSON、双向 PLT 和印版 SVG。 */
     @PostMapping(AppTypesettingService.NORMALIZED_FORME_CALLBACK_PATH)
     public ApiResponse<String> handleNormalizedFormeCallback(@RequestBody FormeGenerationResponse response) {
         log.info("收到规范化制版算法回调，requestBody={}", jsonMapper.writeValueAsString(response));

@@ -2,36 +2,53 @@ package com.mes.application.command.typesetting;
 
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.api.req.FormeGenerationRequest;
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.graphics.ImgUtilClient;
 import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.graphics.RemoteImage;
+import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
+import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
+import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
+import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingSequenceUsageType;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
+import com.piliofpala.craftstudio.shared.application.product.mtoproduct.dto.MTOProductSpecDTO;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -43,6 +60,7 @@ class NormalizedFormeGenerationTest {
     @Mock private TypesettingService typesettings;
     @Mock private TypesettingResultService results;
     @Mock private TypesettingSequencePoolService sequences;
+    @Mock private ProductionPieceService productionPieces;
     @Mock private RedisTemplate<String, Object> redis;
     @Mock private ValueOperations<String, Object> values;
     @Mock private ImgUtilClient graphics;
@@ -50,11 +68,13 @@ class NormalizedFormeGenerationTest {
     @Mock private AlgorithmCoreApiService algorithm;
     @InjectMocks private AppTypesettingService app;
 
+    private final NormalizedFormeProperties formeProperties = new NormalizedFormeProperties();
     private TypesettingResultInfo board;
 
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(app, "normalizedFormeLayoutBuildService", new NormalizedFormeLayoutBuildService());
+        ReflectionTestUtils.setField(app, "normalizedFormeProperties", formeProperties);
         ReflectionTestUtils.setField(app, "generateFormeUrl",
                 "https://mes.test/mes/api/manufacturerSide/typesetting/callback/generate_forme");
         when(redis.opsForValue()).thenReturn(values);
@@ -75,10 +95,17 @@ class NormalizedFormeGenerationTest {
         when(results.findResultInfoById("board")).thenReturn(board);
     }
 
-    @Test
-    void submitsSeparateFormeWithACounterclockwiseLeftStripAndMatchingQr() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void submitsSeparateFormeWithDocumentedMachiningAndPrintFields(boolean useConfiguredOptions) {
+        if (useConfiguredOptions) {
+            configureFormeOptions();
+            ReflectionTestUtils.setField(app, "generateNormalizedFormeCallbackUrl",
+                    "https://callback.test/api/manufacturerSide/test/callback/normalized_forme");
+        }
         board.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
         board.setMarks(Map.of("original", "original.png"));
+        MTOProductSpecDTO.ProcessParamDTO grid = setPartMachining();
         when(typesettings.reserveConfirmation(eq(board), eq(board.getStatus()), eq("confirm_in_progress"), eq("task")))
                 .thenReturn(true);
         when(sequences.nextSequence("factory", TypesettingSequenceUsageType.PLT_FILE_NAME)).thenReturn(41, 42);
@@ -99,11 +126,13 @@ class NormalizedFormeGenerationTest {
                         && parameters.get("qrDataUri").equals("qr-content:NDEucGx0")
                         && parameters.get("stripHeight").equals(BigDecimal.valueOf(20))
                         && parameters.get("stripWidth").equals(BigDecimal.valueOf(1600))));
-        ArgumentCaptor<FormeGenerationRequest> submitted = ArgumentCaptor.forClass(FormeGenerationRequest.class);
+        ArgumentCaptor<NormalizedFormeGenerationRequest> submitted =
+                ArgumentCaptor.forClass(NormalizedFormeGenerationRequest.class);
         var operations = inOrder(typesettings, algorithm);
         operations.verify(typesettings).updateTypesetting(board);
-        operations.verify(algorithm).generateFormeAsync(submitted.capture());
-        FormeGenerationRequest request = submitted.getValue();
+        operations.verify(algorithm).generateNormalizedFormeAsync(submitted.capture());
+        verifyNoMoreInteractions(algorithm);
+        NormalizedFormeGenerationRequest request = submitted.getValue();
         assertThat(request.getForme().getSvgUrl()).isEqualTo("https://oss.test/nested.svg");
         assertThat(request.getForme().getMargin().getLeft()).isEqualTo(20);
         assertThat(request.getForme().getMargin().getRight()).isZero();
@@ -118,12 +147,98 @@ class NormalizedFormeGenerationTest {
         });
         assertThat(request.getOutputs().getPlt().getObjectName()).isEqualTo(new FormeGenerationRequest.PltObjectName("41.plt", "42.plt"));
         assertThat(request.getCallbackConfig().getCallbackCustomValue().getId()).isEqualTo("board#task");
+        String callbackBase = useConfiguredOptions ? "https://callback.test" : "https://mes.test/mes";
         assertThat(request.getCallbackConfig().getCallbackUrl()).isEqualTo(
-                "https://mes.test/mes/api/manufacturerSide/test/callback/normalized_forme");
+                callbackBase + "/api/manufacturerSide/test/callback/normalized_forme");
+        assertFormeOptions(request, useConfiguredOptions);
+        assertThat(grid.get("xs")).isEqualTo(List.of(10));
         assertThat(board.getStatus()).isEqualTo(TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode());
         assertThat(board.getElement().getWidth()).isEqualByComparingTo("1200");
         assertThat(board.getMarks()).containsEntry("elementF", "https://oss.test/vertical.png")
                 .containsEntry("original", "original.png");
+    }
+
+    private MTOProductSpecDTO.ProcessParamDTO setPartMachining() {
+        TypesettingSourceCell cell = new TypesettingSourceCell();
+        cell.setSourceType(TypesettingSourceType.PART.getCode());
+        cell.setSourceId("part-1");
+        board.setTypesettingCells(List.of(cell));
+
+        MTOProductSpecDTO.ProcessParamDTO grid = new MTOProductSpecDTO.ProcessParamDTO();
+        grid.put("xs", List.of(10));
+        grid.put("ys", List.of(6));
+        MTOProductSpecDTO.ProcessParamConfigDTO config = new MTOProductSpecDTO.ProcessParamConfigDTO();
+        config.setParam(grid);
+        ProcedureFlowNode node = new ProcedureFlowNode();
+        node.setNodeName("小块裁切");
+        node.setParamConfigs(List.of(config));
+        ProcedureFlow flow = new ProcedureFlow();
+        flow.setNodes(List.of(node));
+        ProductionPiece part = new ProductionPiece();
+        part.setId("part-1");
+        part.setProcedureFlow(flow);
+        when(productionPieces.findByIds(Set.of("part-1"))).thenReturn(Map.of("part-1", part));
+        return grid;
+    }
+
+    private void configureFormeOptions() {
+        var settings = new MapConfigurationPropertySource();
+        String prefix = "typesetting.normalized-forme";
+        Map.ofEntries(
+                Map.entry("global-machining.items[0].machining-type", "CUTTING"),
+                Map.entry("global-machining.items[0].knife", "SP7"),
+                Map.entry("global-machining.items[0].params[0].type", "GRID"),
+                Map.entry("global-machining.items[0].params[0].xs", List.of(100, 200)),
+                Map.entry("global-machining.items[0].params[0].ys", List.of(60, 120)),
+                Map.entry("global-machining.items[0].params[1].type", "LINES"),
+                Map.entry("global-machining.items[0].params[1].lines[0].start.x", 22),
+                Map.entry("global-machining.items[0].params[1].lines[0].start.y", 12),
+                Map.entry("global-machining.items[0].params[1].lines[0].end.x", 220),
+                Map.entry("global-machining.items[0].params[1].lines[0].end.y", 12),
+                Map.entry("machining-mode.expand.x", 200),
+                Map.entry("machining-mode.translation.x", 200),
+                Map.entry("machining-mode.rotation", 90),
+                Map.entry("machining-mode.flip.axis", "x"),
+                Map.entry("machining-mode.micro-joint", true),
+                Map.entry("print-mode.expand.x", 200),
+                Map.entry("print-mode.expand.y", 100))
+                .forEach((name, value) -> settings.put(prefix + "." + name, value));
+        new Binder(settings).bind(prefix, Bindable.ofInstance(formeProperties)).get();
+    }
+
+    private void assertFormeOptions(NormalizedFormeGenerationRequest request, boolean useConfiguredOptions) {
+        JsonNode body = JsonMapper.builder().build().valueToTree(request);
+        JsonNode forme = body.path("forme");
+        JsonNode partItems = forme.at("/machiningManifest/items");
+        assertThat(partItems.size()).isEqualTo(1);
+        assertThat(partItems.at("/0/compId").asString()).isEqualTo("part-1");
+        assertThat(partItems.at("/0/compType").asString()).isEqualTo("PART");
+        assertThat(partItems.at("/0/machiningType").asString()).isEqualTo("CUTTING");
+        assertThat(partItems.at("/0/knife").asString()).isEqualTo("SP7");
+        assertThat(partItems.at("/0/param/type").asString()).isEqualTo("GRID");
+        assertThat(partItems.at("/0/param/xs/0").asInt()).isEqualTo(100);
+        assertThat(partItems.at("/0/param/ys/0").asInt()).isEqualTo(60);
+        JsonNode globalItems = forme.at("/machiningManifest/globalMachining/items");
+        assertThat(globalItems.isArray()).isTrue();
+        assertThat(globalItems.size()).isEqualTo(useConfiguredOptions ? 1 : 0);
+        assertThat(forme.at("/machiningMode/rotation").asInt()).isEqualTo(useConfiguredOptions ? 90 : 0);
+        assertThat(forme.at("/machiningMode/microJoint").asBoolean()).isEqualTo(useConfiguredOptions);
+        assertThat(forme.at("/printMode/expand/y").asInt()).isEqualTo(useConfiguredOptions ? 100 : 0);
+        if (useConfiguredOptions) {
+            assertThat(globalItems.at("/0/machiningType").asString()).isEqualTo("CUTTING");
+            assertThat(globalItems.at("/0/knife").asString()).isEqualTo("SP7");
+            assertThat(globalItems.at("/0/params/0/type").asString()).isEqualTo("GRID");
+            assertThat(globalItems.at("/0/params/0/xs/1").asInt()).isEqualTo(200);
+            assertThat(globalItems.at("/0/params/0/lines").isMissingNode()).isTrue();
+            assertThat(globalItems.at("/0/params/1/type").asString()).isEqualTo("LINES");
+            assertThat(globalItems.at("/0/params/1/lines/0/end/x").asInt()).isEqualTo(220);
+            assertThat(globalItems.at("/0/params/1/xs").isMissingNode()).isTrue();
+            assertThat(forme.at("/machiningMode/expand/x").asInt()).isEqualTo(200);
+            assertThat(forme.at("/machiningMode/translation/x").asInt()).isEqualTo(200);
+            assertThat(forme.at("/machiningMode/flip/axis").asString()).isEqualTo("x");
+        } else {
+            assertThat(forme.at("/machiningMode/flip").isMissingNode()).isTrue();
+        }
     }
 
     @Test
@@ -133,7 +248,7 @@ class NormalizedFormeGenerationTest {
         board.setConfirmationPreviousStatus(TypesettingResultStatus.PENDING_FORME.getCode());
         board.setRemark("FORME_OP:NORMALIZED");
         FormeGenerationResponse incomplete = new FormeGenerationResponse();
-        incomplete.setId("board#task");
+        setNestedCallbackId(incomplete, "board#task");
         incomplete.setStatus("success");
 
         app.handleNormalizedFormeCallback(incomplete);
@@ -155,11 +270,14 @@ class NormalizedFormeGenerationTest {
         }
         FormeGenerationResponse response = new FormeGenerationResponse();
         response.setId("board#task");
+        setNestedCallbackId(response, "board#previous-attempt");
         response.setStatus("success");
         FormeGenerationResponse.Result files = new FormeGenerationResponse.Result();
-        files.setFormeSvg("https://oss.test/board.svg");
-        files.setJson("https://oss.test/board.json");
-        files.setPlt(new FormeGenerationResponse.PltObjectName("https://oss.test/41.plt", "https://oss.test/42.plt"));
+        ReflectionTestUtils.setField(app, "ossBucket", "bucket");
+        ReflectionTestUtils.setField(app, "ossEndpoint", "oss.test");
+        files.setFormeSvg("printingplate/board.svg");
+        files.setJson("printingplate/board.json");
+        files.setPlt(new FormeGenerationResponse.PltObjectName("printingplate/41.plt", "printingplate/42.plt"));
         response.setResult(files);
 
         app.handleNormalizedFormeCallback(response);
@@ -171,7 +289,17 @@ class NormalizedFormeGenerationTest {
         verifyNoInteractions(typesettings, algorithm, graphics);
         assertThat(board.getElement().getWidth()).isEqualByComparingTo("1220");
         assertThat(board.getElement().getHeight()).isEqualByComparingTo("1600");
-        assertThat(board.getElement().getFormeSvg()).isEqualTo("https://oss.test/board.svg");
-        assertThat(board.getElement().getPlt().getNormal()).isEqualTo("https://oss.test/41.plt");
+        assertThat(board.getElement().getFormeSvg()).isEqualTo("https://bucket.oss.test/printingplate/board.svg");
+        assertThat(board.getElement().getJson()).isEqualTo("https://bucket.oss.test/printingplate/board.json");
+        assertThat(board.getElement().getPlt().getNormal()).isEqualTo("https://bucket.oss.test/printingplate/41.plt");
+        assertThat(board.getElement().getPlt().getReverse()).isEqualTo("https://bucket.oss.test/printingplate/42.plt");
+    }
+
+    private void setNestedCallbackId(FormeGenerationResponse response, String id) {
+        FormeGenerationResponse.CallbackCustomValue value = new FormeGenerationResponse.CallbackCustomValue();
+        value.setId(id);
+        FormeGenerationResponse.CallbackConfig callback = new FormeGenerationResponse.CallbackConfig();
+        callback.setCallbackCustomValue(value);
+        response.setCallbackConfig(callback);
     }
 }

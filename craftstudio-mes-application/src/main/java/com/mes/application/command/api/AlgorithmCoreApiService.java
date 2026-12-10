@@ -9,6 +9,7 @@ import com.mes.application.command.api.req.ColorWhiteColorRequest;
 import com.mes.application.command.api.req.GrayImgToSvgRequest;
 import com.mes.application.command.api.req.ImageMaskRequest;
 import com.mes.application.command.api.req.NestingRequest;
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
 import com.mes.application.command.api.req.SvgToPltRequest;
 import com.mes.application.command.api.req.RectBloodRequest;
 import com.mes.application.command.api.resp.RectBloodResponse;
@@ -32,8 +33,10 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.util.UriComponentsBuilder;
 
 import java.lang.reflect.Method;
+import java.net.URI;
 
 @Service
 public class AlgorithmCoreApiService {
@@ -51,6 +54,9 @@ public class AlgorithmCoreApiService {
 
     @Value("${external.api.generateFormeUrl}")
     private String generateFormeUrl;
+
+    @Value("${external.api.generateNormalizedFormeUrl:}")
+    private String generateNormalizedFormeUrl;
 
     @Value("${external.api.generateGridNestedFilesUrl}")
     private String generateGridNestedFilesUrl;
@@ -330,7 +336,8 @@ public class AlgorithmCoreApiService {
         return AlgorithmCoreApiCallType.fromValue(type)
                 .map(callType -> {
                     String sourceId = customValueJson.getString(callType.getSourceIdField());
-                    return callType == AlgorithmCoreApiCallType.GENERATE_FORME_ASYNC && sourceId != null
+                    return (callType == AlgorithmCoreApiCallType.GENERATE_FORME_ASYNC
+                            || callType == AlgorithmCoreApiCallType.GENERATE_NORMALIZED_FORME_ASYNC) && sourceId != null
                             ? sourceId.split("#", 2)[0] : sourceId;
                 })
                 .orElse(null);
@@ -672,6 +679,33 @@ public class AlgorithmCoreApiService {
 
         return callAlgorithmAsync(generateFormeUrl, "", requestJson,
                 callbackUrl, "generateFormeAsync", FormeGenerationResponse.class);
+    }
+
+    /** 提交自动排版满版的独立制版请求，最终文件由规范化制版回调处理。 */
+    public FormeGenerationResponse generateNormalizedFormeAsync(NormalizedFormeGenerationRequest request) {
+        if (request == null || request.getForme() == null || isBlank(request.getForme().getSvgUrl())) {
+            throw new IllegalArgumentException("规范化制版缺少印版 SVG");
+        }
+        if (request.getOutputs() == null) {
+            throw new IllegalArgumentException("规范化制版缺少输出配置");
+        }
+        if (request.getCallbackConfig() == null || isBlank(request.getCallbackConfig().getCallbackUrl())) {
+            throw new IllegalArgumentException("规范化制版缺少回调地址");
+        }
+        return callAlgorithmAsync(normalizedFormeEndpoint(), "", request, request.getCallbackConfig().getCallbackUrl(),
+                AlgorithmCoreApiCallType.GENERATE_NORMALIZED_FORME_ASYNC.getValue(), FormeGenerationResponse.class);
+    }
+
+    private String normalizedFormeEndpoint() {
+        String configuredUrl = isBlank(generateNormalizedFormeUrl) ? generateFormeUrl : generateNormalizedFormeUrl;
+        if (isBlank(configuredUrl)) {
+            throw new IllegalArgumentException("规范化制版算法服务地址未配置");
+        }
+        URI endpoint = URI.create(configuredUrl.trim());
+        if (isBlank(endpoint.getRawPath()) || "/".equals(endpoint.getRawPath())) {
+            return UriComponentsBuilder.fromUri(endpoint).replacePath("/generate_forme").build(true).toUriString();
+        }
+        return endpoint.toString();
     }
 
     /**

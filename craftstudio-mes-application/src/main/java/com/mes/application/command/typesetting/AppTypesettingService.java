@@ -9,6 +9,7 @@ import com.mes.application.command.api.ProductCoreApiService;
 import com.mes.application.command.api.resp.MaterialDevelopedSizeResponse;
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.api.req.NestingRequest;
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
 import com.mes.application.command.api.vo.CallbackConfig;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
@@ -23,6 +24,7 @@ import com.mes.application.command.typesetting.layout.CaifuOpenBackA30HFilmNesti
 import com.mes.application.command.typesetting.layout.FormeLayoutBuildResult;
 import com.mes.application.command.typesetting.layout.NestingRequestRuleService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
+import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
 import com.mes.application.command.typesetting.nesting.NestingRequestComposeService;
 import com.mes.application.command.typesetting.service.MarkedNestingElementService;
 import com.mes.application.command.typesetting.layout.TypesettingLayoutModeBuildService;
@@ -191,6 +193,8 @@ public class AppTypesettingService {
     @Autowired
     private NormalizedFormeLayoutBuildService normalizedFormeLayoutBuildService;
     @Autowired
+    private NormalizedFormeProperties normalizedFormeProperties;
+    @Autowired
     private TypesettingContainerWidthInsetService containerWidthInsetService;
     @Autowired
     private LayoutSpecService layoutSpecService;
@@ -247,6 +251,8 @@ public class AppTypesettingService {
     private String generateGridNestedFilesCallbackUrl;
     @Value("${external.callbackApi.generate_forme:}")
     private String generateFormeUrl;
+    @Value("${external.callbackApi.generate_normalized_forme:}")
+    private String generateNormalizedFormeCallbackUrl;
     @Value("${ali-cloud.oss.endpoint:${spring.cloud.alicloud.oss.endpoint:}}")
     private String ossEndpoint;
     @Value("${ali-cloud.oss.raw-bucket:${spring.cloud.alicloud.oss.bucket-name:}}")
@@ -3743,13 +3749,13 @@ public class AppTypesettingService {
             String workflowId = currentConfirmationWorkflowId();
             beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
             try {
-                FormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
+                NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
                 Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
                 marks.put("elementF", request.getForme().getMarks().getFirst().getImg());
                 result.setMarks(marks);
                 result.setRemark(NORMALIZED_FORME_OPERATION);
                 domainTypesettingService.updateTypesetting(result);
-                FormeGenerationResponse admission = algorithmCoreApiService.generateFormeAsync(request);
+                FormeGenerationResponse admission = algorithmCoreApiService.generateNormalizedFormeAsync(request);
                 if (admission != null && ("error".equalsIgnoreCase(admission.getStatus())
                         || "failed".equalsIgnoreCase(admission.getStatus()))) {
                     throw new IllegalStateException(StringUtils.defaultIfBlank(admission.getError(), "规范化制版算法拒绝任务"));
@@ -3765,16 +3771,14 @@ public class AppTypesettingService {
         }
     }
 
-    private FormeGenerationRequest buildNormalizedFormeGenerationRequest(TypesettingResultInfo result) {
+    private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(TypesettingResultInfo result) {
         TypesettingElement element = result.getElement();
         if (element == null || StringUtils.isBlank(element.getNestedSvg()) || !isPositiveDimension(element.getWidth())
                 || !isPositiveDimension(element.getHeight()) || result.getParcelNumber() == null
                 || StringUtils.isBlank(result.getTemplateCode())) {
             throw new IllegalArgumentException("规范化满版缺少原排版 SVG、尺寸或标签数据：" + result.getId());
         }
-        if (StringUtils.isBlank(generateFormeUrl)) {
-            throw new IllegalArgumentException("制版回调地址未配置");
-        }
+        String callbackUrl = normalizedFormeCallbackUrl();
         String manufacturerMetaId = result.getManufacturerMetaId();
         FormeBuildContext context = new FormeBuildContext();
         context.setTypesettingInfo(result);
@@ -3786,13 +3790,16 @@ public class AppTypesettingService {
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
         FormeLayoutBuildResult layout = normalizedFormeLayoutBuildService.build(context);
 
-        FormeGenerationRequest.FormeInfo forme = new FormeGenerationRequest.FormeInfo();
+        NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();
         forme.setSvgUrl(buildCompleteOssUrl(element.getNestedSvg()));
         forme.setKnife(resolveFormeKnife(result));
         forme.setMargin(layout.getMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
-        forme.getMachiningManifest().setItems(buildMachiningItems(result));
+        forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
+                buildMachiningItems(result), normalizedFormeProperties.getGlobalMachining()));
+        forme.setMachiningMode(normalizedFormeProperties.getMachiningMode());
+        forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
         UploadConfig upload = new UploadConfig();
         // 每次提交有独立目录，重试时旧任务写入的资产不会覆盖新任务。
@@ -3801,12 +3808,12 @@ public class AppTypesettingService {
         upload.setOssConfig(aliCloudAuthService.getObjectStorageTempAuthConfig(result.getId()));
 
         CallbackConfig callback = new CallbackConfig();
-        callback.setCallbackUrl(replaceCallbackPath(generateFormeUrl, FORME_CALLBACK_PATH, NORMALIZED_FORME_CALLBACK_PATH));
+        callback.setCallbackUrl(callbackUrl);
         CallbackCustomValue identity = new CallbackCustomValue();
         identity.setId(result.getId() + "#" + result.getConfirmationWorkflowId());
         callback.setCallbackCustomValue(identity);
 
-        FormeGenerationRequest request = new FormeGenerationRequest();
+        NormalizedFormeGenerationRequest request = new NormalizedFormeGenerationRequest();
         request.setForme(forme);
         request.setOutputs(layout.getOutputs());
         request.setUploadConfig(upload);
@@ -3814,8 +3821,21 @@ public class AppTypesettingService {
         return request;
     }
 
+    private String normalizedFormeCallbackUrl() {
+        if (StringUtils.isNotBlank(generateNormalizedFormeCallbackUrl)) {
+            return generateNormalizedFormeCallbackUrl.trim();
+        }
+        if (StringUtils.isBlank(generateFormeUrl)) {
+            throw new IllegalArgumentException("规范化制版回调地址未配置");
+        }
+        return replaceCallbackPath(generateFormeUrl, FORME_CALLBACK_PATH, NORMALIZED_FORME_CALLBACK_PATH);
+    }
+
     public void handleNormalizedFormeCallback(FormeGenerationResponse response) {
-        FormeCallbackIdentity identity = readFormeCallbackIdentity(response);
+        // 新算法通过顶层 id 回传本次制版标识，兼容在途任务的 callbackCustomValue.id。
+        FormeCallbackIdentity identity = response != null && StringUtils.contains(response.getId(), '#')
+                ? parseFormeCallbackIdentity(response.getId())
+                : readFormeCallbackIdentity(response);
         String recordId = identity.recordId();
         String workflowId = identity.workflowId();
         if (StringUtils.isBlank(workflowId)) {
@@ -3878,7 +3898,10 @@ public class AppTypesettingService {
         if (response.getCallbackConfig() != null && response.getCallbackConfig().getCallbackCustomValue() != null) {
             id = response.getCallbackConfig().getCallbackCustomValue().getId();
         }
-        id = StringUtils.defaultIfBlank(id, response.getId());
+        return parseFormeCallbackIdentity(StringUtils.defaultIfBlank(id, response.getId()));
+    }
+
+    private FormeCallbackIdentity parseFormeCallbackIdentity(String id) {
         if (StringUtils.isBlank(id)) {
             throw new IllegalArgumentException("印版生成回调缺少排版记录ID");
         }
