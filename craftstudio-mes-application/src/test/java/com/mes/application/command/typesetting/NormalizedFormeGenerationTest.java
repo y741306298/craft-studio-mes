@@ -199,7 +199,6 @@ class NormalizedFormeGenerationTest {
                 Map.entry("machining-mode.translation.x", 200),
                 Map.entry("machining-mode.rotation", 90),
                 Map.entry("machining-mode.flip.axis", "x"),
-                Map.entry("machining-mode.micro-joint", true),
                 Map.entry("print-mode.expand.x", 200),
                 Map.entry("print-mode.expand.y", 100))
                 .forEach((name, value) -> settings.put(prefix + "." + name, value));
@@ -222,7 +221,7 @@ class NormalizedFormeGenerationTest {
         assertThat(globalItems.isArray()).isTrue();
         assertThat(globalItems.size()).isEqualTo(useConfiguredOptions ? 1 : 0);
         assertThat(forme.at("/machiningMode/rotation").asInt()).isEqualTo(useConfiguredOptions ? 90 : 0);
-        assertThat(forme.at("/machiningMode/microJoint").asBoolean()).isEqualTo(useConfiguredOptions);
+        assertThat(forme.at("/machiningMode/microJoint").asBoolean()).isTrue();
         assertThat(forme.at("/printMode/expand/y").asInt()).isEqualTo(useConfiguredOptions ? 100 : 0);
         if (useConfiguredOptions) {
             assertThat(globalItems.at("/0/machiningType").asString()).isEqualTo("CUTTING");

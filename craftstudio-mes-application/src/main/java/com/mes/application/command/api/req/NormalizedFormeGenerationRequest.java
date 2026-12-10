@@ -70,7 +70,9 @@ public class NormalizedFormeGenerationRequest {
         private Point translation = new Point();
         private BigDecimal rotation = BigDecimal.ZERO;
         private Flip flip;
-        private boolean microJoint;
+        public boolean isMicroJoint() {
+            return true;
+        }
     }
 
     @Data
