@@ -15,7 +15,10 @@ import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowException;
+import com.piliofpala.craftstudio.shared.domain.file.vo.FilePreview;
+import com.piliofpala.craftstudio.shared.domain.file.vo.ImageFile;
 import io.micrometer.common.util.StringUtils;
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -460,6 +463,38 @@ public class ProductionPieceService {
         }
 
         updateProductionPieceWithOrderMetadata(productionPiece);
+    }
+
+    public void saveAutoLayoutPadding(ProductionPiece piece, double width, double height,
+                                      String svgUrl, long sizeInBytes) {
+        if (StringUtils.isBlank(svgUrl)) {
+            throw new IllegalStateException("单件自动排版未取得扩边 SVG 的 OSS 地址");
+        }
+        ImageFile mask = new ImageFile();
+        if (piece.getMaskImageFile() != null) {
+            BeanUtils.copyProperties(piece.getMaskImageFile(), mask);
+        }
+        mask.setRawFile(svgUrl);
+        mask.setFilePreview(new FilePreview(svgUrl, svgUrl, svgUrl));
+        mask.setMimeType("image/svg+xml");
+        mask.setSizeInBytes(sizeInBytes);
+        if (!productionPieceRepository.updateAutoLayoutPadding(piece, width, height, mask)) {
+            throw new IllegalStateException("生产工件已变更，请重新提交自动排版：" + piece.getProductionPieceId());
+        }
+
+        piece.setWidth(width);
+        piece.setHeight(height);
+        if (piece.getTrueWidth() != null) {
+            piece.setTrueWidth(width);
+        }
+        if (piece.getTrueHeight() != null) {
+            piece.setTrueHeight(height);
+        }
+        piece.setMaskImageFile(mask);
+        piece.setRouteSvg(svgUrl);
+        piece.setAutoLayoutPaddedSvg(svgUrl);
+        Long revision = piece.getPackagingRevision();
+        piece.setPackagingRevision(revision == null ? 1L : revision + 1);
     }
 
     /**

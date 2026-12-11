@@ -43,6 +43,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
     private String positionCode;
     private ImageFile productImageFile;
     private ImageFile maskImageFile;
+    private String autoLayoutPaddedSvg;
     /**
      * 生产工件附加标记资源。
      *
@@ -96,6 +97,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         piece.setRouteSvg(this.routeSvg);
         piece.setProductImageFile(this.productImageFile);
         piece.setMaskImageFile(this.maskImageFile);
+        piece.setAutoLayoutPaddedSvg(this.autoLayoutPaddedSvg);
         piece.setMarks(this.marks);
         if (piece.getProductImageFile() != null && this.routeImg != null) {
             piece.setRouteImg(this.routeImg);
@@ -149,6 +151,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         this.routeSvg = _do.getRouteSvg();
         this.productImageFile = _do.getProductImageFile();
         this.maskImageFile = _do.getMaskImageFile();
+        this.autoLayoutPaddedSvg = _do.getAutoLayoutPaddedSvg();
         this.marks = _do.getMarks();
         if (this.routeImg == null) {
             this.routeImg = _do.getProductImageFile() == null ? null : _do.getRouteImg();

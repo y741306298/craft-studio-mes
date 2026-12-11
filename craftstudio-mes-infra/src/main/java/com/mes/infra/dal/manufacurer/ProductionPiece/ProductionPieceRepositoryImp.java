@@ -8,6 +8,7 @@ import com.mongodb.client.result.UpdateResult;
 import com.mes.infra.db.mongodb.SoftDeleteQuery;
 import com.mes.infra.dal.manufacurer.ProductionPiece.po.ProductionPiecePo;
 import com.mes.domain.order.orderInfo.vo.OrderChannelInfo;
+import com.piliofpala.craftstudio.shared.domain.file.vo.ImageFile;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -322,6 +323,33 @@ public class ProductionPieceRepositoryImp extends BaseRepositoryImp<ProductionPi
         Query query = new SoftDeleteQuery(Criteria.where("_id").in(ids));
         Update update = new Update().set("channel", channel).set("updateTime", new Date());
         return mongoTemplate.updateMulti(query, update, poClass()).getModifiedCount();
+    }
+
+    @Override
+    public boolean updateAutoLayoutPadding(ProductionPiece source, double width, double height, ImageFile mask) {
+        Long revision = source.getPackagingRevision();
+        String originalMask = source.getMaskImageFile() == null ? null : source.getMaskImageFile().getRawFile();
+        Query query = new SoftDeleteQuery(Criteria.where("_id").is(source.getId())
+                .and("packagingRevision").is(revision)
+                .and("width").is(source.getWidth())
+                .and("height").is(source.getHeight())
+                .and("routeSvg").is(source.getRouteSvg())
+                .and("maskImageFile.rawFile").is(originalMask));
+        Update update = new Update()
+                .set("width", width)
+                .set("height", height)
+                .set("routeSvg", mask.getRawFile())
+                .set("maskImageFile", mask)
+                .set("autoLayoutPaddedSvg", mask.getRawFile())
+                .set("packagingRevision", revision == null ? 1L : revision + 1)
+                .set("updateTime", new Date());
+        if (source.getTrueWidth() != null) {
+            update.set("trueWidth", width);
+        }
+        if (source.getTrueHeight() != null) {
+            update.set("trueHeight", height);
+        }
+        return mongoTemplate.updateFirst(query, update, poClass()).getMatchedCount() == 1;
     }
 
     @Override

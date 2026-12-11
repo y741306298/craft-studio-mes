@@ -26,6 +26,7 @@ import com.mes.application.command.typesetting.layout.NestingRequestRuleService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
 import com.mes.application.command.typesetting.nesting.NestingRequestComposeService;
+import com.mes.application.command.typesetting.service.CompbusSvgPaddingService;
 import com.mes.application.command.typesetting.service.MarkedNestingElementService;
 import com.mes.application.command.typesetting.layout.TypesettingLayoutModeBuildService;
 import com.mes.application.command.typesetting.layout.TypesettingLayoutModeConfirmService;
@@ -234,6 +235,8 @@ public class AppTypesettingService {
     private OssTagUploadService ossTagUploadService;
     @Autowired
     private MarkedNestingElementService markedNestingElementService;
+    @Autowired
+    private CompbusSvgPaddingService compbusSvgPaddingService;
     @Autowired(required = false)
     private List<TypesettingLayoutModeConfirmService> layoutModeConfirmServices;
     @Autowired(required = false)
@@ -1289,7 +1292,7 @@ public class AppTypesettingService {
         validateCellSizeAgainstContainers(request, pieces, sourcePlates, TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING);
 
         algorithmCoreApiService.generateTestNestedFilesAsync(
-                buildNestingRequest(request, requestId, pieces, sourcePlates, normalizedLayoutCallbackUrl()));
+                buildNestingRequest(request, requestId, pieces, sourcePlates, normalizedLayoutCallbackUrl(), false));
     }
 
     private String normalizedLayoutCallbackUrl() {
@@ -1323,11 +1326,7 @@ public class AppTypesettingService {
         if (StringUtils.isBlank(orderId)) {
             throw new IllegalArgumentException("订单 ID 不能为空");
         }
-        List<String> orderItemIds = orderItemService.findAllByOrderId(orderId.trim()).stream()
-                .flatMap(item -> Stream.of(item.getOrderItemId(), item.getId()))
-                .filter(StringUtils::isNotBlank)
-                .distinct()
-                .toList();
+        List<String> orderItemIds = layoutOrderItemIds(orderItemService.findAllByOrderId(orderId.trim()));
         if (orderItemIds.isEmpty()) {
             throw new IllegalArgumentException("订单下没有订单项");
         }
@@ -1375,6 +1374,14 @@ public class AppTypesettingService {
                         .map(height -> new LayoutConfirmRequest.ContainerInfo(width, height)))
                 .toList());
         return new NormalizedLayoutInput(request, pieces);
+    }
+
+    private List<String> layoutOrderItemIds(List<OrderItem> orderItems) {
+        return orderItems.stream()
+                .flatMap(item -> Stream.of(item.getOrderItemId(), item.getId()))
+                .filter(StringUtils::isNotBlank)
+                .distinct()
+                .toList();
     }
 
     private void requireSuccessfulLayoutValidation(String result) {
@@ -2958,12 +2965,66 @@ public class AppTypesettingService {
         if (normalizedResult) {
             callbackUrl = normalizedLayoutCallbackUrl();
         }
-        return buildNestingRequest(request, cacheKey, productionPieces, typesettingInfos, callbackUrl);
+        boolean expandSinglePiece = normalizedResult && typesettingInfos.isEmpty()
+                && isSinglePieceOrderLayout(request.getOrderId(), productionPieces);
+        return buildNestingRequest(request, cacheKey, productionPieces, typesettingInfos, callbackUrl, expandSinglePiece);
+    }
+
+    private boolean isSinglePieceOrderLayout(String orderId, List<ProductionPiece> selectedPieces) {
+        if (StringUtils.isBlank(orderId) || selectedPieces.size() != 1
+                || !Integer.valueOf(1).equals(selectedPieces.getFirst().getQuantity())) {
+            return false;
+        }
+        List<OrderItem> orderItems = orderItemService.findAllByOrderId(orderId);
+        if (orderItems.size() != 1 || !Integer.valueOf(1).equals(orderItems.getFirst().getQuantity())) {
+            return false;
+        }
+        // 已完成或不在待排版节点的工件也属于整单拆件数量。
+        List<ProductionPiece> orderPieces = productionPieceService.findByOrderItemIds(layoutOrderItemIds(orderItems));
+        return orderPieces.size() == 1
+                && Integer.valueOf(1).equals(orderPieces.getFirst().getQuantity())
+                && Objects.equals(orderPieces.getFirst().getId(), selectedPieces.getFirst().getId());
+    }
+
+    private void expandSinglePieceSvg(ProductionPiece piece, NestingRequest.Element element) {
+        String original = element.getSvg();
+        if (StringUtils.isBlank(original)) {
+            throw new IllegalArgumentException("单件自动排版缺少工件 SVG 地址：" + element.getId());
+        }
+        // 已写回的 SVG 在重试时直接复用，避免恰好处在规格边界的尺寸再次进档。
+        if (Objects.equals(original, piece.getAutoLayoutPaddedSvg())) {
+            return;
+        }
+        byte[] svg = SvgResourceReader.read(buildCompleteOssUrl(original));
+        SvgRootSize size = requireAutoLayoutSvgSize(svg, element.getId());
+        compbusSvgPaddingService.expand(svg, size.width, size.height).ifPresent(expanded -> {
+            SvgRootSize expandedSize = requireAutoLayoutSvgSize(expanded, element.getId());
+            String expandedUrl = RemoteGraphics.saveSvg(expanded);
+            productionPieceService.saveAutoLayoutPadding(piece, expandedSize.width.doubleValue(),
+                    expandedSize.height.doubleValue(), expandedUrl, expanded.length);
+            element.setSvg(expandedUrl);
+            if (Objects.equals(element.getImg(), original)) {
+                element.setImg(expandedUrl);
+            }
+        });
+    }
+
+    private SvgRootSize requireAutoLayoutSvgSize(byte[] svg, String elementId) {
+        SvgRootSize size;
+        try {
+            size = SvgResourceReader.scanXml(new ByteArrayInputStream(svg), this::readSvgRootSize);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("读取单件自动排版 SVG 尺寸失败：" + elementId, e);
+        }
+        if (size == null) {
+            throw new IllegalArgumentException("单件自动排版 SVG 宽高无效：" + elementId);
+        }
+        return size;
     }
 
     private NestingRequest buildNestingRequest(LayoutConfirmRequest request, String cacheKey,
                                                List<ProductionPiece> productionPieces, List<TypesettingInfo> typesettingInfos,
-                                               String callbackUrl) {
+                                               String callbackUrl, boolean expandSinglePiece) {
         TypesettingLayoutMode layoutMode = TypesettingLayoutMode.fromCode(request.getLayoutMode());
         TypesettingLayoutMode ruleMode = resolveLayoutRuleMode(layoutMode);
         boolean isVerticalTypesetting = "vertical_typesetting".equals(layoutMode.getLayoutCategory());
@@ -3002,6 +3063,9 @@ public class AppTypesettingService {
                     if (StringUtils.isNotBlank(pieceImg)) {
                         element.setImg(pieceImg);
                     }
+                }
+                if (expandSinglePiece) {
+                    expandSinglePieceSvg(piece, element);
                 }
                 if (isVerticalTypesetting) {
                     element.setVMargin(0);

@@ -4,6 +4,7 @@ import com.mes.domain.base.repository.BaseRepository;
 import com.mes.domain.manufacturer.procedureFlow.vo.ProcessingFlowCondition;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.order.orderInfo.vo.OrderChannelInfo;
+import com.piliofpala.craftstudio.shared.domain.file.vo.ImageFile;
 
 import java.util.Collection;
 import java.util.List;
@@ -30,6 +31,8 @@ public interface ProductionPieceRepository extends BaseRepository<ProductionPiec
 
     /** Atomically reserves pending quantities for layout using conditional MongoDB updates. */
     long reservePendingTypesettingQuantities(Map<String, Integer> requiredQuantities);
+
+    boolean updateAutoLayoutPadding(ProductionPiece source, double width, double height, ImageFile mask);
     
     /**
      * 根据 productionPieceId 更新生产工件

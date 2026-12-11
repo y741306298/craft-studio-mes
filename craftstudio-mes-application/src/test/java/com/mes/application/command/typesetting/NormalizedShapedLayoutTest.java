@@ -3,7 +3,11 @@ package com.mes.application.command.typesetting;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.api.req.NestingRequest;
 import com.mes.application.command.api.resp.NestingResponse;
+import com.mes.application.command.graphics.ImgUtilClient;
+import com.mes.application.command.graphics.RemoteGraphics;
+import com.mes.application.command.graphics.SvgResourceReader;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
+import com.mes.application.command.typesetting.service.CompbusSvgPaddingService;
 import com.mes.application.command.typesetting.service.MarkedNestingElementService;
 import com.mes.application.command.typesetting.strategy.NestingManifestStrategy;
 import com.mes.application.command.typesetting.vo.LayoutConfirmResult;
@@ -27,9 +31,12 @@ import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialCo
 import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.boot.test.system.CapturedOutput;
@@ -43,8 +50,12 @@ import org.springframework.web.client.RestTemplate;
 import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.InputStream;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -66,6 +77,8 @@ class NormalizedShapedLayoutTest {
     @Mock private AliCloudAuthService ossAuth;
     @Mock private RedisTemplate<String, Object> redis;
     @Mock private ValueOperations<String, Object> redisValues;
+    @Mock private CompbusSvgPaddingService compbusPadding;
+    @Mock private ImgUtilClient graphics;
     @InjectMocks private AppTypesettingService service;
 
     @Test
@@ -174,6 +187,86 @@ class NormalizedShapedLayoutTest {
         TypesettingInfo originalPlate = plates.getAllValues().getFirst();
         assertEquals(originalMode, originalPlate.getLayoutMode());
         assertEquals(originalPlate.getTypesettingId(), original.getCallbackConfig().getCallbackCustomValue().getId());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "1, 1, 1, 1, false, true",
+            "1, 1, 1, 1, true, false",
+            "2, 1, 1, 1, false, false",
+            "1, 2, 1, 1, false, false",
+            "1, 1, 2, 1, false, false",
+            "1, 1, 1, 2, false, false"
+    })
+    void padsOnlyOrdersWithOneItemAndOneProducedPiece(int itemCount, int itemQuantity,
+                                                      int pieceCount, int pieceQuantity,
+                                                      boolean alreadyPadded, boolean expand) {
+        ReflectionTestUtils.setField(service, "generateNormalizedNestedFilesCallbackUrl", "https://example.test/normalized");
+        ReflectionTestUtils.setField(service, "markedNestingElementService", new MarkedNestingElementService());
+        ReflectionTestUtils.setField(service, "nestingManifestStrategy", new NestingManifestStrategy());
+        OrderItem item = orderItem("item");
+        item.setQuantity(itemQuantity);
+        when(orderItems.findAllByOrderId("order")).thenReturn(itemCount == 1
+                ? List.of(item) : List.of(item, orderItem("other-item")));
+        ProductionPiece selected = piece("piece", "item", 1);
+        selected.setQuantity(pieceQuantity);
+        selected.setMarks(Map.of());
+        ProductionPiece stored = piece("piece", "item", 1);
+        stored.setQuantity(pieceQuantity);
+        when(pieces.findByOrderItemIds(anyCollection())).thenReturn(pieceCount == 1
+                ? List.of(stored) : List.of(stored, piece("finished-piece", "item", 0)));
+        when(pieces.findById(selected.getId())).thenReturn(selected);
+        when(pieces.reservePendingTypesettingQuantities(Map.of(selected.getId(), 1))).thenReturn(1L);
+        when(redis.opsForValue()).thenReturn(redisValues);
+        when(redisValues.setIfAbsent(anyString(), any(), anyLong(), eq(TimeUnit.MINUTES))).thenReturn(true);
+        doReturn(null).when(algorithm).generateNestedFilesAsync(any());
+
+        String originalUrl = selected.getRouteSvg();
+        String expandedUrl = "https://example.test/expanded.svg";
+        if (alreadyPadded) {
+            selected.setAutoLayoutPaddedSvg(originalUrl);
+        }
+        byte[] expanded = "<svg width='60' height='80'/>".getBytes(StandardCharsets.UTF_8);
+        try (MockedStatic<SvgResourceReader> svgReader = mockStatic(SvgResourceReader.class)) {
+            if (expand) {
+                byte[] svg = "<svg width='55' height='65'/>".getBytes(StandardCharsets.UTF_8);
+                svgReader.when(() -> SvgResourceReader.read(originalUrl)).thenReturn(svg);
+                svgReader.when(() -> SvgResourceReader.scanXml(any(InputStream.class), any())).thenCallRealMethod();
+                when(compbusPadding.expand(svg, BigDecimal.valueOf(55), BigDecimal.valueOf(65)))
+                        .thenReturn(Optional.of(expanded));
+                when(graphics.saveSvg("workflow", expanded)).thenReturn(expandedUrl);
+                when(typesettings.addTypesetting(any())).thenAnswer(call -> {
+                    TypesettingInfo saved = call.getArgument(0);
+                    saved.setId("saved-layout");
+                    return saved;
+                });
+            }
+
+            LayoutConfirmRequest request = service.normalizedLayoutRequest("order", "factory");
+            RemoteGraphics.enter(graphics, "workflow");
+            try {
+                LayoutConfirmResult result = service.toLayoutResult(request);
+                assertTrue(result.isSuccess(), result.getMessage());
+            } finally {
+                RemoteGraphics.exit();
+            }
+            ArgumentCaptor<NestingRequest> requests = ArgumentCaptor.forClass(NestingRequest.class);
+            if (expand) {
+                var order = inOrder(graphics, pieces, algorithm);
+                order.verify(graphics).saveSvg("workflow", expanded);
+                order.verify(pieces).saveAutoLayoutPadding(selected, 60D, 80D, expandedUrl, expanded.length);
+                order.verify(algorithm).generateNestedFilesAsync(requests.capture());
+            } else {
+                verify(algorithm).generateNestedFilesAsync(requests.capture());
+                verify(pieces, never()).saveAutoLayoutPadding(any(), anyDouble(), anyDouble(), anyString(), anyLong());
+                svgReader.verifyNoInteractions();
+                verifyNoInteractions(compbusPadding, graphics);
+            }
+            NestingRequest.Element element = requests.getValue().getNestManifest().getElements().getFirst();
+            String expectedUrl = expand ? expandedUrl : originalUrl;
+            assertEquals(expectedUrl, element.getSvg());
+            assertEquals(expectedUrl, element.getImg());
+        }
     }
 
     @Test

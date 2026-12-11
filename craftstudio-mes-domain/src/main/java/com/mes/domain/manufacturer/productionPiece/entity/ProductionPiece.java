@@ -42,6 +42,8 @@ public class ProductionPiece extends BaseEntity {
     private String routeSvg;
     private ImageFile productImageFile;
     private ImageFile maskImageFile;
+    /** 单件自动排版上次写回的 SVG 地址，用于识别已经扩边的资源。 */
+    private String autoLayoutPaddedSvg;
     /**
      * 生产工件附加标记资源。
      *
