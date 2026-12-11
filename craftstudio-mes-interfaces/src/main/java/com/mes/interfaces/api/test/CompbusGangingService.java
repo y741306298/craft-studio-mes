@@ -44,9 +44,10 @@ public class CompbusGangingService {
             from compbus.parser.svg.svg_bus_parser import SvgBusParser
 
             output, direction_name, spacing_value, max_height, first, *others = sys.argv[1:]
-            try:
-                direction = GangingStepDirection[direction_name]
-            except KeyError:
+            directions = GangingStepDirection.__members__
+            direction = directions.get(direction_name)
+            if direction is None:
+                print(', '.join(directions))
                 sys.exit(2)
 
             parser = SvgBusParser()
@@ -100,7 +101,7 @@ public class CompbusGangingService {
         List<SvgSource> sources = svgPaths.stream()
                 .map(path -> svgSource(completeStoredSvgPath(path), "排版 SVG"))
                 .toList();
-        return gangUp(sources, "DOWN", spacing, sourceHeightMm, Files::readAllBytes);
+        return gangUp(sources, "VERTICAL", spacing, sourceHeightMm, Files::readAllBytes);
     }
 
     private <T> T gangUp(List<SvgSource> sources, String direction, BigDecimal spacing, Integer maxHeight,
@@ -198,7 +199,13 @@ public class CompbusGangingService {
                 throw new IOException("compbus 拼版超时（60 秒）");
             }
             if (process.exitValue() == INVALID_DIRECTION_EXIT_CODE) {
-                throw new IllegalArgumentException("direction 必须是 compbus 的 GangingStepDirection 枚举值");
+                String message = maxHeight == null
+                        ? "direction 必须是 compbus 的 GangingStepDirection 枚举值"
+                        : "当前 compbus 未识别到向下拼版方向";
+                try (var log = Files.newInputStream(processLog)) {
+                    String available = new String(log.readNBytes(1024), StandardCharsets.UTF_8).strip();
+                    throw new IllegalArgumentException(message + "，可用方向：" + available);
+                }
             }
             if (process.exitValue() == HEIGHT_EXCEEDS_LIMIT_EXIT_CODE) {
                 throw new IOException("compbus 拼版后的实际高度超过 " + maxHeight + " mm");
