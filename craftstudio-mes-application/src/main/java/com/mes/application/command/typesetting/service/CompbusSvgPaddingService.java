@@ -17,8 +17,8 @@ import java.util.concurrent.TimeUnit;
 @Slf4j
 @Service
 public class CompbusSvgPaddingService {
-    private static final int[] SHORT_SIDE_SIZES = {50, 60, 100, 120};
-    private static final int[] LONG_SIDE_SIZES = {40, 60, 80, 120};
+    private static final int[] SHORT_SIDE_SIZES_MM = {500, 600, 1000, 1200};
+    private static final int[] LONG_SIDE_SIZES_MM = {400, 600, 800, 1200};
     private static final ClassPathResource RESIZE_SCRIPT = new ClassPathResource("compbus/resize_layout_svg.py");
 
     private final String python;
@@ -29,8 +29,8 @@ public class CompbusSvgPaddingService {
 
     public Optional<byte[]> expand(byte[] svg, BigDecimal width, BigDecimal height) {
         boolean widthIsShort = width.compareTo(height) <= 0;
-        BigDecimal expandedWidth = nextSize(width, widthIsShort ? SHORT_SIDE_SIZES : LONG_SIDE_SIZES);
-        BigDecimal expandedHeight = nextSize(height, widthIsShort ? LONG_SIDE_SIZES : SHORT_SIDE_SIZES);
+        BigDecimal expandedWidth = nextSize(width, widthIsShort ? SHORT_SIDE_SIZES_MM : LONG_SIDE_SIZES_MM);
+        BigDecimal expandedHeight = nextSize(height, widthIsShort ? LONG_SIDE_SIZES_MM : SHORT_SIDE_SIZES_MM);
         if (expandedWidth.compareTo(width) == 0 && expandedHeight.compareTo(height) == 0) {
             return Optional.empty();
         }

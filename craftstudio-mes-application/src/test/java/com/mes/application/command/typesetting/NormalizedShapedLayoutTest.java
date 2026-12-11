@@ -226,13 +226,13 @@ class NormalizedShapedLayoutTest {
         if (alreadyPadded) {
             selected.setAutoLayoutPaddedSvg(originalUrl);
         }
-        byte[] expanded = "<svg width='60' height='80'/>".getBytes(StandardCharsets.UTF_8);
+        byte[] expanded = "<svg width='1000' height='1200'/>".getBytes(StandardCharsets.UTF_8);
         try (MockedStatic<SvgResourceReader> svgReader = mockStatic(SvgResourceReader.class)) {
             if (expand) {
-                byte[] svg = "<svg width='55' height='65'/>".getBytes(StandardCharsets.UTF_8);
+                byte[] svg = "<svg width='880' height='1080'/>".getBytes(StandardCharsets.UTF_8);
                 svgReader.when(() -> SvgResourceReader.read(originalUrl)).thenReturn(svg);
                 svgReader.when(() -> SvgResourceReader.scanXml(any(InputStream.class), any())).thenCallRealMethod();
-                when(compbusPadding.expand(svg, BigDecimal.valueOf(55), BigDecimal.valueOf(65)))
+                when(compbusPadding.expand(svg, BigDecimal.valueOf(880), BigDecimal.valueOf(1080)))
                         .thenReturn(Optional.of(expanded));
                 when(graphics.saveSvg("workflow", expanded)).thenReturn(expandedUrl);
                 when(typesettings.addTypesetting(any())).thenAnswer(call -> {
@@ -254,7 +254,7 @@ class NormalizedShapedLayoutTest {
             if (expand) {
                 var order = inOrder(graphics, pieces, algorithm);
                 order.verify(graphics).saveSvg("workflow", expanded);
-                order.verify(pieces).saveAutoLayoutPadding(selected, 60D, 80D, expandedUrl, expanded.length);
+                order.verify(pieces).saveAutoLayoutPadding(selected, 1000D, 1200D, expandedUrl, expanded.length);
                 order.verify(algorithm).generateNestedFilesAsync(requests.capture());
             } else {
                 verify(algorithm).generateNestedFilesAsync(requests.capture());
