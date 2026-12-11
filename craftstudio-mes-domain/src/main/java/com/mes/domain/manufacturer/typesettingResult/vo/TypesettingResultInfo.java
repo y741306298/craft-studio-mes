@@ -11,6 +11,9 @@ public class TypesettingResultInfo extends TypesettingInfo {
     private String boardType;
     @Getter
     @Setter
+    private Boolean singleBoard;
+    @Getter
+    @Setter
     private String orderId;
     @Getter
     @Setter

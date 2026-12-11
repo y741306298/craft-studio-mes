@@ -15,6 +15,9 @@ import java.util.Map;
 @Data
 @EqualsAndHashCode(callSuper = true)
 public class TypesettingResult extends BaseEntity {
+    public static final String REMAINDER_BOARD = "残版";
+    public static final List<Integer> NORMALIZED_BOARD_HEIGHTS_MM = List.of(2400, 1800, 1600);
+
     private String manufacturerMetaId;
     private String typesettingId;
     private String orderId;
@@ -27,8 +30,10 @@ public class TypesettingResult extends BaseEntity {
     private List<String> materialConfigs;
     private String processingFlow;
     private TypesettingResultStatus status;
-    /** 规范化排版的板型（单板、满版、残版）。 */
+    /** 规范化排版的板型（满版、残版）。 */
     private String boardType;
+    /** 订单只有一个订单项且只含一个生产零件时为 true。 */
+    private Boolean singleBoard;
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;

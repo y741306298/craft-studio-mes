@@ -258,13 +258,16 @@ class NormalizedFormeGenerationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"2/3, true, WAITING", "2/3, false, PENDING_GROUPING", "1/1, false, PENDING_GROUPING"})
-    void callbackWritesExpandedPlateWithStatusBasedOnTheOrder(String templateCode, boolean pendingGanging, PrintingPlateStatus expected) {
+    @CsvSource({"2/3, false, true, WAITING", "2/3, false, false, PENDING_GROUPING",
+            "1/1, true, false, PENDING_GROUPING", "1/1, false, true, WAITING"})
+    void callbackWritesExpandedPlateWithStatusBasedOnTheOrder(String templateCode, boolean singleBoard,
+                                                               boolean pendingGanging, PrintingPlateStatus expected) {
         board.setStatus(TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode());
         board.setConfirmationWorkflowId("task");
         board.setRemark("FORME_OP:NORMALIZED");
         board.setTemplateCode(templateCode);
-        if (!"1/1".equals(templateCode)) {
+        board.setSingleBoard(singleBoard);
+        if (!singleBoard) {
             when(results.hasPendingGanging("factory", "ORDER-123")).thenReturn(pendingGanging);
         }
         FormeGenerationResponse response = new FormeGenerationResponse();
@@ -282,7 +285,7 @@ class NormalizedFormeGenerationTest {
         app.handleNormalizedFormeCallback(response);
 
         verify(results).saveNormalizedPlate(board, expected, "task");
-        if ("1/1".equals(templateCode)) {
+        if (singleBoard) {
             verify(results, never()).hasPendingGanging(anyString(), anyString());
         }
         verifyNoInteractions(typesettings, algorithm, graphics);

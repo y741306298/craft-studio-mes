@@ -87,11 +87,12 @@ class NormalizedBoardClassificationTest {
     }
 
     @Test
-    void aSingleTemplateIsSingleEvenAtFullHeight() {
-        service.handleNormalizedNestingCallback(callback(board("https://example.test/one.svg", 2400)));
+    void oneManualTemplateAtFullHeightIsFullBoard() {
+        service.handleNormalizedNestingCallback(callback(board(null, 2400)));
 
         verify(typesettings).updateTypesetting(result);
-        assertThat(result.getBoardType()).isEqualTo("单板");
+        assertThat(result.getBoardType()).isEqualTo("满版");
+        assertThat(result.getSingleBoard()).isNull();
         verifyNoInteractions(sequences, workflows);
         assertThat(result.getStatus()).isEqualTo(TypesettingStatus.CONFIRMING.getCode());
     }
@@ -136,6 +137,7 @@ class NormalizedBoardClassificationTest {
     void autoLayoutClassifiesSingleBoardFromSvg(int height, String boardType, TypesettingResultStatus status) throws IOException {
         result.setOrderId("ORDER-1");
         result.setManufacturerMetaId("factory");
+        result.setSingleBoard(true);
         Path svg = Files.writeString(svgDirectory.resolve("single.svg"),
                 "<svg width='1200' height='%smm'/>".formatted(height));
         if (status == TypesettingResultStatus.PENDING_FORME) {
@@ -149,6 +151,7 @@ class NormalizedBoardClassificationTest {
 
         verify(typesettings).updateTypesetting(result);
         assertThat(result.getBoardType()).isEqualTo(boardType);
+        assertThat(result.getSingleBoard()).isTrue();
         assertThat(result.getTemplateCode()).isEqualTo("1/1");
         assertThat(result.getStatus()).isEqualTo(status.getCode());
         if (status == TypesettingResultStatus.PENDING_FORME) {

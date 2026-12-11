@@ -72,6 +72,11 @@ public class OssTagUploadService {
     }
 
     private String uploadTagFile(String businessId, byte[] bytes, String extension, String contentType, String subDir, boolean useSavePathPrefix, String fileName) {
+        String objectKey = buildTagObjectKey(extension, subDir, useSavePathPrefix, fileName);
+        return uploadFile(businessId, objectKey, bytes, contentType);
+    }
+
+    public String uploadFile(String businessId, String objectKey, byte[] bytes, String contentType) {
         Object tempAuthConfig = aliCloudAuthService.getObjectStorageTempAuthConfig(businessId);
         JSONObject tempAuthJson = JSON.parseObject(JSON.toJSONString(tempAuthConfig));
         JSONObject stsToken = tempAuthJson.getJSONObject("stsToken");
@@ -82,7 +87,6 @@ public class OssTagUploadService {
         String accessKeySecret = stsToken.getString("accessKeySecret");
         String securityToken = stsToken.getString("securityToken");
         String bucket = defaultBucket;
-        String objectKey = buildTagObjectKey(extension, subDir, useSavePathPrefix, fileName);
         OSS ossClient = null;
         try {
             ossClient = new OSSClientBuilder().build("https://" + ossEndpoint, accessKeyId, accessKeySecret, securityToken);
@@ -93,7 +97,7 @@ public class OssTagUploadService {
             ossClient.putObject(bucket, objectKey, new ByteArrayInputStream(bytes), metadata);
             return buildCompleteOssUrl(objectKey);
         } catch (Exception e) {
-            throw new IllegalStateException("上传标签条到 OSS 失败", e);
+            throw new IllegalStateException("上传文件到 OSS 失败", e);
         } finally {
             if (ossClient != null) {
                 ossClient.shutdown();

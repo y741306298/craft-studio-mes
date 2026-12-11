@@ -33,6 +33,13 @@ public class TypesettingResultService {
         return resultRepository.filterList(1, Integer.MAX_VALUE, batchFilters(manufacturerMetaId, typesettingId));
     }
 
+    public List<TypesettingResult> findPendingRemainderBoards(String manufacturerMetaId) {
+        return resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
+                "manufacturerMetaId", manufacturerMetaId,
+                "status", TypesettingResultStatus.PENDING_GANGING.getCode(),
+                "boardType", TypesettingResult.REMAINDER_BOARD));
+    }
+
     public List<PrintingPlate> findPlates(String manufacturerMetaId, String typesettingId) {
         return plateRepository.filterList(1, Integer.MAX_VALUE, batchFilters(manufacturerMetaId, typesettingId));
     }

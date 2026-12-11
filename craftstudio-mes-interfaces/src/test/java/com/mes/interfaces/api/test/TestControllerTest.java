@@ -4,8 +4,15 @@ import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
+import com.mes.application.command.typesetting.support.OssTagUploadService;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
+import com.mes.domain.order.orderInfo.entity.OrderInfo;
+import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
 import com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController;
+import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
@@ -13,12 +20,21 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.util.Date;
+import java.util.List;
+import java.util.Set;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
@@ -30,7 +46,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class TestControllerTest {
     private final AppTypesettingService typesettingService = mock(AppTypesettingService.class);
     private final TypesettingResultController resultController = new TypesettingResultController(typesettingService, null);
+    private final TypesettingResultService results = mock(TypesettingResultService.class);
+    private final OssTagUploadService uploads = mock(OssTagUploadService.class);
+    private final OrderInfoService orders = mock(OrderInfoService.class);
     private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
+    private final JsonMapper jsonMapper = JsonMapper.builder().build();
 
     @Test
     void normalizedPreviewWaitsForTheDedicatedCallback() throws Exception {
@@ -126,8 +146,82 @@ class TestControllerTest {
         verify(compbus, times(2)).gangUp(any(CompbusGangingService.GangingRequest.class), any());
     }
 
+    @Test
+    void remainderGangingUploadsTheMergedSvgAndManifestForTheAuthenticatedFactory() throws Exception {
+        CompbusGangingService compbus = mock(CompbusGangingService.class);
+        beans.addBean("compbus", compbus);
+        TypesettingResult anchor = remainder("oldest", 200, "700");
+        TypesettingResult partner = remainder("next", 100, "895");
+        when(results.findPendingRemainderBoards("factory")).thenReturn(List.of(partner, anchor));
+        when(orders.findByOrderIds(Set.of("oldest-order", "next-order")))
+                .thenReturn(List.of(order("next-order", 20), order("oldest-order", 10)));
+        List<String> svgPaths = List.of(anchor.getElement().getNestedSvg(), partner.getElement().getNestedSvg());
+        when(compbus.gangUpVertically(svgPaths, BigDecimal.valueOf(5), 1600))
+                .thenReturn("<svg width='1200mm' height='1600mm'/>".getBytes(StandardCharsets.UTF_8));
+
+        when(uploads.uploadFile(anyString(), anyString(), any(), anyString()))
+                .thenAnswer(call -> "https://files.test/" + call.getArgument(1));
+
+        MockMvcBuilders.standaloneSetup(controller()).build()
+                .perform(post("/api/manufacturerSide/test/gangUpRemainderBoards")
+                        .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.svgUrls[0]").isString())
+                .andExpect(jsonPath("$.data.manifestUrl").isString());
+
+        var key = ArgumentCaptor.forClass(String.class);
+        verify(uploads).uploadFile(anyString(), key.capture(), any(), eq("image/svg+xml"));
+        assertTrue(key.getValue().matches(
+                "test/remainder-ganging/[0-9a-f-]+/gang-up-1[.]svg"));
+        var manifest = ArgumentCaptor.forClass(byte[].class);
+        String prefix = key.getValue().substring(0, key.getValue().lastIndexOf('/') + 1);
+        verify(uploads).uploadFile(anyString(), eq(prefix + "manifest.json"), manifest.capture(), eq("application/json"));
+        var group = jsonMapper.readTree(manifest.getValue()).path("groups").get(0);
+        assertEquals("https://files.test/" + key.getValue(), group.path("svgUrl").asString());
+        assertEquals("WIDE", group.path("materialType").asString());
+        assertEquals(1600, group.path("sourceHeightMm").asInt());
+        assertEquals("oldest", group.path("sources").get(0).path("resultId").asString());
+        verify(compbus).gangUpVertically(svgPaths, BigDecimal.valueOf(5), 1600);
+        verify(results).findPendingRemainderBoards("factory");
+        verifyNoMoreInteractions(results);
+    }
+
+    @Test
+    void remainderGangingRejectsAnotherFactoryBeforeQueryingItsBoards() throws Exception {
+        MockMvcBuilders.standaloneSetup(controller()).build()
+                .perform(post("/api/manufacturerSide/test/gangUpRemainderBoards")
+                        .param("manufacturerMetaId", "another")
+                        .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
+                .andExpect(status().isForbidden());
+        verifyNoInteractions(results, orders);
+    }
+
+    private static TypesettingResult remainder(String id, long resultTime, String height) {
+        TypesettingResult result = new TypesettingResult();
+        result.setId(id);
+        result.setOrderId(id + "-order");
+        result.setCreateTime(new Date(resultTime));
+        MaterialConfig material = new MaterialConfig();
+        material.setMaterialId("material");
+        material.setMaterialType(MaterialConfig.MaterialType.WIDE);
+        result.setMaterialConfig(material);
+        TypesettingResultElement element = new TypesettingResultElement();
+        element.setWidth(BigDecimal.valueOf(1200));
+        element.setHeight(new BigDecimal(height));
+        element.setNestedSvg("https://files.test/" + id + ".svg");
+        result.setElement(element);
+        return result;
+    }
+
+    private static OrderInfo order(String id, long orderTime) {
+        OrderInfo order = new OrderInfo();
+        order.setOrderId(id);
+        order.setCreateTime(new Date(orderTime));
+        return order;
+    }
+
     private TestController controller() {
         return new TestController(typesettingService, resultController, beans.getBeanProvider(CompbusGangingService.class),
-                JsonMapper.builder().build());
+                new RemainderBoardGangingService(results, orders, jsonMapper, uploads), jsonMapper);
     }
 }

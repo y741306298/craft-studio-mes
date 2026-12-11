@@ -36,6 +36,7 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private String processingFlow;
     private String status;
     private String boardType;
+    private Boolean singleBoard;
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;

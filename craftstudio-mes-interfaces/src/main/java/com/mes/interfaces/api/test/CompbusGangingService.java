@@ -18,6 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
@@ -26,6 +28,7 @@ import java.util.concurrent.TimeUnit;
 public class CompbusGangingService {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompbusGangingService.class);
     private static final int INVALID_DIRECTION_EXIT_CODE = 2;
+    private static final int HEIGHT_EXCEEDS_LIMIT_EXIT_CODE = 3;
     private static final HttpClient OSS_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -34,12 +37,13 @@ public class CompbusGangingService {
             import json
             import sys
             import xml.etree.ElementTree as ET
+            from decimal import Decimal
 
             from compbus.component.bus import GangingStepDirection
             from compbus.parser.svg.bus_svg_parser import BusSvgParser
             from compbus.parser.svg.svg_bus_parser import SvgBusParser
 
-            first, second, output, direction_name, spacing_value = sys.argv[1:]
+            output, direction_name, spacing_value, max_height, first, *others = sys.argv[1:]
             try:
                 direction = GangingStepDirection[direction_name]
             except KeyError:
@@ -47,8 +51,14 @@ public class CompbusGangingService {
 
             parser = SvgBusParser()
             bus = parser.parse_from_svg_file(first)
-            other = parser.parse_from_svg_file(second)
-            bus.gang_up(other, direction=direction, spacing=json.loads(spacing_value))
+            spacing = json.loads(spacing_value)
+            for source in others:
+                other = parser.parse_from_svg_file(source)
+                bus.gang_up(other, direction=direction, spacing=spacing)
+
+            if max_height and Decimal(str(bus.size().height)) > Decimal(max_height):
+                sys.exit(3)
+
             BusSvgParser().parse_to_svg_file(bus, output)
 
             if ET.parse(output).getroot().tag not in ('svg', '{http://www.w3.org/2000/svg}svg'):
@@ -72,39 +82,57 @@ public class CompbusGangingService {
 
     public void gangUp(GangingRequest request, HttpServletResponse response)
             throws IOException, InterruptedException {
-        if (request.direction() == null || request.direction().isBlank()) {
-            throw new IllegalArgumentException("direction 必须提供拼版方向");
-        }
-        if (request.spacing() == null || !Double.isFinite(request.spacing().doubleValue())) {
-            throw new IllegalArgumentException("spacing 必须提供有限的数字");
-        }
-        if (!Files.isRegularFile(python) || !Files.isExecutable(python)) {
-            throw new IOException("compbus 的 Python 解释器不可执行，请检查 mes.compbus.python");
-        }
-        URI firstUrl = resolveSvgUrl(request.firstSvgPath(), "firstSvgPath");
-        URI secondUrl = resolveSvgUrl(request.secondSvgPath(), "secondSvgPath");
-
-        Path workDir = Files.createTempDirectory("mes-compbus-");
-        Path first = workDir.resolve("first.svg");
-        Path second = workDir.resolve("second.svg");
-        Path output = workDir.resolve("gang_up.svg");
-        Path processLog = workDir.resolve("compbus.log");
-        try {
-            downloadSvg(firstUrl, first, "firstSvgPath");
-            downloadSvg(secondUrl, second, "secondSvgPath");
-            String direction = request.direction().strip().toUpperCase(Locale.ROOT);
-            runPython(first, second, output, processLog, direction, request.spacing());
+        List<SvgSource> sources = List.of(
+                svgSource(request.firstSvgPath(), "firstSvgPath"),
+                svgSource(request.secondSvgPath(), "secondSvgPath"));
+        gangUp(sources, request.direction(), request.spacing(), null, output -> {
             response.setContentType("image/svg+xml");
             response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"gang_up.svg\"");
             response.setHeader("X-Content-Type-Options", "nosniff");
             response.setContentLengthLong(Files.size(output));
             Files.copy(output, response.getOutputStream());
+            return null;
+        });
+    }
+
+    byte[] gangUpVertically(List<String> svgPaths, BigDecimal spacing, int sourceHeightMm)
+            throws IOException, InterruptedException {
+        List<SvgSource> sources = svgPaths.stream()
+                .map(path -> svgSource(completeStoredSvgPath(path), "排版 SVG"))
+                .toList();
+        return gangUp(sources, "DOWN", spacing, sourceHeightMm, Files::readAllBytes);
+    }
+
+    private <T> T gangUp(List<SvgSource> sources, String direction, BigDecimal spacing, Integer maxHeight,
+                         SvgOutput<T> readOutput) throws IOException, InterruptedException {
+        if (direction == null || direction.isBlank()) {
+            throw new IllegalArgumentException("direction 必须提供拼版方向");
+        }
+        if (spacing == null || !Double.isFinite(spacing.doubleValue())) {
+            throw new IllegalArgumentException("spacing 必须提供有限的数字");
+        }
+        if (!Files.isRegularFile(python) || !Files.isExecutable(python)) {
+            throw new IOException("compbus 的 Python 解释器不可执行，请检查 mes.compbus.python");
+        }
+        Path workDir = Files.createTempDirectory("mes-compbus-");
+        Path output = workDir.resolve("gang_up.svg");
+        Path processLog = workDir.resolve("compbus.log");
+        List<Path> inputs = new ArrayList<>(sources.size());
+        try {
+            for (SvgSource source : sources) {
+                Path input = workDir.resolve("input-" + inputs.size() + ".svg");
+                inputs.add(input);
+                downloadSvg(source.url(), input, source.field());
+            }
+            runPython(inputs, output, processLog, direction.strip().toUpperCase(Locale.ROOT), spacing, maxHeight);
+            return readOutput.read(output);
         } finally {
             try {
                 Files.deleteIfExists(processLog);
                 Files.deleteIfExists(output);
-                Files.deleteIfExists(first);
-                Files.deleteIfExists(second);
+                for (Path input : inputs) {
+                    Files.deleteIfExists(input);
+                }
                 Files.deleteIfExists(workDir);
             } catch (IOException ex) {
                 LOGGER.warn("Failed to clean up compbus temporary files", ex);
@@ -112,7 +140,15 @@ public class CompbusGangingService {
         }
     }
 
-    private URI resolveSvgUrl(String value, String field) {
+    private String completeStoredSvgPath(String path) {
+        String value = path.strip();
+        if (!ossHost.isEmpty() && !URI.create(value).isAbsolute()) {
+            return "https://" + ossHost + "/" + (value.startsWith("/") ? value.substring(1) : value);
+        }
+        return value;
+    }
+
+    private SvgSource svgSource(String value, String field) {
         URI uri;
         try {
             uri = URI.create(value == null ? "" : value.strip());
@@ -129,7 +165,7 @@ public class CompbusGangingService {
                 && !host.equalsIgnoreCase(ossHost.replace("-internal.aliyuncs.com", ".aliyuncs.com"))) {
             throw new IllegalArgumentException(field + " 的域名不在 MES 配置的 OSS 域名内");
         }
-        return uri;
+        return new SvgSource(uri, field);
     }
 
     private void downloadSvg(URI url, Path target, String field) throws IOException, InterruptedException {
@@ -148,10 +184,12 @@ public class CompbusGangingService {
         }
     }
 
-    private void runPython(Path first, Path second, Path output, Path processLog, String direction, BigDecimal spacing)
-            throws IOException, InterruptedException {
-        ProcessBuilder builder = new ProcessBuilder(python.toString(), "-I", "-X", "utf8", "-c", GANG_SVGS,
-                first.toString(), second.toString(), output.toString(), direction, spacing.toString())
+    private void runPython(List<Path> inputs, Path output, Path processLog, String direction, BigDecimal spacing,
+                           Integer maxHeight) throws IOException, InterruptedException {
+        List<String> command = new ArrayList<>(List.of(python.toString(), "-I", "-X", "utf8", "-c", GANG_SVGS,
+                output.toString(), direction, spacing.toString(), maxHeight == null ? "" : maxHeight.toString()));
+        inputs.forEach(input -> command.add(input.toString()));
+        ProcessBuilder builder = new ProcessBuilder(command)
                 .redirectErrorStream(true)
                 .redirectOutput(processLog.toFile());
         Process process = builder.start();
@@ -161,6 +199,9 @@ public class CompbusGangingService {
             }
             if (process.exitValue() == INVALID_DIRECTION_EXIT_CODE) {
                 throw new IllegalArgumentException("direction 必须是 compbus 的 GangingStepDirection 枚举值");
+            }
+            if (process.exitValue() == HEIGHT_EXCEEDS_LIMIT_EXIT_CODE) {
+                throw new IOException("compbus 拼版后的实际高度超过 " + maxHeight + " mm");
             }
             if (process.exitValue() != 0) {
                 try (var log = Files.newInputStream(processLog)) {
@@ -177,5 +218,13 @@ public class CompbusGangingService {
     }
 
     public record GangingRequest(String firstSvgPath, String secondSvgPath, String direction, BigDecimal spacing) {
+    }
+
+    private record SvgSource(URI url, String field) {
+    }
+
+    @FunctionalInterface
+    private interface SvgOutput<T> {
+        T read(Path output) throws IOException;
     }
 }

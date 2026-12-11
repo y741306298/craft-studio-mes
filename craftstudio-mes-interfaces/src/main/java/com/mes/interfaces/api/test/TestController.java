@@ -42,6 +42,7 @@ public class TestController {
     private final AppTypesettingService appTypesettingService;
     private final TypesettingResultController typesettingResultController;
     private final ObjectProvider<CompbusGangingService> compbusGangingService;
+    private final RemainderBoardGangingService remainderBoardGangingService;
     private final JsonMapper jsonMapper;
     private final Map<String, DeferredResult<ResponseEntity<ApiResponse<JsonNode>>>> pendingTestLayouts =
             new ConcurrentHashMap<>();
@@ -63,6 +64,31 @@ public class TestController {
             return;
         }
         service.gangUp(request, response);
+    }
+
+    /** 按工厂试拼待拼版残版，上传合并 SVG 和组合明细到 OSS。 */
+    @PostMapping("/api/manufacturerSide/test/gangUpRemainderBoards")
+    public ResponseEntity<ApiResponse<RemainderBoardGangingService.UploadResult>> gangUpRemainderBoards(
+            @RequestParam(name = "manufacturerMetaId", required = false) String manufacturerMetaId,
+            @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
+            String authenticatedManufacturerMetaId) throws InterruptedException {
+        String requested = StringUtils.trimToNull(manufacturerMetaId);
+        String authenticated = StringUtils.trimToNull(authenticatedManufacturerMetaId);
+        if (authenticated != null && requested != null && !authenticated.equals(requested)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(ApiResponse.fail(HttpStatus.FORBIDDEN.value(), "只能拼版本工厂的残版"));
+        }
+        String factory = authenticated == null ? requested : authenticated;
+        if (factory == null) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.fail(HttpStatus.BAD_REQUEST.value(), "manufacturerMetaId 不能为空"));
+        }
+        CompbusGangingService compbus = compbusGangingService.getIfAvailable();
+        if (compbus == null) {
+            return ResponseEntity.notFound().build();
+        }
+        var preview = remainderBoardGangingService.prepare(factory);
+        return ResponseEntity.ok(ApiResponse.success(remainderBoardGangingService.uploadPreview(preview, compbus)));
     }
 
     /**
@@ -142,8 +168,8 @@ public class TestController {
     /**
      * 复用 {@code /api/manufacturerSide/typesettingResult/toLayout} 的按订单入口，提交该订单待排版工件。
      * 逐版按 SVG 高度判定板型。高度为 2400、1800 或 1600 mm 的标记为满版，其余标记为残版。
-     * 单板编号为 1/1。残版进入待拼版，单板满版制版后进入待分组。
-     * 多板中的满版制版后，同订单有待拼版残版则进入等待中，否则进入待分组。
+     * 只有一个订单项且只含一个生产零件的订单标记 singleBoard。残版进入待拼版，单板满版制版后进入待分组。
+     * 其他满版制版后，同订单有待拼版残版则进入等待中，否则进入待分组。
      *
      * @param orderId 订单 ID，从请求查询参数传入
      * @param authenticatedManufacturerMetaId 登录工厂 ID，由鉴权拦截器注入

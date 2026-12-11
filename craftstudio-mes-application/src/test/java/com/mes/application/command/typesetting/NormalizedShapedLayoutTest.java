@@ -1,5 +1,6 @@
 package com.mes.application.command.typesetting;
 
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.api.req.NestingRequest;
 import com.mes.application.command.api.resp.NestingResponse;
@@ -262,6 +263,9 @@ class NormalizedShapedLayoutTest {
                 svgReader.verifyNoInteractions();
                 verifyNoInteractions(compbusPadding, graphics);
             }
+            ArgumentCaptor<TypesettingInfo> savedBoards = ArgumentCaptor.forClass(TypesettingInfo.class);
+            verify(typesettings).addTypesetting(savedBoards.capture());
+            assertEquals(expand || alreadyPadded, ((TypesettingResultInfo) savedBoards.getValue()).getSingleBoard());
             NestingRequest.Element element = requests.getValue().getNestManifest().getElements().getFirst();
             String expectedUrl = expand ? expandedUrl : originalUrl;
             assertEquals(expectedUrl, element.getSvg());

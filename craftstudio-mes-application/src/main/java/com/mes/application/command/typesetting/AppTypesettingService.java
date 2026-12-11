@@ -137,6 +137,9 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.NORMALIZED_BOARD_HEIGHTS_MM;
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
+
 @Slf4j
 @Service
 public class AppTypesettingService {
@@ -169,9 +172,7 @@ public class AppTypesettingService {
     private static final String FORME_CALLBACK_PATH = "/api/manufacturerSide/typesetting/callback/generate_forme";
     private static final String NORMALIZED_FORME_OPERATION = "FORME_OP:NORMALIZED";
     private static final String FULL_BOARD = "满版";
-    private static final String REMAINDER_BOARD = "残版";
     private static final String NESTING_CALLBACK_PATH = "/api/manufacturerSide/typesetting/callback/generate_nested_files";
-    private static final List<Integer> NORMALIZED_BOARD_HEIGHTS_MM = List.of(2400, 1800, 1600);
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_COVER_BOARD_PARTS_MM = 16;
     private static final int DEFAULT_CONTAINER_HEIGHT_INSET_COVER_BOARD_PARTS_MM = 40;
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_STANDARD_MM = 28;
@@ -1611,7 +1612,7 @@ public class AppTypesettingService {
                 TypesettingInfo saved = domainTypesettingService.addTypesetting(typesettingInfo);
                 typesettingInfo.setId(saved.getId());
                 typesettingInfo.setCreateTime(saved.getCreateTime());
-            }, () -> buildNestingRequest(request, cacheKey, typesettingInfo instanceof TypesettingResultInfo));
+            }, () -> buildNestingRequest(request, cacheKey, typesettingInfo));
 
             LinkedHashMap<String, String> mergedMarks = new LinkedHashMap<>();
             mergeSourceProductionPieceMarks(prepared.pieces(), mergedMarks);
@@ -2922,9 +2923,9 @@ public class AppTypesettingService {
         return id != null && id.startsWith(RESULT_LAYOUT_ID_PREFIX) && id.length() > RESULT_LAYOUT_ID_PREFIX.length();
     }
 
-    private NestingRequest buildNestingRequest(LayoutConfirmRequest request, String cacheKey, boolean resultWorkflow) {
+    private NestingRequest buildNestingRequest(LayoutConfirmRequest request, String cacheKey, TypesettingInfo typesettingInfo) {
         TypesettingLayoutMode layoutMode = TypesettingLayoutMode.fromCode(request.getLayoutMode());
-        boolean normalizedResult = resultWorkflow && layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING;
+        boolean normalizedResult = typesettingInfo instanceof TypesettingResultInfo && layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING;
         if (!normalizedResult && StringUtils.isBlank(generateNestedFilesCallbackUrl)) {
             throw new IllegalArgumentException("排版回调地址未配置");
         }
@@ -2967,6 +2968,9 @@ public class AppTypesettingService {
         }
         boolean expandSinglePiece = normalizedResult && typesettingInfos.isEmpty()
                 && isSinglePieceOrderLayout(request.getOrderId(), productionPieces);
+        if (normalizedResult && typesettingInfo instanceof TypesettingResultInfo resultInfo) {
+            resultInfo.setSingleBoard(expandSinglePiece);
+        }
         return buildNestingRequest(request, cacheKey, productionPieces, typesettingInfos, callbackUrl, expandSinglePiece);
     }
 
@@ -3928,7 +3932,7 @@ public class AppTypesettingService {
                 log.warn("规范化制版失败，resultId={}, graphicsTaskId={}, reason={}", recordId, workflowId, reason);
                 return;
             }
-            PrintingPlateStatus status = !"1/1".equals(result.getTemplateCode()) && typesettingResultService.hasPendingGanging(
+            PrintingPlateStatus status = !Boolean.TRUE.equals(result.getSingleBoard()) && typesettingResultService.hasPendingGanging(
                     result.getManufacturerMetaId(), result.getOrderId())
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
             applyFormeGenerationResult(result, files);
@@ -5477,16 +5481,12 @@ public class AppTypesettingService {
                     // 单结果不会发生来源拆分，toLayout 初次落库的 cells 已经是最终关系。
                     // 不再从 nestedSvg 反解析并回写，避免解析失败或内部 ID 误匹配时修改原 cells。
                     List<TypesettingSourceCell> usedCells;
-                    if (total == 1) {
-                        usedCells = baseTypesettingInfo.getTypesettingCells();
-                        if (autoLayout) {
-                            NestingSvgData svg = readNestingSvg(null, callbackResult.getNestedSvg(), true);
-                            normalizedBoards.add(classifyNormalizedBoard(callbackResult, svg.size()));
-                        }
-                    } else if (normalizedResult) {
-                        NestingSvgData svg = readNestingSvg(cachedRequest, callbackResult.getNestedSvg(), true);
+                    if (normalizedResult) {
+                        NestingSvgData svg = readNestingSvg(total == 1 ? null : cachedRequest, callbackResult.getNestedSvg(), true);
                         normalizedBoards.add(classifyNormalizedBoard(callbackResult, svg.size()));
-                        usedCells = svg.sourceCells();
+                        usedCells = total == 1 ? baseTypesettingInfo.getTypesettingCells() : svg.sourceCells();
+                    } else if (total == 1) {
+                        usedCells = baseTypesettingInfo.getTypesettingCells();
                     } else {
                         usedCells = extractUsedSourceCells(cachedRequest, callbackResult.getNestedSvg());
                     }
@@ -5526,15 +5526,12 @@ public class AppTypesettingService {
                     }
                     TypesettingInfo result = i == 0 ? baseTypesettingInfo : cloneForCallback(baseTypesettingInfo);
                     if (normalizedResult && result instanceof TypesettingResultInfo resultInfo) {
-                        if (total == 1 && !autoLayout) {
-                            resultInfo.setBoardType("单板");
-                        } else {
-                            NormalizedBoard board = normalizedBoards.get(i);
-                            resultInfo.setBoardType(board.type());
-                            element.setHeight(board.height());
-                            if (autoLayout && isPositiveDimension(board.width())) {
-                                element.setWidth(board.width());
-                            }
+                        NormalizedBoard board = normalizedBoards.get(i);
+                        resultInfo.setBoardType(board.type());
+                        resultInfo.setSingleBoard(((TypesettingResultInfo) baseTypesettingInfo).getSingleBoard());
+                        element.setHeight(board.height());
+                        if (autoLayout && isPositiveDimension(board.width())) {
+                            element.setWidth(board.width());
                         }
                     }
                     result.setStatus(TypesettingStatus.CONFIRMING.getCode());
