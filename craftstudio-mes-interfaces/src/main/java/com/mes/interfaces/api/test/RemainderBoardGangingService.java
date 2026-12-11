@@ -38,8 +38,8 @@ public class RemainderBoardGangingService {
     private final JsonMapper jsonMapper;
     private final OssTagUploadService ossUploads;
 
-    Preview prepare(String manufacturerMetaId) {
-        List<TypesettingResult> pending = results.findPendingRemainderBoards(manufacturerMetaId);
+    Preview prepare(String manufacturerMetaId, Date startTime, Date endTime) {
+        List<TypesettingResult> pending = results.findPendingRemainderBoards(manufacturerMetaId, startTime, endTime);
         Map<String, Date> orderTimes = loadOrderTimes(manufacturerMetaId, pending);
         List<Board> boards = new ArrayList<>();
         List<UnmatchedBoard> unmatched = new ArrayList<>();

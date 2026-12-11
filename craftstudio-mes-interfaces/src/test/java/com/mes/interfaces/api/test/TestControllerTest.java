@@ -22,6 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
@@ -152,7 +153,9 @@ class TestControllerTest {
         beans.addBean("compbus", compbus);
         TypesettingResult anchor = remainder("oldest", 200, "700");
         TypesettingResult partner = remainder("next", 100, "895");
-        when(results.findPendingRemainderBoards("factory")).thenReturn(List.of(partner, anchor));
+        Date start = Date.from(Instant.parse("2026-12-10T16:00:00Z"));
+        Date end = Date.from(Instant.parse("2026-12-11T15:59:59Z"));
+        when(results.findPendingRemainderBoards("factory", start, end)).thenReturn(List.of(partner, anchor));
         when(orders.findByOrderIds(Set.of("oldest-order", "next-order")))
                 .thenReturn(List.of(order("next-order", 20), order("oldest-order", 10)));
         List<String> svgPaths = List.of(anchor.getElement().getNestedSvg(), partner.getElement().getNestedSvg());
@@ -164,6 +167,9 @@ class TestControllerTest {
 
         MockMvcBuilders.standaloneSetup(controller()).build()
                 .perform(post("/api/manufacturerSide/test/gangUpRemainderBoards")
+                        .param("startTime", "2026-12-11 00:00:00")
+                        .param("endTime", "2026-12-11 23:59:59")
+                        .param("manufacturerMetaId", "factory")
                         .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.svgUrls[0]").isString())
@@ -182,7 +188,7 @@ class TestControllerTest {
         assertEquals(1600, group.path("sourceHeightMm").asInt());
         assertEquals("oldest", group.path("sources").get(0).path("resultId").asString());
         verify(compbus).gangUpVertically(svgPaths, BigDecimal.valueOf(5), 1600);
-        verify(results).findPendingRemainderBoards("factory");
+        verify(results).findPendingRemainderBoards("factory", start, end);
         verifyNoMoreInteractions(results);
     }
 
@@ -190,6 +196,8 @@ class TestControllerTest {
     void remainderGangingRejectsAnotherFactoryBeforeQueryingItsBoards() throws Exception {
         MockMvcBuilders.standaloneSetup(controller()).build()
                 .perform(post("/api/manufacturerSide/test/gangUpRemainderBoards")
+                        .param("startTime", "2026-12-11 00:00:00")
+                        .param("endTime", "2026-12-11 23:59:59")
                         .param("manufacturerMetaId", "another")
                         .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
                 .andExpect(status().isForbidden());

@@ -12,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -26,6 +27,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.Date;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -69,25 +73,32 @@ public class TestController {
     /** 按工厂试拼待拼版残版，上传合并 SVG 和组合明细到 OSS。 */
     @PostMapping("/api/manufacturerSide/test/gangUpRemainderBoards")
     public ResponseEntity<ApiResponse<RemainderBoardGangingService.UploadResult>> gangUpRemainderBoards(
-            @RequestParam(name = "manufacturerMetaId", required = false) String manufacturerMetaId,
+            @RequestParam("manufacturerMetaId") String manufacturerMetaId,
+            @RequestParam("startTime") @DateTimeFormat(pattern = "uuuu-MM-dd HH:mm:ss") LocalDateTime startTime,
+            @RequestParam("endTime") @DateTimeFormat(pattern = "uuuu-MM-dd HH:mm:ss") LocalDateTime endTime,
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedManufacturerMetaId) throws InterruptedException {
         String requested = StringUtils.trimToNull(manufacturerMetaId);
         String authenticated = StringUtils.trimToNull(authenticatedManufacturerMetaId);
-        if (authenticated != null && requested != null && !authenticated.equals(requested)) {
+        if (requested == null) {
+            return ResponseEntity.badRequest()
+                    .body(ApiResponse.fail(HttpStatus.BAD_REQUEST.value(), "manufacturerMetaId 不能为空"));
+        }
+        if (authenticated != null && !authenticated.equals(requested)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(ApiResponse.fail(HttpStatus.FORBIDDEN.value(), "只能拼版本工厂的残版"));
         }
-        String factory = authenticated == null ? requested : authenticated;
-        if (factory == null) {
+        if (startTime.isAfter(endTime)) {
             return ResponseEntity.badRequest()
-                    .body(ApiResponse.fail(HttpStatus.BAD_REQUEST.value(), "manufacturerMetaId 不能为空"));
+                    .body(ApiResponse.fail(HttpStatus.BAD_REQUEST.value(), "startTime 不能晚于 endTime"));
         }
         CompbusGangingService compbus = compbusGangingService.getIfAvailable();
         if (compbus == null) {
             return ResponseEntity.notFound().build();
         }
-        var preview = remainderBoardGangingService.prepare(factory);
+        ZoneOffset beijing = ZoneOffset.ofHours(8);
+        var preview = remainderBoardGangingService.prepare(requested,
+                Date.from(startTime.toInstant(beijing)), Date.from(endTime.toInstant(beijing)));
         return ResponseEntity.ok(ApiResponse.success(remainderBoardGangingService.uploadPreview(preview, compbus)));
     }
 

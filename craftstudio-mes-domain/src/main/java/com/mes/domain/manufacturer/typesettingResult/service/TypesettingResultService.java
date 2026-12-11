@@ -17,6 +17,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,11 +34,13 @@ public class TypesettingResultService {
         return resultRepository.filterList(1, Integer.MAX_VALUE, batchFilters(manufacturerMetaId, typesettingId));
     }
 
-    public List<TypesettingResult> findPendingRemainderBoards(String manufacturerMetaId) {
+    public List<TypesettingResult> findPendingRemainderBoards(String manufacturerMetaId, Date startTime, Date endTime) {
         return resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
                 "manufacturerMetaId", manufacturerMetaId,
                 "status", TypesettingResultStatus.PENDING_GANGING.getCode(),
-                "boardType", TypesettingResult.REMAINDER_BOARD));
+                "boardType", TypesettingResult.REMAINDER_BOARD,
+                "createTime_gte", startTime,
+                "createTime_lte", endTime));
     }
 
     public List<PrintingPlate> findPlates(String manufacturerMetaId, String typesettingId) {
