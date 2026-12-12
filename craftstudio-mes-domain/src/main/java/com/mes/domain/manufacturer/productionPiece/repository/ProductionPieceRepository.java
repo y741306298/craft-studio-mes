@@ -3,6 +3,7 @@ package com.mes.domain.manufacturer.productionPiece.repository;
 import com.mes.domain.base.repository.BaseRepository;
 import com.mes.domain.manufacturer.procedureFlow.vo.ProcessingFlowCondition;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
+import com.mes.domain.manufacturer.productionPiece.entity.PrintedPieceTransfer;
 import com.mes.domain.order.orderInfo.vo.OrderChannelInfo;
 import com.piliofpala.craftstudio.shared.domain.file.vo.ImageFile;
 
@@ -13,6 +14,10 @@ import java.util.Map;
 public interface ProductionPieceRepository extends BaseRepository<ProductionPiece> {
 
     List<ProductionPiece> findByProductionPieceIds(Collection<String> productionPieceIds);
+
+    List<ProductionPiece> findForPrintCompletion(String manufacturerId, Collection<String> ids);
+
+    boolean transferPrintedPieces(String manufacturerId, String completionId, List<PrintedPieceTransfer> transfers);
 
     List<ProductionPiece> findByOrderItemIds(Collection<String> orderItemIds);
 

@@ -245,6 +245,9 @@ public class TypesettingResultService {
         plate.setStatus(status == null ? PrintingPlateStatus.GENERATED : status);
         if (previous != null) {
             plate.setCreateTime(previous.getCreateTime());
+            // 分组只属于印版，重新下发时排版结果视图不包含这两个字段。
+            plate.setGroupId(previous.getGroupId());
+            plate.setGroupOrder(previous.getGroupOrder());
         }
         if (info.getElement() != null) {
             PrintingPlateElement element = new PrintingPlateElement();

@@ -22,6 +22,8 @@ public class PrintingPlatePo extends BasePO<PrintingPlate> {
     private String manufacturerMetaId;
     private String typesettingId;
     private String orderId;
+    private String groupId;
+    private Integer groupOrder;
     private Integer parcelNumber;
     private String typesettingCode;
     private Element element;
@@ -29,6 +31,8 @@ public class PrintingPlatePo extends BasePO<PrintingPlate> {
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;
+    /** 整版完成处理中的幂等标识，仅用于仓储层并发控制。 */
+    private String completionId;
     private String deviceCode;
     private String deviceName;
     private String remark;

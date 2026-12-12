@@ -2,6 +2,8 @@
 
 ## 文档目录
 
+- [印版分组、分页查询与打印状态接口](docs/printing-plate-api.md)
+
 - [图形服务异步接入、任务查询及接口变更](docs/imgutil-async-api.md)
 
 - [排版方式（Typesetting Layout Mode）详细说明](docs/typesetting-layout-mode.md)

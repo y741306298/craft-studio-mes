@@ -1,5 +1,6 @@
 package com.mes.domain.manufacturer.productionPiece.entity;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.mes.domain.base.BaseEntity;
 import com.mes.domain.delivery.deliveryRoute.vo.OrgInfo;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
@@ -18,6 +19,8 @@ import java.util.Map;
 @EqualsAndHashCode(callSuper = true)
 @Data
 public class ProductionPiece extends BaseEntity {
+    @JsonIgnore
+    private List<String> printCompletionIds;
     private List<String> packagingAppliedJobIds;
     private Long packagingRevision;
 

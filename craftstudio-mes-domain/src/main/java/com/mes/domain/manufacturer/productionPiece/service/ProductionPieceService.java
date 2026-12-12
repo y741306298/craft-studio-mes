@@ -7,6 +7,7 @@ import com.mes.domain.manufacturer.procedureFlow.util.ProcedureFlowNodeMatcher;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.entity.PieceQuantityDeficitRecord;
 import com.mes.domain.manufacturer.productionPiece.entity.PieceQuantityTransfer;
+import com.mes.domain.manufacturer.productionPiece.entity.PrintedPieceTransfer;
 import com.mes.domain.manufacturer.productionPiece.enums.ProductionPieceStatus;
 import com.mes.domain.manufacturer.productionPiece.repository.PieceQuantityDeficitRecordRepository;
 import com.mes.domain.manufacturer.productionPiece.repository.ProductionPieceRepository;
@@ -22,6 +23,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.Collection;
 import com.mes.domain.manufacturer.procedureFlow.vo.ProcessingFlowCondition;
@@ -994,6 +996,39 @@ public class ProductionPieceService {
      */
     public void transferPieceQuantitiesBetweenNodesStrict(List<PieceQuantityTransfer> transfers) {
         transferPieceQuantitiesBetweenNodes(transfers, true);
+    }
+
+    /** 与节点数量一起保存完成标识。若批量写入中断，重试只处理尚未划转的工件。 */
+    public void completePrinting(String manufacturerId, String completionId, Map<String, Integer> quantities) {
+        if (quantities.isEmpty()) {
+            return;
+        }
+        Map<String, ProductionPiece> byId = new HashMap<>();
+        for (ProductionPiece piece : productionPieceRepository.findForPrintCompletion(manufacturerId, quantities.keySet())) {
+            byId.put(piece.getId(), piece);
+            byId.put(piece.getProductionPieceId(), piece);
+        }
+        // 来源可能同时使用记录 ID 和业务 ID，先按工件记录合并。
+        Map<String, Integer> merged = new HashMap<>();
+        quantities.forEach((source, quantity) -> {
+            ProductionPiece piece = byId.get(source);
+            if (piece == null) {
+                throw new IllegalArgumentException("本厂生产工件不存在：" + source);
+            }
+            merged.merge(piece.getId(), quantity, Math::addExact);
+        });
+        List<PrintedPieceTransfer> transfers = new ArrayList<>();
+        merged.forEach((id, quantity) -> {
+            ProductionPiece piece = byId.get(id);
+            List<String> applied = piece.getPrintCompletionIds();
+            if (applied != null && applied.contains(completionId)) {
+                return;
+            }
+            transfers.add(PrintedPieceTransfer.prepare(piece, quantity));
+        });
+        if (!transfers.isEmpty() && !productionPieceRepository.transferPrintedPieces(manufacturerId, completionId, transfers)) {
+            throw new IllegalArgumentException("工件数量已变化，请重试打印完成");
+        }
     }
 
     /**

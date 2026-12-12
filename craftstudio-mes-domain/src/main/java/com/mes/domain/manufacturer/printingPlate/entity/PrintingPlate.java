@@ -14,6 +14,9 @@ public class PrintingPlate extends BaseEntity {
     private String manufacturerMetaId;
     private String typesettingId;
     private String orderId;
+    private String groupId;
+    /** 从 1 开始的组内顺序，未分组的印版为空。 */
+    private Integer groupOrder;
     private Integer parcelNumber;
     private String typesettingCode;
     private PrintingPlateElement element;

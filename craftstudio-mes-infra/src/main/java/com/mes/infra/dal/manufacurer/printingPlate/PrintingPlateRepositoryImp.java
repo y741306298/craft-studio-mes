@@ -3,16 +3,33 @@ package com.mes.infra.dal.manufacurer.printingPlate;
 import com.mes.domain.manufacturer.printingPlate.entity.PrintingPlate;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintCompletion;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
 import com.mes.infra.base.BasePO;
 import com.mes.infra.base.BaseRepositoryImp;
 import com.mes.infra.dal.manufacurer.printingPlate.po.PrintingPlatePo;
+import com.mes.infra.dal.manufacurer.typesetting.po.TypesettingPo;
+import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
 import com.mes.infra.db.mongodb.SoftDeleteQuery;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.BulkOperations;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
+import org.springframework.data.mongodb.core.aggregation.ConditionalOperators;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 @Repository
 public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate, PrintingPlatePo>
@@ -24,11 +41,124 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     }
 
     @Override
+    public List<PrintingPlate> findPage(Map<String, Object> filters, int current, int size) {
+        Sort sort = filters.containsKey("groupId")
+                ? Sort.by(Sort.Direction.ASC, "groupOrder", "_id")
+                : Sort.by(Sort.Direction.DESC, "createTime", "_id");
+        return filterList(current, size, filters, sort);
+    }
+
+    @Override
+    public boolean assignGroup(String manufacturerMetaId, PrintingPlateGroup group) {
+        List<String> ids = group.plateIds();
+        SoftDeleteQuery candidates = new SoftDeleteQuery(groupable(manufacturerMetaId).and("_id").in(ids));
+        if (mongoTemplate.count(candidates, poClass()) != ids.size()) {
+            return false;
+        }
+
+        Date now = new Date();
+        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
+        for (int i = 0; i < ids.size(); i++) {
+            bulk.updateOne(new SoftDeleteQuery(groupable(manufacturerMetaId).and("_id").is(ids.get(i))),
+                    new Update().set("groupId", group.groupId()).set("groupOrder", i + 1).set("updateTime", now));
+        }
+        // 单机 MongoDB 无跨文档事务。只撤销本次分组写入，避免覆盖并发请求已分配的成员。
+        boolean assigned = false;
+        try {
+            if (bulk.execute().getMatchedCount() != ids.size()) {
+                return false;
+            }
+            // 全组就绪后才开放下发。已下发的待打印印版保留状态和设备信息。
+            mongoTemplate.updateMulti(new SoftDeleteQuery(groupCriteria(manufacturerMetaId, group)
+                            .and("status").is(PrintingPlateStatus.PENDING_GROUPING.getCode())),
+                    new Update().set("status", PrintingPlateStatus.GENERATED.getCode()).set("updateTime", now), poClass());
+            assigned = true;
+            return true;
+        } finally {
+            if (!assigned) {
+                mongoTemplate.updateMulti(new SoftDeleteQuery(groupCriteria(manufacturerMetaId, group)),
+                        new Update().unset("groupId").unset("groupOrder").set("updateTime", new Date()), poClass());
+            }
+        }
+    }
+
+    private Criteria groupable(String manufacturerMetaId) {
+        return Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("groupId").is(null)
+                .and("status").in(PrintingPlateStatus.PENDING_GROUPING.getCode(),
+                        PrintingPlateStatus.GENERATED.getCode(), PrintingPlateStatus.PRINTING.getCode());
+    }
+
+    private Criteria groupCriteria(String manufacturerMetaId, PrintingPlateGroup group) {
+        return Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("groupId").is(group.groupId());
+    }
+
+    @Override
+    public boolean startPrinting(String manufacturerMetaId, String id) {
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("_id").is(id)
+                .and("manufacturerMetaId").is(manufacturerMetaId).and("status").is(PrintingPlateStatus.PRINTING.getCode()));
+        Update update = new Update().set("status", PrintingPlateStatus.PRINTING_IN_PROGRESS.getCode())
+                .set("updateTime", new Date());
+        return mongoTemplate.updateFirst(query, update, poClass()).getModifiedCount() == 1;
+    }
+
+    @Override
+    public PrintCompletion beginCompletion(String manufacturerMetaId, String id) {
+        SoftDeleteQuery query = new SoftDeleteQuery(printing(manufacturerMetaId, id).and("leaveQuantity").gte(0));
+        query.fields().include("typesettingId").include("leaveQuantity").include("completionId");
+        AggregationUpdate update = AggregationUpdate.update().set("completionId")
+                .toValue(ConditionalOperators.ifNull("completionId").then(UUID.randomUUID().toString()));
+        PrintingPlatePo plate = mongoTemplate.findAndModify(query, update,
+                FindAndModifyOptions.options().returnNew(true), poClass());
+        return plate == null ? null : new PrintCompletion(plate.getId(), manufacturerMetaId,
+                plate.getTypesettingId(), plate.getLeaveQuantity(), plate.getCompletionId());
+    }
+
+    @Override
+    public List<PrintSource> findPrintSources(String manufacturerMetaId, Collection<String> ids) {
+        List<PrintSource> sources = new ArrayList<>();
+        Set<String> missing = new HashSet<>(ids);
+        for (TypesettingResultPo result : mongoTemplate.find(sourceQuery(manufacturerMetaId, ids), TypesettingResultPo.class)) {
+            sources.add(new PrintSource(result.getId(), result.getTypesettingId(), result.getTypesettingCells()));
+            missing.remove(result.getId());
+        }
+        // 二次排版可能引用拆分前的排版记录，按同层缺失的主键一次补齐。
+        if (!missing.isEmpty()) {
+            for (TypesettingPo legacy : mongoTemplate.find(sourceQuery(manufacturerMetaId, missing), TypesettingPo.class)) {
+                sources.add(new PrintSource(legacy.getId(), legacy.getTypesettingId(), legacy.getTypesettingCells()));
+            }
+        }
+        return sources;
+    }
+
+    private SoftDeleteQuery sourceQuery(String manufacturerMetaId, Collection<String> ids) {
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("_id").in(ids));
+        query.fields().include("typesettingId").include("typesettingCells.sourceId")
+                .include("typesettingCells.sourceType").include("typesettingCells.quantity");
+        return query;
+    }
+
+    @Override
+    public boolean completePrinting(PrintCompletion completion) {
+        SoftDeleteQuery query = new SoftDeleteQuery(printing(completion.manufacturerMetaId(), completion.plateId())
+                .and("completionId").is(completion.completionId()).and("leaveQuantity").is(completion.leaveQuantity()));
+        Update update = new Update().set("status", PrintingPlateStatus.COMPLETED.getCode())
+                .set("leaveQuantity", 0).unset("completionId").set("updateTime", new Date());
+        return mongoTemplate.updateFirst(query, update, poClass()).getModifiedCount() == 1;
+    }
+
+    private Criteria printing(String manufacturerMetaId, String id) {
+        return Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId)
+                .and("status").is(PrintingPlateStatus.PRINTING_IN_PROGRESS.getCode());
+    }
+
+    @Override
     public void update(PrintingPlate plate) {
         plate.setUpdateTime(new Date());
-        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("_id").is(plate.getId()));
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("_id").is(plate.getId())
+                .and("groupId").is(plate.getGroupId()).and("completionId").is(null));
         if (mongoTemplate.replace(query, BasePO.fromDO(plate, poClass())).getMatchedCount() == 0) {
-            throw new IllegalStateException("印版不存在：" + plate.getId());
+            throw new IllegalStateException("印版不存在或正在被其他操作处理：" + plate.getId());
         }
     }
 
@@ -36,6 +166,7 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     public boolean compareAndSetPrintReport(String id, Integer expectedLeaveQuantity,
                                             int leaveQuantity, PrintingPlateStatus status, String remark) {
         SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("_id").is(id)
+                .and("completionId").is(null)
                 .and("leaveQuantity").is(expectedLeaveQuantity)
                 .and("status").in(PrintingPlateStatus.PRINTING.getCode(),
                         PrintingPlateStatus.PRINTING_IN_PROGRESS.getCode()));

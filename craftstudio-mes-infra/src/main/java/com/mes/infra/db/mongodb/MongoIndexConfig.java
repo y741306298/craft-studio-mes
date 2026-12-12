@@ -1,6 +1,7 @@
 package com.mes.infra.db.mongodb;
 
 import com.mes.infra.dal.delivery.packagingBox.po.PackagingBoxPo;
+import com.mes.infra.dal.manufacurer.printingPlate.po.PrintingPlatePo;
 import com.mes.infra.dal.manufacurer.typesetting.po.LayoutSpecPo;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -38,12 +39,29 @@ public class MongoIndexConfig {
         ensureOrderItemIndexes();
         ensureProductionPieceIndexes();
         ensureTypesettingIndexes();
+        ensurePrintingPlateIndexes();
         mongoTemplate.indexOps(LayoutSpecPo.class)
                 .createIndex(new Index()
                         .on("manufacturerBindings.manufacturerMetaId", Sort.Direction.ASC)
                         .on("useType", Sort.Direction.ASC)
                         .on("deleteAt", Sort.Direction.ASC)
                         .named("idx_layout_spec_manufacturer_use_type"));
+    }
+
+    private void ensurePrintingPlateIndexes() {
+        var plates = mongoTemplate.indexOps(PrintingPlatePo.class);
+        plates.createIndex(plateIndex().on("createTime", Sort.Direction.DESC).on("_id", Sort.Direction.DESC)
+                .named("idx_plate_created"));
+        plates.createIndex(plateIndex().on("status", Sort.Direction.ASC)
+                .on("createTime", Sort.Direction.DESC).on("_id", Sort.Direction.DESC).named("idx_plate_status_created"));
+        plates.createIndex(plateIndex().on("orderId", Sort.Direction.ASC)
+                .on("createTime", Sort.Direction.DESC).on("_id", Sort.Direction.DESC).named("idx_plate_order_created"));
+        plates.createIndex(plateIndex().on("groupId", Sort.Direction.ASC)
+                .on("groupOrder", Sort.Direction.ASC).on("_id", Sort.Direction.ASC).named("idx_plate_group_order"));
+    }
+
+    private Index plateIndex() {
+        return new Index().on("manufacturerMetaId", Sort.Direction.ASC).on("deleteAt", Sort.Direction.ASC);
     }
 
     private void ensureOrderItemIndexes() {

@@ -1,6 +1,8 @@
 package com.mes.infra.dal.manufacurer.ProductionPiece;
 
 import com.mes.domain.manufacturer.procedureFlow.vo.ProcessingFlowCondition;
+import com.mes.domain.manufacturer.procedureFlow.enums.NodeStatus;
+import com.mes.domain.manufacturer.productionPiece.entity.PrintedPieceTransfer;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.repository.ProductionPieceRepository;
 import com.mes.infra.base.BaseRepositoryImp;
@@ -183,6 +185,46 @@ public class ProductionPieceRepositoryImp extends BaseRepositoryImp<ProductionPi
                 Criteria.where("productionPieceId").in(productionPieceIds),
                 Criteria.where("_id").in(productionPieceIds)));
         return mongoTemplate.find(query, poClass()).stream().map(ProductionPiecePo::toDO).toList();
+    }
+
+    @Override
+    public List<ProductionPiece> findForPrintCompletion(String manufacturerId, Collection<String> ids) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerId").is(manufacturerId).orOperator(
+                Criteria.where("_id").in(ids), Criteria.where("productionPieceId").in(ids)));
+        query.fields().include("productionPieceId").include("quantity").include("packagingRevision")
+                .include("printCompletionIds").include("procedureFlow.nodes.nodeId")
+                .include("procedureFlow.nodes.pieceQuantity");
+        return mongoTemplate.find(query, poClass()).stream().map(ProductionPiecePo::toDO).toList();
+    }
+
+    @Override
+    public boolean transferPrintedPieces(String manufacturerId, String completionId, List<PrintedPieceTransfer> transfers) {
+        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
+        Date now = new Date();
+        for (PrintedPieceTransfer transfer : transfers) {
+            Criteria expected = Criteria.where("_id").is(transfer.pieceId()).and("manufacturerId").is(manufacturerId)
+                    .and("packagingRevision").is(transfer.revision()).and("printCompletionIds").ne(completionId)
+                    .andOperator(nodeWithQuantity(PrintedPieceTransfer.PRINTING, transfer.printing()),
+                            nodeWithQuantity(PrintedPieceTransfer.PACKING, transfer.packing()));
+            Update update = new Update().set("procedureFlow.nodes.$[printing].pieceQuantity", transfer.remaining())
+                    .set("procedureFlow.nodes.$[packing].pieceQuantity", transfer.pendingPacking())
+                    .set("procedureFlow.nodes.$[packing].nodeStatus", NodeStatus.PENDING)
+                    .filterArray(Criteria.where("printing.nodeId").is(PrintedPieceTransfer.PRINTING))
+                    .filterArray(Criteria.where("packing.nodeId").is(PrintedPieceTransfer.PACKING))
+                    .addToSet("printCompletionIds", completionId)
+                    .set("packagingRevision", transfer.revision() == null ? 1L : transfer.revision() + 1)
+                    .set("updateTime", now);
+            if (transfer.remaining() == 0) {
+                update.set("procedureFlow.nodes.$[printing].nodeStatus", NodeStatus.COMPLETED);
+            }
+            bulk.updateOne(new SoftDeleteQuery(expected), update);
+        }
+        return bulk.execute().getMatchedCount() == transfers.size();
+    }
+
+    private Criteria nodeWithQuantity(String nodeId, Integer quantity) {
+        return Criteria.where("procedureFlow.nodes").elemMatch(Criteria.where("nodeId").is(nodeId)
+                .and("pieceQuantity").is(quantity));
     }
 
     @Override
