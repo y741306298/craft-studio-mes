@@ -4,7 +4,9 @@ import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
+import com.mes.application.command.typesetting.AppTypesettingService.GangedFormeTask;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
+import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
@@ -153,7 +155,7 @@ class TestControllerTest {
     }
 
     @Test
-    void remainderGangingUploadsTheMergedSvgAndManifestForTheAuthenticatedFactory() throws Exception {
+    void remainderGangingUploadsTheSvgAndSubmitsOneFormeWithBothSourceGroups() throws Exception {
         CompbusGangingService compbus = mock(CompbusGangingService.class);
         beans.addBean("compbus", compbus);
         TypesettingResult anchor = remainder("oldest", 200, "700");
@@ -165,10 +167,18 @@ class TestControllerTest {
                 .thenReturn(List.of(order("next-order", 20), order("oldest-order", 10)));
         List<String> svgPaths = List.of(anchor.getElement().getNestedSvg(), partner.getElement().getNestedSvg());
         when(compbus.gangUpVertically(svgPaths, 1600))
-                .thenReturn("<svg width='1200' height='1595'/>".getBytes(StandardCharsets.UTF_8));
+                .thenReturn("""
+                        <svg width="1200" height="1595">
+                          <g id="upper" data-ganging-top-mm="0" data-ganging-height-mm="500"><g id="part1"/></g>
+                          <g id="lower" data-ganging-top-mm="700.1" data-ganging-height-mm="501.5"><g id="part2"/></g>
+                        </svg>
+                        """.getBytes(StandardCharsets.UTF_8));
 
         when(uploads.uploadFile(anyString(), anyString(), any(), anyString()))
                 .thenAnswer(call -> "https://files.test/" + call.getArgument(1));
+        when(typesettingService.submitGangedForme(eq("factory"), any(GangedFormeInput.class)))
+                .thenAnswer(call -> new GangedFormeTask("record-1", "layout-1", "task-1",
+                        call.<GangedFormeInput>getArgument(1).getSvgUrl()));
 
         MockMvcBuilders.standaloneSetup(controller()).build()
                 .perform(post("/api/manufacturerSide/test/gangUpRemainderBoards")
@@ -178,7 +188,9 @@ class TestControllerTest {
                         .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.svgUrls[0]").isString())
-                .andExpect(jsonPath("$.data.manifestUrl").isString());
+                .andExpect(jsonPath("$.data.manifestUrl").isString())
+                .andExpect(jsonPath("$.data.formeTasks[0].graphicsTaskId").value("task-1"))
+                .andExpect(jsonPath("$.data.formeTasks[0].typesettingId").value("layout-1"));
 
         var key = ArgumentCaptor.forClass(String.class);
         verify(uploads).uploadFile(anyString(), key.capture(), any(), eq("image/svg+xml"));
@@ -196,6 +208,13 @@ class TestControllerTest {
         assertEquals(1595, group.path("combinedHeightMm").asInt());
         assertEquals(5, group.path("remainingHeightMm").asInt());
         assertEquals("oldest", group.path("sources").get(0).path("resultId").asString());
+        assertEquals("task-1", group.at("/formeTask/graphicsTaskId").asString());
+        var input = ArgumentCaptor.forClass(GangedFormeInput.class);
+        verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
+        assertEquals(List.of(
+                new GangedFormeInput.Section("oldest", "upper", BigDecimal.ZERO, BigDecimal.valueOf(500)),
+                new GangedFormeInput.Section("next", "lower", new BigDecimal("700.1"), new BigDecimal("501.5"))),
+                input.getValue().getSections());
         verify(compbus).gangUpVertically(svgPaths, 1600);
         verify(results).findPendingRemainderBoards("factory", start, end);
         verifyNoMoreInteractions(results);
@@ -239,6 +258,6 @@ class TestControllerTest {
 
     private TestController controller() {
         return new TestController(typesettingService, resultController, beans.getBeanProvider(CompbusGangingService.class),
-                new RemainderBoardGangingService(results, orders, jsonMapper, uploads), jsonMapper);
+                new RemainderBoardGangingService(results, orders, jsonMapper, uploads, typesettingService), jsonMapper);
     }
 }

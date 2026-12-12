@@ -72,6 +72,10 @@ class CompbusGangingServiceTest {
         var groups = svg.getElementsByTagName("g");
         assertEquals(5, groups.getLength());
         assertTrue(((Element) groups.item(0)).getAttribute("id").startsWith("comp-"));
+        assertEquals(30D, Double.parseDouble(((Element) groups.item(0)).getAttribute("data-ganging-height-mm")));
+        assertEquals(700.1D, Double.parseDouble(((Element) groups.item(1)).getAttribute("data-ganging-top-mm")));
+        assertEquals(40D, Double.parseDouble(((Element) groups.item(1)).getAttribute("data-ganging-height-mm")));
+        assertEquals(1330.3D, Double.parseDouble(((Element) groups.item(4)).getAttribute("data-ganging-top-mm")));
         var ids = new HashSet<String>();
         for (int index = 0; index < groups.getLength(); index++) {
             String id = ((Element) groups.item(index)).getAttribute("id");

@@ -232,7 +232,13 @@ public class GraphicsWorkflowService {
                 case "RESULT_CONFIRM_LAYOUT" -> typesetting.getObject().confirmResultLayout(p.getString("id"), p.getString("layoutMode"));
                 case "RESULT_CONFIRM_PRINT" -> typesetting.getObject().confirmResultPrint(p.toJavaObject(ConfirmPrintRequest.class));
                 case NORMALIZED_FORME -> {
-                    typesetting.getObject().generateNormalizedForme(p.getString("id"));
+                    AppTypesettingService service = typesetting.getObject();
+                    GangedFormeInput ganging = p.getObject("ganging", GangedFormeInput.class);
+                    if (ganging == null) {
+                        service.generateNormalizedForme(p.getString("id"));
+                    } else {
+                        service.generateGangedForme(p.getString("id"), p.getString("manufacturerMetaId"), ganging);
+                    }
                     yield Map.of("accepted", true);
                 }
                 case "NORMALIZED_PREVIEW" -> {

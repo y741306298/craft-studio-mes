@@ -17,10 +17,14 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.IntSupplier;
 
 @Service
 @RequiredArgsConstructor
@@ -35,12 +39,47 @@ public class TypesettingResultService {
     }
 
     public List<TypesettingResult> findPendingRemainderBoards(String manufacturerMetaId, Date startTime, Date endTime) {
-        return resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
+        List<TypesettingResult> pending = resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
                 "manufacturerMetaId", manufacturerMetaId,
                 "status", TypesettingResultStatus.PENDING_GANGING.getCode(),
                 "boardType", TypesettingResult.REMAINDER_BOARD,
                 "createTime_gte", startTime,
                 "createTime_lte", endTime));
+        if (pending.isEmpty()) {
+            return pending;
+        }
+        Set<String> used = resultRepository.findActiveGangedSourceIds(pending.stream().map(TypesettingResult::getId).toList());
+        return pending.stream().filter(board -> !used.contains(board.getId())).toList();
+    }
+
+    public List<TypesettingResultInfo> findGangingSourceInfos(String manufacturerMetaId, List<String> sourceIds) {
+        Map<String, TypesettingResult> byId = resultRepository.findByIds(sourceIds);
+        return sourceIds.stream().map(id -> {
+            TypesettingResult board = byId.get(id);
+            if (board == null || !Objects.equals(manufacturerMetaId, board.getManufacturerMetaId())
+                    || board.getStatus() != TypesettingResultStatus.PENDING_GANGING
+                    || !TypesettingResult.REMAINDER_BOARD.equals(board.getBoardType())) {
+                throw new IllegalArgumentException("来源残版不存在或已不在待拼版状态：" + id);
+            }
+            return toInfo(board, null);
+        }).toList();
+    }
+
+    public int resolveGangingParcelNumber(TypesettingResultInfo source, IntSupplier nextParcelNumber) {
+        if (source.getParcelNumber() != null) {
+            return source.getParcelNumber();
+        }
+        List<TypesettingResult> batch = StringUtils.isBlank(source.getTypesettingId()) ? List.of()
+                : resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
+                        "manufacturerMetaId", source.getManufacturerMetaId(), "typesettingId", source.getTypesettingId()));
+        return batch.stream().map(TypesettingResult::getParcelNumber).filter(Objects::nonNull).findFirst()
+                .orElseGet(() -> {
+                    // 同一原排版批次使用固定的一条记录领取包裹号，并发制版时复用已领取的值。
+                    String anchorId = batch.stream().map(TypesettingResult::getId)
+                            .min(Comparator.naturalOrder()).orElse(source.getId());
+                    return resultRepository.assignParcelNumberIfMissing(
+                            source.getManufacturerMetaId(), anchorId, nextParcelNumber.getAsInt());
+                });
     }
 
     public List<PrintingPlate> findPlates(String manufacturerMetaId, String typesettingId) {

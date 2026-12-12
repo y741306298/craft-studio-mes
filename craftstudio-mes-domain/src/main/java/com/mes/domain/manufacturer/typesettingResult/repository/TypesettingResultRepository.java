@@ -5,9 +5,14 @@ import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 
 public interface TypesettingResultRepository extends BaseRepository<TypesettingResult> {
     List<TypesettingResult> findByProductionPieceSourceIds(Collection<String> sourceIds);
+
+    Set<String> findActiveGangedSourceIds(Collection<String> sourceIds);
+
+    int assignParcelNumberIfMissing(String manufacturerMetaId, String id, int parcelNumber);
 
     boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String workflowId);
 

@@ -131,6 +131,12 @@ public class MongoIndexConfig {
     }
 
     private void ensureTypesettingIndexes() {
+        // 一个来源残版只能被一条有效的拼版结果占用，即使不同请求同时选中它。
+        mongoTemplate.indexOps("typesettingResult").ensureIndex(new Index()
+                .on("gangedSections.sourceResultId", Sort.Direction.ASC).unique()
+                .partial(PartialIndexFilter.of(Criteria.where("gangedSections.sourceResultId").exists(true)
+                        .and("deleteAt").is(null)))
+                .named("uk_active_ganged_source"));
         mongoTemplate.indexOps("typesetting")
                 .ensureIndex(new Index()
                         .on("manufacturerMetaId", Sort.Direction.ASC)

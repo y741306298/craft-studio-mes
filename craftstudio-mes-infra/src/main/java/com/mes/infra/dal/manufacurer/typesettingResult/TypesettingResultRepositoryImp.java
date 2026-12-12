@@ -16,6 +16,7 @@ import org.springframework.stereotype.Repository;
 import java.util.Collection;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 
 @Repository
 public class TypesettingResultRepositoryImp extends BaseRepositoryImp<TypesettingResult, TypesettingResultPo>
@@ -32,6 +33,33 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
         SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("typesettingCells").elemMatch(source));
         query.fields().include("typesettingId").include("typesettingCells");
         return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
+    }
+
+    @Override
+    public Set<String> findActiveGangedSourceIds(Collection<String> sourceIds) {
+        if (sourceIds.isEmpty()) {
+            return Set.of();
+        }
+        String sourceField = "gangedSections.sourceResultId";
+        Query query = new SoftDeleteQuery(Criteria.where(sourceField).in(sourceIds))
+                .withReadPreference(ReadPreference.primary());
+        return Set.copyOf(mongoTemplate.findDistinct(query, sourceField, poClass(), String.class));
+    }
+
+    @Override
+    public int assignParcelNumberIfMissing(String manufacturerMetaId, String id, int parcelNumber) {
+        Query missingParcel = new SoftDeleteQuery(Criteria.where("_id").is(id)
+                .and("manufacturerMetaId").is(manufacturerMetaId).and("parcelNumber").is(null));
+        mongoTemplate.updateFirst(missingParcel, new Update().set("parcelNumber", parcelNumber), poClass());
+
+        Query query = new SoftDeleteQuery(Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("parcelNumber");
+        TypesettingResultPo result = mongoTemplate.findOne(query, poClass());
+        if (result == null || result.getParcelNumber() == null) {
+            throw new IllegalStateException("无法为来源排版记录分配包裹号：" + id);
+        }
+        return result.getParcelNumber();
     }
 
     @Override

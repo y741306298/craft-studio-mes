@@ -70,7 +70,7 @@ public class TestController {
         service.gangUp(request, response);
     }
 
-    /** 按工厂将待拼版残版纵向零间距拼接，上传合并 SVG 和组合明细到 OSS。 */
+    /** 将待拼版残版纵向拼接，上传 SVG，并为每个拼版组合提交制版任务。 */
     @PostMapping("/api/manufacturerSide/test/gangUpRemainderBoards")
     public ResponseEntity<ApiResponse<RemainderBoardGangingService.UploadResult>> gangUpRemainderBoards(
             @RequestParam("manufacturerMetaId") String manufacturerMetaId,
@@ -168,7 +168,7 @@ public class TestController {
         return ApiResponse.success("回调已受理");
     }
 
-    /** 接收 autoLayout 满版的独立制版回调，保存 JSON、双向 PLT 和印版 SVG。 */
+    /** 接收自动排版和残版拼版的规范化制版回调，保存 JSON、双向 PLT 和印版 SVG。 */
     @PostMapping(AppTypesettingService.NORMALIZED_FORME_CALLBACK_PATH)
     public ApiResponse<String> handleNormalizedFormeCallback(@RequestBody FormeGenerationResponse response) {
         log.info("收到规范化制版算法回调，requestBody={}", jsonMapper.writeValueAsString(response));

@@ -45,6 +45,7 @@ import com.mes.application.dto.TypesettingQuery;
 import com.mes.application.dto.req.typesetting.ConfirmPrintRequest;
 import com.mes.application.dto.req.typesetting.BatchConfirmLayoutRequest;
 import com.mes.application.dto.req.typesetting.BatchConfirmPrintRequest;
+import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.application.dto.req.typesetting.LayoutConfirmRequest;
 import com.mes.application.dto.req.typesetting.RetryConfirmedFormeRequest;
 import com.mes.domain.base.repository.ApiResponse;
@@ -79,6 +80,7 @@ import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
@@ -102,6 +104,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -2293,11 +2296,15 @@ public class AppTypesettingService {
 
     /** 按零件自身 ID 收集小块裁切参数，同一零件只传一次。 */
     private List<FormeGenerationRequest.MachiningItem> buildMachiningItems(TypesettingInfo typesettingInfo) {
+        return buildMachiningItemsForCells(typesettingInfo == null ? null : typesettingInfo.getTypesettingCells());
+    }
+
+    private List<FormeGenerationRequest.MachiningItem> buildMachiningItemsForCells(List<TypesettingSourceCell> cells) {
         List<FormeGenerationRequest.MachiningItem> result = new ArrayList<>();
-        if (typesettingInfo == null || CollectionUtils.isEmpty(typesettingInfo.getTypesettingCells())) {
+        if (CollectionUtils.isEmpty(cells)) {
             return result;
         }
-        Set<String> partIds = typesettingInfo.getTypesettingCells().stream()
+        Set<String> partIds = cells.stream()
                 .filter(Objects::nonNull)
                 .filter(cell -> TypesettingSourceType.PART.getCode().equals(cell.getSourceType()))
                 .map(TypesettingSourceCell::getSourceId)
@@ -3800,15 +3807,112 @@ public class AppTypesettingService {
         return result;
     }
 
-    /** 在独立的图形工作流中生成满版标签，并提交规范化制版。 */
+    public GangedFormeTask submitGangedForme(String manufacturerMetaId, GangedFormeInput input) {
+        String recordId = UUID.randomUUID().toString();
+        var job = graphicsWorkflowService.submit(GraphicsWorkflowService.NORMALIZED_FORME,
+                Map.of("id", recordId, "manufacturerMetaId", manufacturerMetaId, "ganging", input),
+                "ganged-forme:" + recordId);
+        return new GangedFormeTask(recordId, resultLayoutId(recordId), job.id(), input.getSvgUrl());
+    }
+
+    public record GangedFormeTask(String recordId, String typesettingId, String graphicsTaskId, String svgUrl) {
+    }
+
+    /** 先落库合并后的排版结果，再沿用规范化制版的回调和确认状态。 */
+    public void generateGangedForme(String recordId, String manufacturerMetaId, GangedFormeInput input) {
+        TypesettingResultInfo existing = typesettingResultService.findResultInfoById(recordId);
+        if (existing == null) {
+            createGangedFormeResult(recordId, manufacturerMetaId, input);
+        } else if (!Objects.equals(manufacturerMetaId, existing.getManufacturerMetaId())
+                || CollectionUtils.isEmpty(existing.getGangedSections())) {
+            throw new IllegalArgumentException("找不到本工厂的拼版结果：" + recordId);
+        }
+        generateNormalizedForme(recordId);
+    }
+
+    private void createGangedFormeResult(String recordId, String manufacturerMetaId, GangedFormeInput input) {
+        List<String> sourceIds = input.getSections().stream().map(GangedFormeInput.Section::getSourceResultId).toList();
+        if (sourceIds.size() < 2 || new HashSet<>(sourceIds).size() != sourceIds.size()) {
+            throw new IllegalArgumentException("制版至少需要两张不同的来源残版");
+        }
+        List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
+        resolveGangedFormeKnife(sources);
+        for (TypesettingResultInfo source : sources) {
+            if (StringUtils.isBlank(source.getOrderId())) {
+                throw new IllegalArgumentException("来源残版缺少订单号：" + source.getId());
+            }
+        }
+        TypesettingResultInfo first = sources.getFirst();
+        TypesettingResultInfo result = new TypesettingResultInfo();
+        result.setId(recordId);
+        result.setTypesettingId(resultLayoutId(recordId));
+        result.setManufacturerMetaId(manufacturerMetaId);
+        result.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
+        result.setTemplateCode("1/1");
+        result.setSingleBoard(false);
+        result.setBoardType(isNormalizedFullHeight(input.getHeightMm()) ? FULL_BOARD : REMAINDER_BOARD);
+        result.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
+        result.applyLayoutModeConfig();
+        result.setQuantity(1);
+        result.setLeaveQuantity(1);
+        result.setMaterialConfig(first.getMaterialConfig());
+        result.setMaterialConfigs(first.getMaterialConfigs());
+        result.setIsUrgent(sources.stream().anyMatch(source -> Boolean.TRUE.equals(source.getIsUrgent())));
+        result.setHaveBlood(sources.stream().anyMatch(source -> Boolean.TRUE.equals(source.getHaveBlood())));
+        result.setProcedureFlow(validateAndBuildCommonProcedureFlow(List.of(), new ArrayList<>(sources)));
+        if (sources.stream().allMatch(source -> Objects.equals(first.getOrderId(), source.getOrderId()))) {
+            result.setOrderId(first.getOrderId());
+        }
+
+        TypesettingElement element = new TypesettingElement();
+        element.setNestedSvg(input.getSvgUrl());
+        element.setWidth(input.getWidthMm());
+        element.setHeight(input.getHeightMm());
+        result.setElement(element);
+
+        List<TypesettingSourceCell> cells = new ArrayList<>(sources.size());
+        List<GangedFormeSection> sections = new ArrayList<>(sources.size());
+        for (int i = 0; i < sources.size(); i++) {
+            TypesettingResultInfo source = sources.get(i);
+            GangedFormeInput.Section section = input.getSections().get(i);
+            int parcelNumber = typesettingResultService.resolveGangingParcelNumber(source,
+                    () -> typesettingSequencePoolService.nextSequence(
+                            manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER));
+            sections.add(new GangedFormeSection(source.getId(), section.getSvgGroupId(), section.getTopMm(),
+                    section.getHeightMm(), source.getOrderId(), parcelNumber, source.getTemplateCode()));
+            TypesettingSourceCell cell = new TypesettingSourceCell();
+            cell.setSourceType(TypesettingSourceType.TYPESETTING.getCode());
+            cell.setSourceId(source.getId());
+            cell.setQuantity(1);
+            cells.add(cell);
+        }
+        result.setGangedSections(sections);
+        result.setTypesettingCells(cells);
+        try {
+            typesettingResultService.add(result);
+        } catch (DuplicateKeyException ex) {
+            throw new IllegalStateException("来源残版已被其他拼版结果占用", ex);
+        }
+    }
+
+    private String resolveGangedFormeKnife(List<TypesettingResultInfo> sources) {
+        List<String> knives = sources.stream().map(this::resolveFormeKnife).distinct().toList();
+        if (knives.size() != 1) {
+            throw new IllegalArgumentException("同一印版的来源残版必须采用相同的刀线类型");
+        }
+        return knives.getFirst();
+    }
+
+    /** 在图形工作流中生成标签，并提交规范化制版。 */
     public void generateNormalizedForme(String recordId) {
         List<String> lockKeys = List.of(buildTypesettingOperationLockKey(recordId));
         String lockToken = acquireOperationLocks(lockKeys, "规范化制版正在处理中");
         try {
             TypesettingResultInfo result = typesettingResultService.findResultInfoById(recordId);
-            if (result == null || !FULL_BOARD.equals(result.getBoardType()) || StringUtils.isBlank(result.getOrderId())
-                    || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(result.getLayoutMode())) {
-                throw new IllegalArgumentException("找不到可制版的规范化满版排版结果：" + recordId);
+            boolean ganged = result != null && !CollectionUtils.isEmpty(result.getGangedSections());
+            if (result == null || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(result.getLayoutMode())
+                    || (!ganged && (!FULL_BOARD.equals(result.getBoardType()) || StringUtils.isBlank(result.getOrderId())))) {
+                throw new IllegalArgumentException("找不到可制版的规范化排版结果：" + recordId);
             }
             if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
                 log.info("跳过已提交或已处理的规范化制版任务，resultId={}, status={}", recordId, result.getStatus());
@@ -3819,7 +3923,14 @@ public class AppTypesettingService {
             try {
                 NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
                 Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
-                marks.put("elementF", request.getForme().getMarks().getFirst().getImg());
+                List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
+                if (ganged) {
+                    for (int i = 0; i < generated.size(); i++) {
+                        marks.put("ganging:" + result.getGangedSections().get(i).svgGroupId(), generated.get(i).getImg());
+                    }
+                } else {
+                    marks.put("elementF", generated.getFirst().getImg());
+                }
                 result.setMarks(marks);
                 result.setRemark(NORMALIZED_FORME_OPERATION);
                 domainTypesettingService.updateTypesetting(result);
@@ -3841,13 +3952,27 @@ public class AppTypesettingService {
 
     private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(TypesettingResultInfo result) {
         TypesettingElement element = result.getElement();
+        boolean ganged = !CollectionUtils.isEmpty(result.getGangedSections());
         if (element == null || StringUtils.isBlank(element.getNestedSvg()) || !isPositiveDimension(element.getWidth())
-                || !isPositiveDimension(element.getHeight()) || result.getParcelNumber() == null
+                || !isPositiveDimension(element.getHeight()) || (!ganged && result.getParcelNumber() == null)
                 || StringUtils.isBlank(result.getTemplateCode())) {
-            throw new IllegalArgumentException("规范化满版缺少原排版 SVG、尺寸或标签数据：" + result.getId());
+            throw new IllegalArgumentException("规范化制版缺少原排版 SVG、尺寸或标签数据：" + result.getId());
         }
         String callbackUrl = normalizedFormeCallbackUrl();
         String manufacturerMetaId = result.getManufacturerMetaId();
+        String knife;
+        List<FormeGenerationRequest.MachiningItem> machiningItems;
+        if (ganged) {
+            List<String> sourceIds = result.getGangedSections().stream().map(GangedFormeSection::sourceResultId).toList();
+            List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
+            knife = resolveGangedFormeKnife(sources);
+            List<TypesettingSourceCell> sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
+                    .filter(Objects::nonNull).flatMap(Collection::stream).toList();
+            machiningItems = buildMachiningItemsForCells(sourceCells);
+        } else {
+            knife = resolveFormeKnife(result);
+            machiningItems = buildMachiningItems(result);
+        }
         FormeBuildContext context = new FormeBuildContext();
         context.setTypesettingInfo(result);
         context.setBusinessId(result.getId());
@@ -3856,16 +3981,18 @@ public class AppTypesettingService {
         context.setPlateNameSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setPlateNameBBSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
-        FormeLayoutBuildResult layout = normalizedFormeLayoutBuildService.build(context);
+        FormeLayoutBuildResult layout = ganged
+                ? normalizedFormeLayoutBuildService.buildGanged(context, result.getGangedSections())
+                : normalizedFormeLayoutBuildService.build(context);
 
         NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();
         forme.setSvgUrl(buildCompleteOssUrl(element.getNestedSvg()));
-        forme.setKnife(resolveFormeKnife(result));
+        forme.setKnife(knife);
         forme.setMargin(layout.getMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
-                buildMachiningItems(result), normalizedFormeProperties.getGlobalMachining()));
+                machiningItems, normalizedFormeProperties.getGlobalMachining()));
         forme.setMachiningMode(normalizedFormeProperties.getMachiningMode());
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
@@ -3932,7 +4059,8 @@ public class AppTypesettingService {
                 log.warn("规范化制版失败，resultId={}, graphicsTaskId={}, reason={}", recordId, workflowId, reason);
                 return;
             }
-            PrintingPlateStatus status = !Boolean.TRUE.equals(result.getSingleBoard()) && typesettingResultService.hasPendingGanging(
+            PrintingPlateStatus status = CollectionUtils.isEmpty(result.getGangedSections())
+                    && !Boolean.TRUE.equals(result.getSingleBoard()) && typesettingResultService.hasPendingGanging(
                     result.getManufacturerMetaId(), result.getOrderId())
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
             applyFormeGenerationResult(result, files);
@@ -5663,10 +5791,13 @@ public class AppTypesettingService {
         if (!isPositiveDimension(height)) {
             throw new IllegalArgumentException("规范化排版回调缺少有效的 SVG 高度");
         }
-        BigDecimal boardHeight = height;
-        boolean full = NORMALIZED_BOARD_HEIGHTS_MM.stream()
-                .anyMatch(standardHeight -> boardHeight.compareTo(BigDecimal.valueOf(standardHeight)) == 0);
+        boolean full = isNormalizedFullHeight(height);
         return new NormalizedBoard(full ? FULL_BOARD : REMAINDER_BOARD, height, svgSize == null ? null : svgSize.width);
+    }
+
+    private boolean isNormalizedFullHeight(BigDecimal height) {
+        return NORMALIZED_BOARD_HEIGHTS_MM.stream()
+                .anyMatch(standardHeight -> height.compareTo(BigDecimal.valueOf(standardHeight)) == 0);
     }
 
     private record NormalizedBoard(String type, BigDecimal height, BigDecimal width) {

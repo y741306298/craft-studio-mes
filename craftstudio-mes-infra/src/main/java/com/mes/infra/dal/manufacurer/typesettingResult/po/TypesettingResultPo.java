@@ -5,6 +5,7 @@ import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement.GridLines;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.mes.infra.base.BasePO;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
@@ -27,6 +28,7 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private String typesettingId;
     private String orderId;
     private Integer parcelNumber;
+    private List<GangedFormeSection> gangedSections;
     private Element element;
     private MaterialConfig materialConfig;
     private String oriName;

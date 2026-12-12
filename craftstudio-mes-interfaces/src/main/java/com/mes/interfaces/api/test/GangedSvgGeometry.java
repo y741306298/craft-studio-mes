@@ -1,0 +1,70 @@
+package com.mes.interfaces.api.test;
+
+import com.mes.application.command.graphics.SvgResourceReader;
+import com.mes.application.dto.req.typesetting.GangedFormeInput.Section;
+import org.apache.commons.lang3.StringUtils;
+
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+/** Read the top-level groups emitted in the same order as the source SVGs. */
+record GangedSvgGeometry(BigDecimal widthMm, BigDecimal heightMm, List<Section> sections) {
+    private static final BigDecimal TOLERANCE_MM = new BigDecimal("0.000001");
+
+    static GangedSvgGeometry read(byte[] svg, List<String> sourceIds) throws IOException {
+        return SvgResourceReader.scanXml(new ByteArrayInputStream(svg), xml -> read(xml, sourceIds));
+    }
+
+    private static GangedSvgGeometry read(XMLStreamReader xml, List<String> sourceIds) throws XMLStreamException {
+        if (xml.nextTag() != XMLStreamConstants.START_ELEMENT || !"svg".equals(xml.getLocalName())) {
+            throw new IllegalArgumentException("拼版输出缺少 SVG 根节点");
+        }
+        BigDecimal width = number(xml, "width");
+        BigDecimal height = number(xml, "height");
+        if (width.signum() <= 0 || height.signum() <= 0) {
+            throw new IllegalArgumentException("拼版 SVG 必须有有效的宽高");
+        }
+        List<Section> sections = new ArrayList<>();
+        Set<String> groupIds = new HashSet<>();
+        int depth = 1;
+        while (depth > 0 && xml.hasNext()) {
+            int event = xml.next();
+            if (event == XMLStreamConstants.END_ELEMENT) {
+                depth--;
+            } else if (event == XMLStreamConstants.START_ELEMENT && ++depth == 2) {
+                String groupId = xml.getAttributeValue(null, "id");
+                if (!"g".equals(xml.getLocalName()) || StringUtils.isBlank(groupId)
+                        || !groupIds.add(groupId) || sections.size() >= sourceIds.size()) {
+                    throw new IllegalArgumentException("拼版 SVG 的顶层分组与来源残版无法一一对应");
+                }
+                BigDecimal top = number(xml, "data-ganging-top-mm");
+                BigDecimal groupHeight = number(xml, "data-ganging-height-mm");
+                if (top.signum() < 0 || groupHeight.signum() <= 0
+                        || top.add(groupHeight).compareTo(height.add(TOLERANCE_MM)) > 0) {
+                    throw new IllegalArgumentException("拼版 SVG 分组的实际边界无效：" + groupId);
+                }
+                sections.add(new Section(sourceIds.get(sections.size()), groupId, top, groupHeight));
+            }
+        }
+        if (sections.size() != sourceIds.size()) {
+            throw new IllegalArgumentException("拼版 SVG 的顶层分组数量与来源残版不一致");
+        }
+        return new GangedSvgGeometry(width, height, List.copyOf(sections));
+    }
+
+    private static BigDecimal number(XMLStreamReader xml, String attribute) {
+        String value = xml.getAttributeValue(null, attribute);
+        if (value == null) {
+            throw new IllegalArgumentException("拼版 SVG 缺少尺寸属性：" + attribute);
+        }
+        return new BigDecimal(value);
+    }
+}

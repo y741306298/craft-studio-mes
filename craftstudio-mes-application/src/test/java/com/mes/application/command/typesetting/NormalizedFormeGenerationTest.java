@@ -1,5 +1,6 @@
 package com.mes.application.command.typesetting;
 
+import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
@@ -10,6 +11,7 @@ import com.mes.application.command.graphics.RemoteImage;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
+import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
@@ -23,6 +25,7 @@ import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
 import com.piliofpala.craftstudio.shared.application.product.mtoproduct.dto.MTOProductSpecDTO;
@@ -50,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
@@ -158,6 +162,78 @@ class NormalizedFormeGenerationTest {
                 .containsEntry("original", "original.png");
     }
 
+    @Test
+    void createsOneFormeWithOneMarkPerSourceAndOnlyTheTopMarkHasThePlateQr() {
+        TypesettingResultInfo lower = new TypesettingResultInfo();
+        lower.setId("lower-result");
+        lower.setOrderId("LOWER-ORDER");
+        lower.setTemplateCode("2/2");
+        TypesettingResultInfo upper = new TypesettingResultInfo();
+        upper.setId("upper-result");
+        upper.setOrderId("UPPER-ORDER");
+        upper.setTemplateCode("1/1");
+        var input = new GangedFormeInput("https://oss.test/ganged.svg", BigDecimal.valueOf(1200),
+                BigDecimal.valueOf(1600), List.of(
+                new GangedFormeInput.Section(lower.getId(), "lower-group", new BigDecimal("800.003"), new BigDecimal("500.5")),
+                new GangedFormeInput.Section(upper.getId(), "upper-group", BigDecimal.ZERO, BigDecimal.valueOf(500))));
+        var decoded = JSON.parseObject(JSON.toJSONString(Map.of("ganging", input)))
+                .getObject("ganging", GangedFormeInput.class);
+        assertThat(decoded).isEqualTo(input);
+
+        var stored = new AtomicReference<TypesettingResultInfo>();
+        when(results.findResultInfoById("board")).thenAnswer(call -> stored.get());
+        when(results.add(any())).thenAnswer(call -> {
+            var result = call.<TypesettingResultInfo>getArgument(0);
+            stored.set(result);
+            return result;
+        });
+        when(results.findGangingSourceInfos("factory", List.of(lower.getId(), upper.getId())))
+                .thenReturn(List.of(lower, upper));
+        when(results.resolveGangingParcelNumber(eq(lower), any())).thenReturn(42);
+        when(results.resolveGangingParcelNumber(eq(upper), any())).thenReturn(77);
+        when(typesettings.reserveConfirmation(any(TypesettingResultInfo.class), eq("pending_forme"),
+                eq("confirm_in_progress"), eq("task"))).thenReturn(true);
+        when(sequences.nextSequence("factory", TypesettingSequenceUsageType.PLT_FILE_NAME)).thenReturn(41, 42);
+        when(graphics.render(eq("task"), eq("CIRCLE_TAG"), anyMap()))
+                .thenReturn(new RemoteImage("horizontal", "https://oss.test/horizontal.png", 6000, 236));
+        when(graphics.render("task", "TRANSFORM", Map.of("sourceTaskId", "horizontal", "angle", -90D, "cropWidth", 0)))
+                .thenReturn(new RemoteImage("vertical", "https://oss.test/vertical.png", 236, 6000));
+
+        RemoteGraphics.enter(graphics, "task");
+        try {
+            app.generateGangedForme("board", "factory", decoded);
+        } finally {
+            RemoteGraphics.exit();
+        }
+
+        verify(graphics).render(eq("task"), eq("CIRCLE_TAG"), argThat(parameters ->
+                "42  17号箱  LOWER-ORDER  2/2".equals(parameters.get("elementA"))
+                        && !parameters.containsKey("qrDataUri")));
+        verify(graphics).render(eq("task"), eq("CIRCLE_TAG"), argThat(parameters ->
+                "77  17号箱  UPPER-ORDER  1/1".equals(parameters.get("elementA"))
+                        && "qr-content:NDEucGx0".equals(parameters.get("qrDataUri"))));
+        verify(sequences, times(2)).nextSequence("factory", TypesettingSequenceUsageType.PLT_FILE_NAME);
+
+        var request = ArgumentCaptor.forClass(NormalizedFormeGenerationRequest.class);
+        verify(algorithm).generateNormalizedFormeAsync(request.capture());
+        assertThat(request.getValue().getForme().getMargin().getLeft()).isEqualTo(20);
+        assertThat(request.getValue().getForme().getMarks()).hasSize(2);
+        var firstMark = request.getValue().getForme().getMarks().getFirst();
+        var secondMark = request.getValue().getForme().getMarks().getLast();
+        assertThat(firstMark.getPosition().getX()).isZero();
+        assertThat(firstMark.getPosition().getY()).isEqualTo(800);
+        assertThat(firstMark.getSize().getWidth()).isEqualByComparingTo("20");
+        assertThat(firstMark.getSize().getHeight()).isEqualByComparingTo("500.5");
+        assertThat(secondMark.getPosition().getY()).isZero();
+        assertThat(secondMark.getSize().getHeight()).isEqualByComparingTo("500");
+        assertThat(request.getValue().getOutputs().getPlt().getObjectName())
+                .isEqualTo(new FormeGenerationRequest.PltObjectName("41.plt", "42.plt"));
+        assertThat(stored.get().getTypesettingCells()).extracting(TypesettingSourceCell::getSourceId)
+                .containsExactly(lower.getId(), upper.getId());
+        assertThat(stored.get().getMarks()).containsOnlyKeys("ganging:lower-group", "ganging:upper-group");
+        assertThat(stored.get().getOrderId()).isNull();
+    }
+
     private MTOProductSpecDTO.ProcessParamDTO setPartMachining() {
         TypesettingSourceCell cell = new TypesettingSourceCell();
         cell.setSourceType(TypesettingSourceType.PART.getCode());
@@ -258,16 +334,22 @@ class NormalizedFormeGenerationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"2/3, false, true, WAITING", "2/3, false, false, PENDING_GROUPING",
-            "1/1, true, false, PENDING_GROUPING", "1/1, false, true, WAITING"})
-    void callbackWritesExpandedPlateWithStatusBasedOnTheOrder(String templateCode, boolean singleBoard,
+    @CsvSource({"2/3, false, false, true, WAITING", "2/3, false, false, false, PENDING_GROUPING",
+            "1/1, true, false, false, PENDING_GROUPING", "1/1, false, false, true, WAITING",
+            "1/1, false, true, true, PENDING_GROUPING"})
+    void callbackWritesExpandedPlateWithStatusBasedOnTheOrder(String templateCode, boolean singleBoard, boolean ganged,
                                                                boolean pendingGanging, PrintingPlateStatus expected) {
         board.setStatus(TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode());
         board.setConfirmationWorkflowId("task");
         board.setRemark("FORME_OP:NORMALIZED");
         board.setTemplateCode(templateCode);
         board.setSingleBoard(singleBoard);
-        if (!singleBoard) {
+        if (ganged) {
+            board.setOrderId(null);
+            board.setGangedSections(List.of(new GangedFormeSection("upper", "group", BigDecimal.ZERO,
+                    BigDecimal.valueOf(500), "UPPER-ORDER", 77, "1/1")));
+        }
+        if (!singleBoard && !ganged) {
             when(results.hasPendingGanging("factory", "ORDER-123")).thenReturn(pendingGanging);
         }
         FormeGenerationResponse response = new FormeGenerationResponse();
@@ -285,7 +367,7 @@ class NormalizedFormeGenerationTest {
         app.handleNormalizedFormeCallback(response);
 
         verify(results).saveNormalizedPlate(board, expected, "task");
-        if (singleBoard) {
+        if (singleBoard || ganged) {
             verify(results, never()).hasPendingGanging(anyString(), anyString());
         }
         verifyNoInteractions(typesettings, algorithm, graphics);

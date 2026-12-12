@@ -77,6 +77,14 @@ def gang_svgs(output, direction_name, max_height, *sources):
             offset = Vector2(float(size.width), 0)
             extra_width, extra_height = added.width, max(0, added.height - size.height)
         comp.translate(offset)
+        if max_height:
+            # 留白仍计入画布，但标签应贴齐各来源分组的实际图形边界。
+            bounds = comp.aabb()
+            precision = Decimal("0.000001")
+            top = Decimal(str(bounds.min.y)).quantize(precision)
+            bottom = Decimal(str(bounds.max.y)).quantize(precision)
+            comp.custom_attribs["data-ganging-top-mm"] = str(top)
+            comp.custom_attribs["data-ganging-height-mm"] = str(bottom - top)
         bus.add_component(comp)
         bus.expand_size(extra_width, extra_height)
 
