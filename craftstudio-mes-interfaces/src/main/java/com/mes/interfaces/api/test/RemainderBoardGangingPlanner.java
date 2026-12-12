@@ -15,8 +15,6 @@ import java.util.TreeMap;
 import java.util.stream.Collectors;
 
 final class RemainderBoardGangingPlanner {
-    static final BigDecimal SPACING_MM = BigDecimal.valueOf(5);
-
     private static final Comparator<Date> DATE_ASCENDING = Comparator.nullsLast(Comparator.naturalOrder());
     private static final Comparator<Board> OLDEST_FIRST = Comparator
             .comparing(Board::orderTime, DATE_ASCENDING)
@@ -58,7 +56,7 @@ final class RemainderBoardGangingPlanner {
             if (candidate.id().equals(anchor.id()) || used.contains(candidate.id())) {
                 continue;
             }
-            BigDecimal extraHeight = candidate.heightMm().add(SPACING_MM);
+            BigDecimal extraHeight = candidate.heightMm();
             Map<BigDecimal, Selection> additions = new HashMap<>();
             // 每张候选版仅从加入该版前的组合扩展一次。同高度保留最先找到的组合。
             reachable.headMap(maxHeight.subtract(extraHeight), true).forEach((height, previous) -> {

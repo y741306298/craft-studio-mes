@@ -1,0 +1,95 @@
+import sys
+import xml.etree.ElementTree as ET
+from decimal import Decimal
+from uuid import uuid4
+
+from compbus.component.bus import GangingStepDirection
+from compbus.component.component import ComponentGroup
+from compbus.geometry.size2d import Size2D
+from compbus.geometry.vector import Vector2
+from compbus.parser.svg.bus_svg_parser import BusSvgParser
+from compbus.parser.svg.svg_bus_parser import SvgBusParser
+from compbus.parser.svg.svg_component_parser import SvgComponentParseException, SvgComponentParser
+
+
+def prepare_canvas(source):
+    # 组件解析会归位并去掉留白，拼版尺寸应取原 SVG 画布，不取组件包围盒。
+    with open(source, "rb") as stream:
+        _, root = next(ET.iterparse(stream, events=("start",)))
+    dimensions = [root.attrib[key].strip().lower() for key in ("width", "height")]
+    width, height = (Decimal(value.removesuffix("mm")) for value in dimensions)
+    if not all(value.is_finite() and value > 0 for value in (width, height)):
+        raise ValueError("Expected positive SVG dimensions")
+    # dev1 只接受数值宽高。仅对下载到本次请求临时目录的 SVG 去掉单位。
+    if any(value.endswith("mm") for value in dimensions):
+        tree = ET.parse(source)
+        tree.getroot().set("width", str(width))
+        tree.getroot().set("height", str(height))
+        tree.write(source, encoding="utf-8")
+    return Size2D(width, height)
+
+
+def parse_component(parser, source):
+    component_id = "comp-" + uuid4().hex
+    try:
+        comp = parser.parse_component_from_svg_file(component_id, source)
+    except SvgComponentParseException:
+        # dev1 的单组件分支只支持 Part；单个嵌套组按多组件时相同的包围盒规则归位。
+        components = SvgBusParser().parse_from_svg_file(source).components
+        if len(components) != 1 or not isinstance(components[0], ComponentGroup):
+            raise
+        comp = components[0]
+        comp.id = component_id
+        origin = comp.aabb().min
+        comp.translate(Vector2(-origin.x, -origin.y))
+    comp.custom_attribs["id"] = component_id
+    return comp
+
+
+def unique_component_ids(components, used):
+    for component in components:
+        if not component.id or component.id in used:
+            component.id = "comp-" + uuid4().hex
+            component.custom_attribs["id"] = component.id
+        used.add(component.id)
+        unique_component_ids(getattr(component, "components", ()), used)
+
+
+def gang_svgs(output, direction_name, max_height, first, *others):
+    directions = GangingStepDirection.__members__
+    direction = directions.get(direction_name)
+    if direction is None:
+        print(", ".join(directions))
+        sys.exit(2)
+
+    first_size = prepare_canvas(first)
+    bus = SvgBusParser().parse_from_svg_file(first)
+    # 与 Java 选板的 BigDecimal 保持一致，避免恰好满版时因浮点累加误判超高。
+    bus.set_size(first_size)
+    parser = SvgComponentParser()
+    for source in others:
+        added = prepare_canvas(source)
+        comp = parse_component(parser, source)
+
+        size = bus.size()
+        if direction == GangingStepDirection.VERTICAL:
+            offset = Vector2(0, float(size.height))
+            extra_width, extra_height = max(0, added.width - size.width), added.height
+        else:
+            offset = Vector2(float(size.width), 0)
+            extra_width, extra_height = added.width, max(0, added.height - size.height)
+        comp.translate(offset)
+        bus.add_component(comp)
+        bus.expand_size(extra_width, extra_height)
+
+    if max_height and bus.size().height > Decimal(max_height):
+        sys.exit(3)
+
+    unique_component_ids(bus.components, set())
+    BusSvgParser().parse_to_svg_file(bus, output)
+    if ET.parse(output).getroot().tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
+        raise ValueError("Expected an SVG document")
+
+
+if __name__ == "__main__":
+    gang_svgs(*sys.argv[1:])

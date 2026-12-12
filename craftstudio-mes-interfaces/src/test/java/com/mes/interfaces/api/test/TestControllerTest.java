@@ -136,7 +136,7 @@ class TestControllerTest {
         beans.addBean("compbus", compbus);
         var mvc = MockMvcBuilders.standaloneSetup(controller()).build();
         String body = """
-                {"firstSvgPath":"https://files.test/1.svg","secondSvgPath":"https://files.test/2.svg","direction":"RIGHT","spacing":5}
+                {"firstSvgPath":"https://files.test/1.svg","secondSvgPath":"https://files.test/2.svg","spacing":5}
                 """;
         mvc.perform(post("/api/configSide/test/compbus/gang-up")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
@@ -144,7 +144,12 @@ class TestControllerTest {
         mvc.perform(post("/api/configSide/typesetting/compbus/gang-up")
                         .contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isOk());
-        verify(compbus, times(2)).gangUp(any(CompbusGangingService.GangingRequest.class), any());
+        var requests = ArgumentCaptor.forClass(CompbusGangingService.GangingRequest.class);
+        verify(compbus, times(2)).gangUp(requests.capture(), any());
+        for (var request : requests.getAllValues()) {
+            assertEquals("VERTICAL", request.direction());
+            assertEquals(BigDecimal.ZERO, request.spacing());
+        }
     }
 
     @Test
@@ -159,8 +164,8 @@ class TestControllerTest {
         when(orders.findByOrderIds(Set.of("oldest-order", "next-order")))
                 .thenReturn(List.of(order("next-order", 20), order("oldest-order", 10)));
         List<String> svgPaths = List.of(anchor.getElement().getNestedSvg(), partner.getElement().getNestedSvg());
-        when(compbus.gangUpVertically(svgPaths, BigDecimal.valueOf(5), 1600))
-                .thenReturn("<svg width='1200mm' height='1600mm'/>".getBytes(StandardCharsets.UTF_8));
+        when(compbus.gangUpVertically(svgPaths, 1600))
+                .thenReturn("<svg width='1200' height='1595'/>".getBytes(StandardCharsets.UTF_8));
 
         when(uploads.uploadFile(anyString(), anyString(), any(), anyString()))
                 .thenAnswer(call -> "https://files.test/" + call.getArgument(1));
@@ -182,12 +187,16 @@ class TestControllerTest {
         var manifest = ArgumentCaptor.forClass(byte[].class);
         String prefix = key.getValue().substring(0, key.getValue().lastIndexOf('/') + 1);
         verify(uploads).uploadFile(anyString(), eq(prefix + "manifest.json"), manifest.capture(), eq("application/json"));
-        var group = jsonMapper.readTree(manifest.getValue()).path("groups").get(0);
+        var detail = jsonMapper.readTree(manifest.getValue());
+        assertEquals(0, detail.path("spacingMm").asInt());
+        var group = detail.path("groups").get(0);
         assertEquals("https://files.test/" + key.getValue(), group.path("svgUrl").asString());
         assertEquals("WIDE", group.path("materialType").asString());
         assertEquals(1600, group.path("sourceHeightMm").asInt());
+        assertEquals(1595, group.path("combinedHeightMm").asInt());
+        assertEquals(5, group.path("remainingHeightMm").asInt());
         assertEquals("oldest", group.path("sources").get(0).path("resultId").asString());
-        verify(compbus).gangUpVertically(svgPaths, BigDecimal.valueOf(5), 1600);
+        verify(compbus).gangUpVertically(svgPaths, 1600);
         verify(results).findPendingRemainderBoards("factory", start, end);
         verifyNoMoreInteractions(results);
     }

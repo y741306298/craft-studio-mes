@@ -24,7 +24,7 @@ class RemainderBoardGangingPlannerTest {
         Board wrongType = board("other-type", 4, false, "glass", "material", "1200", "894.5");
         Board closestPair = board("pair", 5, false, "acrylic", "material", "1200", "847");
         Board firstAddition = board("first", 6, false, "acrylic", "material", "1200.00", "630");
-        Board secondAddition = board("second", 7, false, "acrylic", "material", "1200", "259.5");
+        Board secondAddition = board("second", 7, false, "acrylic", "material", "1200", "269.5");
 
         List<Combination> matches = RemainderBoardGangingPlanner.plan(
                 List.of(secondAddition, wrongWidth, closestPair, wrongMaterial, firstAddition, wrongType, anchor),
@@ -38,9 +38,9 @@ class RemainderBoardGangingPlannerTest {
 
     @ParameterizedTest
     @ValueSource(ints = {1600, 1800, 2400})
-    void supportsEachSourceHeightThatFitsIncludingTheGap(int sourceHeight) {
+    void supportsEachSourceHeightWithNoGap(int sourceHeight) {
         Board anchor = board("anchor", 1, false, "acrylic", "material", "1200", "900");
-        Board other = board("other", 2, false, "acrylic", "material", "1200", String.valueOf(sourceHeight - 905));
+        Board other = board("other", 2, false, "acrylic", "material", "1200", String.valueOf(sourceHeight - 900));
 
         Combination match = RemainderBoardGangingPlanner.plan(List.of(anchor, other), SOURCE_HEIGHTS).getFirst();
 
@@ -49,11 +49,11 @@ class RemainderBoardGangingPlannerTest {
     }
 
     @Test
-    void equalGapsPreferTheSmallerSourceAndTheGapCannotOverflowTheLargestSource() {
+    void equalRemainingHeightsPreferTheSmallerSourceAndCannotOverflowTheLargestSource() {
         Board anchor = board("anchor", 1, false, "acrylic", "material", "1200", "1210");
-        Board nearlyMedium = board("medium", 2, false, "acrylic", "material", "1200", "584");
-        Board nearlyLarge = board("large", 3, false, "acrylic", "material", "1200", "1184");
-        Board overLimit = board("over", 4, false, "acrylic", "material", "1200", "1185.01");
+        Board nearlyMedium = board("medium", 2, false, "acrylic", "material", "1200", "589");
+        Board nearlyLarge = board("large", 3, false, "acrylic", "material", "1200", "1189");
+        Board overLimit = board("over", 4, false, "acrylic", "material", "1200", "1190.01");
 
         Combination match = RemainderBoardGangingPlanner.plan(
                 List.of(anchor, nearlyMedium, nearlyLarge, overLimit), SOURCE_HEIGHTS).getFirst();

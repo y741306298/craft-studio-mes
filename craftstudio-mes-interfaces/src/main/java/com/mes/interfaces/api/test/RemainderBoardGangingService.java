@@ -27,7 +27,6 @@ import java.util.stream.Collectors;
 import java.util.UUID;
 
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.NORMALIZED_BOARD_HEIGHTS_MM;
-import static com.mes.interfaces.api.test.RemainderBoardGangingPlanner.SPACING_MM;
 
 @Slf4j
 @Service
@@ -83,7 +82,7 @@ public class RemainderBoardGangingService {
             String svgUrl;
             try {
                 byte[] svg = compbus.gangUpVertically(boards.stream().map(Board::svgPath).toList(),
-                        SPACING_MM, combination.sourceHeightMm());
+                        combination.sourceHeightMm());
                 svgUrl = ossUploads.uploadFile(batchId, file, svg, "image/svg+xml");
             } catch (IOException | IllegalArgumentException | IllegalStateException ex) {
                 log.warn("残版拼版预览生成或上传失败，manufacturerMetaId={}, sources={}",
@@ -95,7 +94,7 @@ public class RemainderBoardGangingService {
             groups.add(new GangedBoard(svgUrl, anchor.materialType(), anchor.materialId(), anchor.widthMm(),
                     combination.sourceHeightMm(), combination.combinedHeightMm(), combination.remainingHeightMm(), sources));
         }
-        byte[] manifest = jsonMapper.writeValueAsBytes(new Manifest(preview.manufacturerMetaId(), SPACING_MM,
+        byte[] manifest = jsonMapper.writeValueAsBytes(new Manifest(preview.manufacturerMetaId(), BigDecimal.ZERO,
                 groups, preview.unmatched(), failures));
         String manifestUrl = ossUploads.uploadFile(batchId, prefix + "manifest.json", manifest, "application/json");
         return new UploadResult(manifestUrl, groups.stream().map(GangedBoard::svgUrl).toList());

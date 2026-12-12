@@ -55,7 +55,7 @@ public class TestController {
      * 调用 Python compbus 合并两份 SVG，并以 {@code image/svg+xml} 下载 {@code gang_up.svg}。
      *
      * @param request JSON 请求体。{@code firstSvgPath} 和 {@code secondSvgPath} 为 MES 配置的 OSS SVG HTTPS 地址，
-     *                {@code direction} 为拼版方向，{@code spacing} 为拼版间距
+     *                {@code direction} 默认为 VERTICAL，也支持 HORIZONTAL。间距固定为 0，兼容旧字段 {@code spacing}。
      * @param response 文件下载响应。compbus 服务未启用时返回 HTTP 404
      */
     @PostMapping(value = {"/api/configSide/test/compbus/gang-up", "/api/configSide/typesetting/compbus/gang-up"},
@@ -70,7 +70,7 @@ public class TestController {
         service.gangUp(request, response);
     }
 
-    /** 按工厂试拼待拼版残版，上传合并 SVG 和组合明细到 OSS。 */
+    /** 按工厂将待拼版残版纵向零间距拼接，上传合并 SVG 和组合明细到 OSS。 */
     @PostMapping("/api/manufacturerSide/test/gangUpRemainderBoards")
     public ResponseEntity<ApiResponse<RemainderBoardGangingService.UploadResult>> gangUpRemainderBoards(
             @RequestParam("manufacturerMetaId") String manufacturerMetaId,
