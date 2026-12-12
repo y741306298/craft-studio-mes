@@ -56,7 +56,7 @@ class CompbusGangingServiceTest {
     void downloadAddsOneGroupedComponentAtTheFirstCanvasHeightIgnoringLegacySpacing() throws Exception {
         Element svg = download(null);
         assertSize(svg, 1200, 1330.3);
-        assertStart(svg, 0, 10, 20);
+        assertStart(svg, 0, 0, 0);
         assertStart(svg, 1, 0, 700.1);
         assertStart(svg, 2, 30, 710.1);
         Element group = (Element) svg.getElementsByTagName("g").item(1);
@@ -71,7 +71,7 @@ class CompbusGangingServiceTest {
         assertStart(svg, 3, 0, 1330.3);
         var groups = svg.getElementsByTagName("g");
         assertEquals(5, groups.getLength());
-        assertEquals("first", ((Element) groups.item(0)).getAttribute("id"));
+        assertTrue(((Element) groups.item(0)).getAttribute("id").startsWith("comp-"));
         var ids = new HashSet<String>();
         for (int index = 0; index < groups.getLength(); index++) {
             String id = ((Element) groups.item(index)).getAttribute("id");
@@ -99,6 +99,7 @@ class CompbusGangingServiceTest {
     void horizontalDownloadUsesTheFirstCanvasWidthWithoutAGap() throws Exception {
         Element svg = download("horizontal");
         assertSize(svg, 2400, 700.1);
+        assertStart(svg, 0, 0, 0);
         assertStart(svg, 1, 1200, 0);
     }
 

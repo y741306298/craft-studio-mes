@@ -3,7 +3,7 @@ import xml.etree.ElementTree as ET
 from decimal import Decimal
 from uuid import uuid4
 
-from compbus.component.bus import GangingStepDirection
+from compbus.component.bus import ComponentBus, GangingStepDirection
 from compbus.component.component import ComponentGroup
 from compbus.geometry.size2d import Size2D
 from compbus.geometry.vector import Vector2
@@ -55,19 +55,17 @@ def unique_component_ids(components, used):
         unique_component_ids(getattr(component, "components", ()), used)
 
 
-def gang_svgs(output, direction_name, max_height, first, *others):
+def gang_svgs(output, direction_name, max_height, *sources):
     directions = GangingStepDirection.__members__
     direction = directions.get(direction_name)
     if direction is None:
         print(", ".join(directions))
         sys.exit(2)
 
-    first_size = prepare_canvas(first)
-    bus = SvgBusParser().parse_from_svg_file(first)
     # 与 Java 选板的 BigDecimal 保持一致，避免恰好满版时因浮点累加误判超高。
-    bus.set_size(first_size)
+    bus = ComponentBus("", Decimal(0), Decimal(0), [])
     parser = SvgComponentParser()
-    for source in others:
+    for source in sources:
         added = prepare_canvas(source)
         comp = parse_component(parser, source)
 
