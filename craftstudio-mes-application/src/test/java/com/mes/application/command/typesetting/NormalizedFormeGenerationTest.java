@@ -229,6 +229,7 @@ class NormalizedFormeGenerationTest {
         verify(algorithm).generateNormalizedFormeAsync(request.capture());
         assertThat(request.getValue().getForme().getMargin().getLeft()).isEqualTo(20);
         assertThat(request.getValue().getForme().getMarks()).hasSize(2);
+        assertThat(request.getValue().getForme().getMachiningMode().getFlip().getAxis()).isEqualTo("x");
         var global = request.getValue().getForme().getMachiningManifest().globalMachining();
         assertThat(global.getItems()).singleElement().satisfies(slot -> {
             assertThat(slot.getMachiningType()).isEqualTo("SLOT");
@@ -296,7 +297,7 @@ class NormalizedFormeGenerationTest {
                 Map.entry("machining-mode.expand.x", 200),
                 Map.entry("machining-mode.translation.x", 200),
                 Map.entry("machining-mode.rotation", 90),
-                Map.entry("machining-mode.flip.axis", "x"),
+                Map.entry("machining-mode.flip.axis", "y"),
                 Map.entry("print-mode.expand.x", 200),
                 Map.entry("print-mode.expand.y", 100))
                 .forEach((name, value) -> settings.put(prefix + "." + name, value));
@@ -343,9 +344,9 @@ class NormalizedFormeGenerationTest {
             assertThat(globalItems.at("/0/params/1/xs").isMissingNode()).isTrue();
             assertThat(forme.at("/machiningMode/expand/x").asInt()).isEqualTo(200);
             assertThat(forme.at("/machiningMode/translation/x").asInt()).isEqualTo(200);
-            assertThat(forme.at("/machiningMode/flip/axis").asString()).isEqualTo("x");
+            assertThat(forme.at("/machiningMode/flip/axis").asString()).isEqualTo("y");
         } else {
-            assertThat(forme.at("/machiningMode/flip").isMissingNode()).isTrue();
+            assertThat(forme.at("/machiningMode/flip/axis").asString()).isEqualTo("x");
         }
     }
 

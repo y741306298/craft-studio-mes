@@ -69,7 +69,7 @@ public class NormalizedFormeGenerationRequest {
         private Point expand = new Point();
         private Point translation = new Point();
         private BigDecimal rotation = BigDecimal.ZERO;
-        private Flip flip;
+        private Flip flip = new Flip();
         public boolean isMicroJoint() {
             return true;
         }
@@ -77,7 +77,7 @@ public class NormalizedFormeGenerationRequest {
 
     @Data
     public static class Flip {
-        private String axis;
+        private String axis = "x";
     }
 
     @Data
