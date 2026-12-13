@@ -1,6 +1,7 @@
 package com.mes.domain.manufacturer.typesettingResult.vo;
 
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -11,6 +12,9 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private String boardType;
+    @Getter
+    @Setter
+    private BackFold backFold;
     @Getter
     @Setter
     private Boolean singleBoard;

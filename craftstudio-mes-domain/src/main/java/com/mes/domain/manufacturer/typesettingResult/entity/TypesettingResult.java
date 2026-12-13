@@ -3,6 +3,7 @@ package com.mes.domain.manufacturer.typesettingResult.entity;
 import com.mes.domain.base.BaseEntity;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
@@ -35,6 +36,8 @@ public class TypesettingResult extends BaseEntity {
     private TypesettingResultStatus status;
     /** 规范化排版的板型（满版、残版）。 */
     private String boardType;
+    /** 原排版的折叠方案，NONE 表示无需开背，null 表示尚未计算。 */
+    private BackFold backFold;
     /** 订单只有一个订单项且只含一个生产零件时为 true。 */
     private Boolean singleBoard;
     private Boolean isUrgent;

@@ -4,6 +4,7 @@ import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement.GridLines;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
@@ -38,6 +39,7 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private String processingFlow;
     private String status;
     private String boardType;
+    private BackFold backFold;
     private Boolean singleBoard;
     private Boolean isUrgent;
     private Integer quantity;

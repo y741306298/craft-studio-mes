@@ -79,6 +79,7 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolSe
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -3965,6 +3966,7 @@ public class AppTypesettingService {
         String manufacturerMetaId = result.getManufacturerMetaId();
         String knife;
         List<FormeGenerationRequest.MachiningItem> machiningItems;
+        var globalMachining = normalizedFormeProperties.getGlobalMachining();
         if (ganged) {
             List<String> sourceIds = result.getGangedSections().stream().map(GangedFormeSection::sourceResultId).toList();
             List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
@@ -3972,9 +3974,18 @@ public class AppTypesettingService {
             List<TypesettingSourceCell> sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
                     .filter(Objects::nonNull).flatMap(Collection::stream).toList();
             machiningItems = buildMachiningItemsForCells(sourceCells);
+            globalMachining = NormalizedBackSlot.ganged(globalMachining, result.getGangedSections(), sources);
         } else {
             knife = resolveFormeKnife(result);
             machiningItems = buildMachiningItems(result);
+            if (result.getBackFold() == null) {
+                // 旧的待制版记录没有保存折叠方案，按原排版批次恢复。
+                BigDecimal remainderHeight = typesettingResultService.findResults(manufacturerMetaId, result.getTypesettingId())
+                        .stream().filter(board -> REMAINDER_BOARD.equals(board.getBoardType()))
+                        .map(board -> board.getElement().getHeight()).max(BigDecimal::compareTo).orElse(null);
+                result.setBackFold(BackFold.forFullBoard(remainderHeight));
+            }
+            globalMachining = NormalizedBackSlot.full(globalMachining, result);
         }
         FormeBuildContext context = new FormeBuildContext();
         context.setTypesettingInfo(result);
@@ -3995,7 +4006,7 @@ public class AppTypesettingService {
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
-                machiningItems, normalizedFormeProperties.getGlobalMachining()));
+                machiningItems, globalMachining));
         forme.setMachiningMode(normalizedFormeProperties.getMachiningMode());
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
@@ -5708,6 +5719,7 @@ public class AppTypesettingService {
                     }
                 }
                 if (autoLayout) {
+                    NormalizedBackSlot.plan(autoLayoutBoards);
                     savingAutoLayoutBatch = true;
                     persistAutoLayoutBoards(typesettingInfos, autoLayoutBoards);
                 }

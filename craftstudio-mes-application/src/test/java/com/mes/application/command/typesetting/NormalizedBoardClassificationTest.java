@@ -8,6 +8,7 @@ import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingSequenceUsageType;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.domain.shared.graphics.GraphicsWorkflow;
@@ -93,6 +94,7 @@ class NormalizedBoardClassificationTest {
         verify(typesettings).updateTypesetting(result);
         assertThat(result.getBoardType()).isEqualTo("满版");
         assertThat(result.getSingleBoard()).isNull();
+        assertThat(result.getBackFold()).isNull();
         verifyNoInteractions(sequences, workflows);
         assertThat(result.getStatus()).isEqualTo(TypesettingStatus.CONFIRMING.getCode());
     }
@@ -130,11 +132,15 @@ class NormalizedBoardClassificationTest {
         assertThat(((TypesettingResultInfo) secondBoard.getValue()).getOrderId()).isEqualTo("ORDER-1");
         assertThat(((TypesettingResultInfo) secondBoard.getValue()).getParcelNumber()).isEqualTo(17);
         assertThat(result.getParcelNumber()).isEqualTo(17);
+        assertThat(result.getBackFold()).isEqualTo(secondHeight == 1599 ? BackFold.THREE : BackFold.TWO);
+        assertThat(((TypesettingResultInfo) secondBoard.getValue()).getBackFold()).isEqualTo(BackFold.TWO);
     }
 
     @ParameterizedTest
-    @CsvSource({"1600, 满版, PENDING_FORME", "1599, 残版, PENDING_GANGING"})
-    void autoLayoutClassifiesSingleBoardFromSvg(int height, String boardType, TypesettingResultStatus status) throws IOException {
+    @CsvSource({"1600, 满版, PENDING_FORME, TWO", "1599, 残版, PENDING_GANGING, NONE",
+            "1601, 残版, PENDING_GANGING, TWO", "1800, 满版, PENDING_FORME, TWO"})
+    void autoLayoutClassifiesSingleBoardFromSvg(int height, String boardType, TypesettingResultStatus status,
+                                                BackFold expectedFold) throws IOException {
         result.setOrderId("ORDER-1");
         result.setManufacturerMetaId("factory");
         result.setSingleBoard(true);
@@ -152,6 +158,7 @@ class NormalizedBoardClassificationTest {
         verify(typesettings).updateTypesetting(result);
         assertThat(result.getBoardType()).isEqualTo(boardType);
         assertThat(result.getSingleBoard()).isTrue();
+        assertThat(result.getBackFold()).isEqualTo(expectedFold);
         assertThat(result.getTemplateCode()).isEqualTo("1/1");
         assertThat(result.getStatus()).isEqualTo(status.getCode());
         if (status == TypesettingResultStatus.PENDING_FORME) {

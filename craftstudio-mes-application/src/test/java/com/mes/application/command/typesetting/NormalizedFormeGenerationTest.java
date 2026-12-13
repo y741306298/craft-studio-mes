@@ -24,6 +24,7 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolSe
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -170,12 +171,20 @@ class NormalizedFormeGenerationTest {
         lower.setId("lower-result");
         lower.setOrderId("LOWER-ORDER");
         lower.setTemplateCode("2/2");
+        lower.setBackFold(BackFold.TWO);
+        lower.setElement(new TypesettingElement());
+        lower.getElement().setWidth(BigDecimal.valueOf(1200));
+        lower.getElement().setHeight(BigDecimal.valueOf(1000));
         TypesettingResultInfo upper = new TypesettingResultInfo();
         upper.setId("upper-result");
         upper.setOrderId("UPPER-ORDER");
         upper.setTemplateCode("1/1");
+        upper.setBackFold(BackFold.NONE);
+        upper.setElement(new TypesettingElement());
+        upper.getElement().setWidth(BigDecimal.valueOf(1200));
+        upper.getElement().setHeight(new BigDecimal("800.003"));
         var input = new GangedFormeInput("https://oss.test/ganged.svg", BigDecimal.valueOf(1200),
-                BigDecimal.valueOf(1600), List.of(
+                new BigDecimal("1800.003"), List.of(
                 new GangedFormeInput.Section(lower.getId(), "lower-group", new BigDecimal("800.003"), new BigDecimal("500.5")),
                 new GangedFormeInput.Section(upper.getId(), "upper-group", BigDecimal.ZERO, BigDecimal.valueOf(500))));
         var decoded = JSON.parseObject(JSON.toJSONString(Map.of("ganging", input)))
@@ -220,6 +229,17 @@ class NormalizedFormeGenerationTest {
         verify(algorithm).generateNormalizedFormeAsync(request.capture());
         assertThat(request.getValue().getForme().getMargin().getLeft()).isEqualTo(20);
         assertThat(request.getValue().getForme().getMarks()).hasSize(2);
+        var global = request.getValue().getForme().getMachiningManifest().globalMachining();
+        assertThat(global.getItems()).singleElement().satisfies(slot -> {
+            assertThat(slot.getMachiningType()).isEqualTo("SLOT");
+            assertThat(slot.getKnife()).isEqualTo("SP11");
+            assertThat(slot.getParams().getFirst().getLines()).singleElement().satisfies(line -> {
+                assertThat(line.getStart().getX()).isZero();
+                assertThat(line.getStart().getY()).isEqualByComparingTo("1300.003");
+                assertThat(line.getEnd().getX()).isEqualByComparingTo("1200");
+                assertThat(line.getEnd().getY()).isEqualByComparingTo("1300.003");
+            });
+        });
         var firstMark = request.getValue().getForme().getMarks().getFirst();
         var secondMark = request.getValue().getForme().getMarks().getLast();
         assertThat(firstMark.getPosition().getX()).isZero();
@@ -297,7 +317,18 @@ class NormalizedFormeGenerationTest {
         assertThat(partItems.at("/0/param/ys/0").asInt()).isEqualTo(60);
         JsonNode globalItems = forme.at("/machiningManifest/globalMachining/items");
         assertThat(globalItems.isArray()).isTrue();
-        assertThat(globalItems.size()).isEqualTo(useConfiguredOptions ? 1 : 0);
+        assertThat(globalItems.size()).isEqualTo(useConfiguredOptions ? 2 : 1);
+        JsonNode slot = globalItems.get(globalItems.size() - 1);
+        assertThat(slot.path("machiningType").asString()).isEqualTo("SLOT");
+        assertThat(slot.path("knife").asString()).isEqualTo("SP11");
+        assertThat(slot.at("/params/0/type").asString()).isEqualTo("LINES");
+        assertThat(slot.at("/params/0/xs").isMissingNode()).isTrue();
+        assertThat(slot.at("/params/0/lines").size()).isEqualTo(1);
+        assertThat(slot.at("/params/0/lines/0/start/x").asInt()).isZero();
+        assertThat(slot.at("/params/0/lines/0/start/y").asInt()).isEqualTo(800);
+        assertThat(slot.at("/params/0/lines/0/end/x").asInt()).isEqualTo(1200);
+        assertThat(slot.at("/params/0/lines/0/end/y").asInt()).isEqualTo(800);
+        assertThat(formeProperties.getGlobalMachining().getItems()).hasSize(useConfiguredOptions ? 1 : 0);
         assertThat(forme.at("/machiningMode/rotation").asInt()).isEqualTo(useConfiguredOptions ? 90 : 0);
         assertThat(forme.at("/machiningMode/microJoint").asBoolean()).isTrue();
         assertThat(forme.at("/printMode/expand/y").asInt()).isEqualTo(useConfiguredOptions ? 100 : 0);
