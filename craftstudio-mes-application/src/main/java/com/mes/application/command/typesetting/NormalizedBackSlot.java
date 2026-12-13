@@ -8,7 +8,7 @@ import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Poin
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
-import org.springframework.beans.PropertyAccessorFactory;
+import com.piliofpala.craftstudio.shared.domain.graphics.vo.Size3D;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -86,12 +86,17 @@ final class NormalizedBackSlot {
 
     private static BigDecimal thicknessMm(TypesettingResultInfo board) {
         var material = board.getMaterialConfig();
-        if (material == null || material.getMaterialSnapshot() == null) {
+        if (material == null) {
             return null;
         }
-        // 兼容旧版共享模型中不带 depth 的材料快照，缺少厚度时不能生成三折、四折刀线。
-        var snapshot = PropertyAccessorFactory.forBeanPropertyAccess(material.getMaterialSnapshot());
-        Object depth = snapshot.isReadableProperty("depth") ? snapshot.getPropertyValue("depth") : null;
+        Size3D size;
+        try {
+            size = material.getUsageSize3D();
+        } catch (NullPointerException missingSize) {
+            // 旧版共享模型直接调用 usageSize3D.clone()，尺寸缺失时会抛出空指针异常。
+            return null;
+        }
+        Number depth = size == null ? null : size.getDepth();
         return depth == null ? null : new BigDecimal(depth.toString()).movePointRight(1);
     }
 

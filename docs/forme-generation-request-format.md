@@ -57,7 +57,7 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 
 多张排版中出现超过 1800 mm 的残版时，回调会报错，避免提交未定义的折叠方案。
 
-制版读取原板的 `element.height` 作为 h，三折和四折还需要 `materialConfig.materialSnapshot.depth × 10` 作为厚度 d，单位均为 mm。
+制版读取原板的 `element.height` 作为 h，三折和四折还需要 `materialConfig.usageSize3D.depth × 10` 作为厚度 d，单位均为 mm。
 二折取 h/2。三折取 (h−d)/3、(h−3)/3+d、h−(h−d)/3，除以 3 时保留六位小数。
 四折令 a = (h−2d)/4，取 a、2a、2a+2d、3a+2d。
 

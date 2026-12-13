@@ -49,7 +49,7 @@ public enum BackFold {
             return List.of(height.divide(BigDecimal.TWO));
         }
         if (thickness == null || thickness.signum() <= 0 || thickness.multiply(BigDecimal.TWO).compareTo(height) >= 0) {
-            throw new IllegalArgumentException("开背缺少有效的材料厚度 materialConfig.materialSnapshot.depth");
+            throw new IllegalArgumentException("开背缺少有效的材料厚度 materialConfig.usageSize3D.depth");
         }
         if (this == THREE) {
             BigDecimal first = thirdOf(height.subtract(thickness));
