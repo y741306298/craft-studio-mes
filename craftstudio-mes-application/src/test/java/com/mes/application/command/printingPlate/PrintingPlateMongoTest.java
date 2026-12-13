@@ -8,10 +8,12 @@ import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.infra.dal.manufacurer.ProductionPiece.ProductionPieceRepositoryImp;
 import com.mes.infra.dal.manufacurer.ProductionPiece.po.ProductionPiecePo;
 import com.mes.infra.dal.manufacurer.printingPlate.PrintingPlateRepositoryImp;
@@ -34,8 +36,10 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.math.BigDecimal;
 import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
@@ -75,7 +79,7 @@ class PrintingPlateMongoTest {
         indexes.ensureIndexes();
         ProductionPieceService pieceService = new ProductionPieceService();
         ReflectionTestUtils.setField(pieceService, "productionPieceRepository", pieces);
-        service = new AppPrintingPlateService(plates, pieceService);
+        service = new AppPrintingPlateService(plates, pieceService, results);
     }
 
     @AfterEach
@@ -134,6 +138,137 @@ class PrintingPlateMongoTest {
         service.startById("factory", "ok", null);
         assertThrows(IllegalArgumentException.class, () -> service.startById("factory", "ok", null));
         assertThrows(IllegalArgumentException.class, () -> service.completeById("other", "ok", null));
+    }
+
+    @Test
+    void gangingWaitsForTheLastFullBoardAndRetriesWithoutTransferringPiecesTwice() {
+        var layoutService = new TypesettingResultService(results, plates);
+        plates.add(plate("full-a", PrintingPlateStatus.WAITING));
+        plates.add(plate("assembly", PrintingPlateStatus.PENDING_GROUPING));
+        plates.add(plate("unrelated", PrintingPlateStatus.PENDING_GROUPING));
+        fullBoard("full-a", "order-a", "piece-a", TypesettingResultStatus.COMPLETED);
+        fullBoard("full-b", "order-b", "piece-b", TypesettingResultStatus.PENDING_FORME);
+        fullBoard("unrelated", "other", "other-piece", TypesettingResultStatus.COMPLETED);
+        result("remainder-a", List.of(cell("PRODUCTION_PIECE", "piece-a", 1)));
+        result("remainder-b", List.of(cell("PRODUCTION_PIECE", "piece-b", 1)));
+        result("assembly", List.of(cell("TYPESETTING", "remainder-a", 1), cell("TYPESETTING", "remainder-b", 1)));
+        var assembled = results.findById("assembly");
+        assembled.setGangedSections(List.of(gangedSection("remainder-a", "order-a"), gangedSection("remainder-b", "order-b")));
+        results.update(assembled);
+        pieces.add(pieceInTypesetting("piece-a", 4));
+        pieces.add(pieceInTypesetting("piece-b", 4));
+
+        service.groupAfterNormalizedForme(layoutService.findResultInfoById("assembly"));
+        assertNull(plates.findById("assembly").getGroupId());
+        assertEquals(PrintingPlateStatus.WAITING, plates.findById("full-a").getStatus());
+
+        plates.add(plate("full-b", PrintingPlateStatus.PENDING_GROUPING));
+        var fullB = results.findById("full-b");
+        fullB.setStatus(TypesettingResultStatus.COMPLETED);
+        results.update(fullB);
+        doAnswer(call -> {
+            assertEquals(Boolean.TRUE, call.callRealMethod());
+            return false;
+        }).doCallRealMethod().when(pieces).preparePlateQuantitiesForPrinting(eq("factory"), eq("assembly"), anyMap());
+
+        var lateCallback = layoutService.findResultInfoById("full-b");
+        assertThrows(IllegalStateException.class, () -> service.groupAfterNormalizedForme(lateCallback));
+        assertEquals(PrintingPlateStatus.PENDING_GROUPING, plates.findById("assembly").getStatus());
+        String reservedGroup = plates.findById("assembly").getGroupId();
+        assertNotNull(UUID.fromString(reservedGroup));
+
+        service.groupAfterNormalizedForme(lateCallback);
+        service.groupAfterNormalizedForme(layoutService.findResultInfoById("assembly"));
+        List<String> orderedIds = List.of("full-a", "full-b", "assembly");
+        for (int i = 0; i < orderedIds.size(); i++) {
+            var member = plates.findById(orderedIds.get(i));
+            assertEquals(reservedGroup, member.getGroupId());
+            assertEquals(i + 1, member.getGroupOrder());
+            assertEquals(PrintingPlateStatus.PRINTING, member.getStatus());
+        }
+        assertNull(plates.findById("unrelated").getGroupId());
+        for (String id : List.of("piece-a", "piece-b")) {
+            var piece = pieces.findById(id);
+            assertEquals(4, piece.getProcedureFlow().getNode(0).getPieceQuantity());
+            assertEquals(0, piece.getProcedureFlow().getNode(2).getPieceQuantity());
+            assertEquals(2, piece.getPrintPreparationIds().size());
+        }
+
+        service.startById("factory", "assembly", null);
+        service.completeById("factory", "assembly", null);
+        assertEquals(PrintingPlateStatus.COMPLETED, plates.findById("assembly").getStatus());
+        for (String id : List.of("piece-a", "piece-b")) {
+            var piece = pieces.findById(id);
+            assertEquals(2, piece.getProcedureFlow().getNode(0).getPieceQuantity());
+            assertEquals(2, piece.getProcedureFlow().getNode(1).getPieceQuantity());
+        }
+    }
+
+    @Test
+    void fullSingleBoardAndOrderWithoutRemainderAutomaticallyEnterPrinting() {
+        var layoutService = new TypesettingResultService(results, plates);
+        fullBoard("single", "single-order", "single-piece", TypesettingResultStatus.COMPLETED);
+        var single = results.findById("single");
+        single.setSingleBoard(true);
+        single.setTypesettingCells(List.of());
+        results.update(single);
+        plates.add(plate("single", PrintingPlateStatus.PENDING_GROUPING));
+
+        fullBoard("first", "multi-order", "first-piece", TypesettingResultStatus.COMPLETED);
+        fullBoard("last", "multi-order", "last-piece", TypesettingResultStatus.PENDING_FORME);
+        var first = results.findById("first");
+        first.setTypesettingCells(List.of());
+        results.update(first);
+        plates.add(plate("first", PrintingPlateStatus.PENDING_GROUPING));
+
+        service.groupAfterNormalizedForme(layoutService.findResultInfoById("single"));
+        assertNotNull(plates.findById("single").getGroupId());
+        assertEquals(1, plates.findById("single").getGroupOrder());
+        assertEquals(PrintingPlateStatus.PRINTING, plates.findById("single").getStatus());
+        service.groupAfterNormalizedForme(layoutService.findResultInfoById("first"));
+        assertNull(plates.findById("first").getGroupId());
+
+        var last = results.findById("last");
+        last.setTypesettingCells(List.of());
+        last.setStatus(TypesettingResultStatus.COMPLETED);
+        results.update(last);
+        plates.add(plate("last", PrintingPlateStatus.PENDING_GROUPING));
+        service.groupAfterNormalizedForme(layoutService.findResultInfoById("last"));
+
+        var firstPlate = plates.findById("first");
+        var lastPlate = plates.findById("last");
+        assertNotNull(firstPlate.getGroupId());
+        assertEquals(firstPlate.getGroupId(), lastPlate.getGroupId());
+        assertNotEquals(firstPlate.getGroupId(), plates.findById("single").getGroupId());
+        assertEquals(PrintingPlateStatus.PRINTING, firstPlate.getStatus());
+        assertEquals(PrintingPlateStatus.PRINTING, lastPlate.getStatus());
+    }
+
+    private void fullBoard(String id, String orderId, String pieceId, TypesettingResultStatus status) {
+        result(id, List.of(cell("PRODUCTION_PIECE", pieceId, 1)));
+        TypesettingResult board = results.findById(id);
+        board.setOrderId(orderId);
+        board.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
+        board.setBoardType(TypesettingResult.FULL_BOARD);
+        board.setStatus(status);
+        results.update(board);
+    }
+
+    private GangedFormeSection gangedSection(String id, String orderId) {
+        return new GangedFormeSection(id, "group-" + id, BigDecimal.ZERO, BigDecimal.valueOf(800), orderId, 7, "1/1");
+    }
+
+    private ProductionPiece pieceInTypesetting(String id, int quantity) {
+        ProductionPiece piece = piece(id, quantity);
+        var printing = piece.getProcedureFlow().getNode(0);
+        printing.setNodeName("打印中");
+        printing.setPieceQuantity(0);
+        var typesetting = new ProcedureFlowNode();
+        typesetting.setNodeId("NODE_TYPESETTING_IN_PROGRESS");
+        typesetting.setNodeName("排版中");
+        typesetting.setPieceQuantity(quantity);
+        piece.getProcedureFlow().setNodes(List.of(printing, piece.getProcedureFlow().getNode(1), typesetting));
+        return piece;
     }
 
     @Test

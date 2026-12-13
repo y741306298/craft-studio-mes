@@ -131,12 +131,20 @@ public class MongoIndexConfig {
     }
 
     private void ensureTypesettingIndexes() {
+        var results = mongoTemplate.indexOps("typesettingResult");
         // 一个来源残版只能被一条有效的拼版结果占用，即使不同请求同时选中它。
-        mongoTemplate.indexOps("typesettingResult").ensureIndex(new Index()
+        results.ensureIndex(new Index()
                 .on("gangedSections.sourceResultId", Sort.Direction.ASC).unique()
                 .partial(PartialIndexFilter.of(Criteria.where("gangedSections.sourceResultId").exists(true)
                         .and("deleteAt").is(null)))
                 .named("uk_active_ganged_source"));
+        results.ensureIndex(new Index().on("manufacturerMetaId", Sort.Direction.ASC)
+                .on("gangedSections.orderId", Sort.Direction.ASC).on("status", Sort.Direction.ASC)
+                .partial(PartialIndexFilter.of(Criteria.where("gangedSections.orderId").exists(true)))
+                .named("idx_ganged_result_order"));
+        results.ensureIndex(new Index().on("manufacturerMetaId", Sort.Direction.ASC)
+                .on("orderId", Sort.Direction.ASC).on("boardType", Sort.Direction.ASC)
+                .named("idx_typesetting_result_order_board"));
         mongoTemplate.indexOps("typesetting")
                 .ensureIndex(new Index()
                         .on("manufacturerMetaId", Sort.Direction.ASC)

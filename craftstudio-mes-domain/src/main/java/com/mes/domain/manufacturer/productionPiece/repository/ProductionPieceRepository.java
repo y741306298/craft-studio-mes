@@ -34,6 +34,8 @@ public interface ProductionPieceRepository extends BaseRepository<ProductionPiec
     /** Atomically transfers quantities between procedure nodes using conditional MongoDB updates. */
     long transferTypesettingQuantitiesToPrinting(Map<String, Integer> requiredQuantities);
 
+    boolean preparePlateQuantitiesForPrinting(String manufacturerId, String plateId, Map<String, Integer> quantities);
+
     /** Atomically reserves pending quantities for layout using conditional MongoDB updates. */
     long reservePendingTypesettingQuantities(Map<String, Integer> requiredQuantities);
 

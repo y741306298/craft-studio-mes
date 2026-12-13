@@ -1003,20 +1003,8 @@ public class ProductionPieceService {
         if (quantities.isEmpty()) {
             return;
         }
-        Map<String, ProductionPiece> byId = new HashMap<>();
-        for (ProductionPiece piece : productionPieceRepository.findForPrintCompletion(manufacturerId, quantities.keySet())) {
-            byId.put(piece.getId(), piece);
-            byId.put(piece.getProductionPieceId(), piece);
-        }
-        // 来源可能同时使用记录 ID 和业务 ID，先按工件记录合并。
-        Map<String, Integer> merged = new HashMap<>();
-        quantities.forEach((source, quantity) -> {
-            ProductionPiece piece = byId.get(source);
-            if (piece == null) {
-                throw new IllegalArgumentException("本厂生产工件不存在：" + source);
-            }
-            merged.merge(piece.getId(), quantity, Math::addExact);
-        });
+        Map<String, ProductionPiece> byId = findPrintingPieces(manufacturerId, quantities.keySet());
+        Map<String, Integer> merged = mergePrintingQuantities(byId, quantities);
         List<PrintedPieceTransfer> transfers = new ArrayList<>();
         merged.forEach((id, quantity) -> {
             ProductionPiece piece = byId.get(id);
@@ -1029,6 +1017,38 @@ public class ProductionPieceService {
         if (!transfers.isEmpty() && !productionPieceRepository.transferPrintedPieces(manufacturerId, completionId, transfers)) {
             throw new IllegalArgumentException("工件数量已变化，请重试打印完成");
         }
+    }
+
+    public void preparePlateForPrinting(String manufacturerId, String plateId, Map<String, Integer> quantities) {
+        if (quantities.isEmpty()) {
+            return;
+        }
+        Map<String, ProductionPiece> byId = findPrintingPieces(manufacturerId, quantities.keySet());
+        if (!productionPieceRepository.preparePlateQuantitiesForPrinting(manufacturerId, plateId,
+                mergePrintingQuantities(byId, quantities))) {
+            throw new IllegalStateException("工件排版中数量不足或已变化，未能进入待打印，印版：" + plateId);
+        }
+    }
+
+    private Map<String, ProductionPiece> findPrintingPieces(String manufacturerId, Collection<String> ids) {
+        Map<String, ProductionPiece> byId = new HashMap<>();
+        for (ProductionPiece piece : productionPieceRepository.findForPrintCompletion(manufacturerId, ids)) {
+            byId.put(piece.getId(), piece);
+            byId.put(piece.getProductionPieceId(), piece);
+        }
+        return byId;
+    }
+
+    private Map<String, Integer> mergePrintingQuantities(Map<String, ProductionPiece> byId, Map<String, Integer> quantities) {
+        Map<String, Integer> merged = new HashMap<>();
+        quantities.forEach((source, quantity) -> {
+            ProductionPiece piece = byId.get(source);
+            if (piece == null) {
+                throw new IllegalArgumentException("本厂生产工件不存在：" + source);
+            }
+            merged.merge(piece.getId(), quantity, Math::addExact);
+        });
+        return merged;
     }
 
     /**

@@ -16,6 +16,7 @@ import java.util.Map;
 @Data
 @EqualsAndHashCode(callSuper = true)
 public class TypesettingResult extends BaseEntity {
+    public static final String FULL_BOARD = "满版";
     public static final String REMAINDER_BOARD = "残版";
     public static final List<Integer> NORMALIZED_BOARD_HEIGHTS_MM = List.of(2400, 1800, 1600);
 

@@ -1,6 +1,7 @@
 package com.mes.infra.dal.manufacurer.typesettingResult;
 
 import com.mongodb.ReadPreference;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
@@ -44,6 +45,26 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
         Query query = new SoftDeleteQuery(Criteria.where(sourceField).in(sourceIds))
                 .withReadPreference(ReadPreference.primary());
         return Set.copyOf(mongoTemplate.findDistinct(query, sourceField, poClass(), String.class));
+    }
+
+    @Override
+    public List<TypesettingResult> findCompletedGangingForOrder(String manufacturerMetaId, String orderId) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("gangedSections.orderId").is(orderId).and("status").is(TypesettingResultStatus.COMPLETED.getCode()))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("gangedSections");
+        return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
+    }
+
+    @Override
+    public List<TypesettingResult> findNormalizedFullBoardsForOrders(String manufacturerMetaId, Collection<String> orderIds) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("orderId").in(orderIds).and("boardType").is(TypesettingResult.FULL_BOARD)
+                .and("layoutMode").is(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
+                .and("gangedSections.sourceResultId").exists(false))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("orderId").include("status");
+        return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
     }
 
     @Override

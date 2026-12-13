@@ -8,6 +8,7 @@ import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.graphics.ImgUtilClient;
 import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.graphics.RemoteImage;
+import com.mes.application.command.printingPlate.AppPrintingPlateService;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
@@ -70,6 +71,7 @@ class NormalizedFormeGenerationTest {
     @Mock private ImgUtilClient graphics;
     @Mock private AliCloudAuthService ossAuth;
     @Mock private AlgorithmCoreApiService algorithm;
+    @Mock private AppPrintingPlateService printingPlates;
     @InjectMocks private AppTypesettingService app;
 
     private final NormalizedFormeProperties formeProperties = new NormalizedFormeProperties();
@@ -367,6 +369,7 @@ class NormalizedFormeGenerationTest {
         app.handleNormalizedFormeCallback(response);
 
         verify(results).saveNormalizedPlate(board, expected, "task");
+        verify(printingPlates).groupAfterNormalizedForme(board);
         if (singleBoard || ganged) {
             verify(results, never()).hasPendingGanging(anyString(), anyString());
         }
@@ -385,5 +388,18 @@ class NormalizedFormeGenerationTest {
         FormeGenerationResponse.CallbackConfig callback = new FormeGenerationResponse.CallbackConfig();
         callback.setCallbackCustomValue(value);
         response.setCallbackConfig(callback);
+    }
+
+    @Test
+    void successfulCallbackCanResumeGroupingAfterTheLayoutWasAlreadyCompleted() {
+        board.setStatus(TypesettingResultStatus.COMPLETED.getCode());
+        var callback = new FormeGenerationResponse();
+        callback.setId("board#task");
+        callback.setStatus("success");
+
+        app.handleNormalizedFormeCallback(callback);
+
+        verify(printingPlates).groupAfterNormalizedForme(board);
+        verify(results, never()).saveNormalizedPlate(any(), any(), any());
     }
 }

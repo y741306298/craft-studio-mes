@@ -12,6 +12,7 @@ import com.mes.infra.dal.manufacurer.printingPlate.po.PrintingPlatePo;
 import com.mes.infra.dal.manufacurer.typesetting.po.TypesettingPo;
 import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
 import com.mes.infra.db.mongodb.SoftDeleteQuery;
+import com.mongodb.ReadPreference;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.BulkOperations;
@@ -19,6 +20,7 @@ import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
 import org.springframework.data.mongodb.core.aggregation.ConditionalOperators;
 import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Repository;
 
@@ -34,6 +36,8 @@ import java.util.UUID;
 @Repository
 public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate, PrintingPlatePo>
         implements PrintingPlateRepository {
+    private static final List<String> GANGING_READY = List.of(PrintingPlateStatus.WAITING.getCode(),
+            PrintingPlateStatus.PENDING_GROUPING.getCode());
 
     @Override
     public Class<PrintingPlatePo> poClass() {
@@ -80,6 +84,37 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
                         new Update().unset("groupId").unset("groupOrder").set("updateTime", new Date()), poClass());
             }
         }
+    }
+
+    @Override
+    public List<PrintingPlate> findForGangedGroup(String manufacturerMetaId, Collection<String> plateIds) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("_id").in(plateIds)).withReadPreference(ReadPreference.primary());
+        query.fields().include("typesettingId").include("status").include("groupId").include("leaveQuantity");
+        return mongoTemplate.find(query, poClass()).stream().map(PrintingPlatePo::toDO).toList();
+    }
+
+    @Override
+    public boolean reserveGangedGroup(String manufacturerMetaId, PrintingPlateGroup group) {
+        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
+        Date now = new Date();
+        List<String> ids = group.plateIds();
+        for (int i = 0; i < ids.size(); i++) {
+            Criteria candidate = Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("_id").is(ids.get(i))
+                    .orOperator(Criteria.where("groupId").is(group.groupId()),
+                            Criteria.where("groupId").is(null).and("status").in(GANGING_READY));
+            bulk.updateOne(new SoftDeleteQuery(candidate),
+                    new Update().set("groupId", group.groupId()).set("groupOrder", i + 1).set("updateTime", now));
+        }
+        // 部分写入可在回调重试时按同一个 groupId 继续，避免重复占用或划转工件。
+        return bulk.execute().getMatchedCount() == ids.size();
+    }
+
+    @Override
+    public void openGangedGroupForPrinting(String manufacturerMetaId, PrintingPlateGroup group) {
+        mongoTemplate.updateMulti(new SoftDeleteQuery(groupCriteria(manufacturerMetaId, group)
+                        .and("_id").in(group.plateIds()).and("status").in(GANGING_READY)),
+                new Update().set("status", PrintingPlateStatus.PRINTING.getCode()).set("updateTime", new Date()), poClass());
     }
 
     private Criteria groupable(String manufacturerMetaId) {

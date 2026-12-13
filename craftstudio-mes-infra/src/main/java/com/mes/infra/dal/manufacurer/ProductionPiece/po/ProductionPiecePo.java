@@ -22,6 +22,7 @@ import java.util.Map;
 @Document(collection = "productionPiece")
 public class ProductionPiecePo extends BasePO<ProductionPiece> {
     private List<String> printCompletionIds;
+    private List<String> printPreparationIds;
     private List<String> packagingAppliedJobIds;
     private Long packagingRevision;
 
@@ -73,6 +74,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         ProductionPiece piece = new ProductionPiece();
         piece.setId(getId());
         piece.setPrintCompletionIds(this.printCompletionIds);
+        piece.setPrintPreparationIds(this.printPreparationIds);
         piece.setPackagingAppliedJobIds(this.packagingAppliedJobIds);
         piece.setPackagingRevision(this.packagingRevision);
         piece.setCreateTime(getCreateTime());
@@ -131,6 +133,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         }
 
         this.printCompletionIds = _do.getPrintCompletionIds();
+        this.printPreparationIds = _do.getPrintPreparationIds();
         this.packagingAppliedJobIds = _do.getPackagingAppliedJobIds();
         this.packagingRevision = _do.getPackagingRevision();
         this.productionPieceId = _do.getProductionPieceId();

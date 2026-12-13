@@ -6,6 +6,7 @@ import com.mes.domain.manufacturer.productionPiece.entity.PrintedPieceTransfer;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.repository.ProductionPieceRepository;
 import com.mes.infra.base.BaseRepositoryImp;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.result.UpdateResult;
 import com.mes.infra.db.mongodb.SoftDeleteQuery;
 import com.mes.infra.dal.manufacurer.ProductionPiece.po.ProductionPiecePo;
@@ -158,6 +159,46 @@ public class ProductionPieceRepositoryImp extends BaseRepositoryImp<ProductionPi
         return new SoftDeleteQuery(Criteria.where("_id").is(id).andOperator(
                 Criteria.where("procedureFlow.nodes").elemMatch(quantity),
                 Criteria.where("procedureFlow.nodes").elemMatch(Criteria.where("nodeName").is("打印中"))));
+    }
+
+    @Override
+    public boolean preparePlateQuantitiesForPrinting(String manufacturerId, String plateId, Map<String, Integer> quantities) {
+        if (quantities.isEmpty()) {
+            return true;
+        }
+        Query pending = new SoftDeleteQuery(Criteria.where("manufacturerId").is(manufacturerId)
+                .and("_id").in(quantities.keySet()).and("printPreparationIds").ne(plateId))
+                .withReadPreference(ReadPreference.primary());
+        pending.fields().include("packagingRevision");
+        List<ProductionPiecePo> unprepared = mongoTemplate.find(pending, poClass());
+        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.ORDERED, poClass());
+        Date now = new Date();
+        for (ProductionPiecePo piece : unprepared) {
+            int required = quantities.get(piece.getId());
+            Long revision = piece.getPackagingRevision();
+            long nextRevision = revision == null ? 1L : revision + 1;
+            Query exhausting = unpreparedPlatePiece(quantityTransferQuery(piece.getId(), required, true), manufacturerId, plateId, revision);
+            Query partial = unpreparedPlatePiece(quantityTransferQuery(piece.getId(), required, false), manufacturerId, plateId, revision);
+            bulk.updateOne(exhausting, quantityTransferUpdate(required, now)
+                    .set("procedureFlow.nodes.$[typesettingNode].nodeStatus", NodeStatus.COMPLETED)
+                    .set("packagingRevision", nextRevision)
+                    .addToSet("printPreparationIds", plateId));
+            bulk.updateOne(partial, quantityTransferUpdate(required, now)
+                    .set("packagingRevision", nextRevision).addToSet("printPreparationIds", plateId));
+        }
+        if (!unprepared.isEmpty() && bulk.execute().getMatchedCount() == quantities.size()) {
+            return true;
+        }
+        // 已划转和本次成功划转的工件都应具有同一个印版标识。
+        Query prepared = new SoftDeleteQuery(Criteria.where("manufacturerId").is(manufacturerId)
+                .and("_id").in(quantities.keySet()).and("printPreparationIds").is(plateId))
+                .withReadPreference(ReadPreference.primary());
+        return mongoTemplate.count(prepared, poClass()) == quantities.size();
+    }
+
+    private Query unpreparedPlatePiece(Query query, String manufacturerId, String plateId, Long revision) {
+        return query.addCriteria(Criteria.where("manufacturerId").is(manufacturerId)
+                .and("printPreparationIds").ne(plateId).and("packagingRevision").is(revision));
     }
 
     private Update quantityTransferUpdate(int required, Date updateTime) {

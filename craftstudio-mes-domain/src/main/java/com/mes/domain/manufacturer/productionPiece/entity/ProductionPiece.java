@@ -21,6 +21,8 @@ import java.util.Map;
 public class ProductionPiece extends BaseEntity {
     @JsonIgnore
     private List<String> printCompletionIds;
+    /** 已从排版中划转到打印中的自动分组印版 ID。 */
+    private List<String> printPreparationIds;
     private List<String> packagingAppliedJobIds;
     private Long packagingRevision;
 

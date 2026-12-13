@@ -12,6 +12,10 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
 
     Set<String> findActiveGangedSourceIds(Collection<String> sourceIds);
 
+    List<TypesettingResult> findCompletedGangingForOrder(String manufacturerMetaId, String orderId);
+
+    List<TypesettingResult> findNormalizedFullBoardsForOrders(String manufacturerMetaId, Collection<String> orderIds);
+
     int assignParcelNumberIfMissing(String manufacturerMetaId, String id, int parcelNumber);
 
     boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String workflowId);

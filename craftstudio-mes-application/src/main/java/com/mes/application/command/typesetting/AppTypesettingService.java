@@ -10,6 +10,7 @@ import com.mes.application.command.api.resp.MaterialDevelopedSizeResponse;
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.api.req.NestingRequest;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
+import com.mes.application.command.printingPlate.AppPrintingPlateService;
 import com.mes.application.command.api.vo.CallbackConfig;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
@@ -140,6 +141,7 @@ import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.FULL_BOARD;
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.NORMALIZED_BOARD_HEIGHTS_MM;
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
 
@@ -174,7 +176,6 @@ public class AppTypesettingService {
     public static final String NORMALIZED_FORME_CALLBACK_PATH = "/api/manufacturerSide/test/callback/normalized_forme";
     private static final String FORME_CALLBACK_PATH = "/api/manufacturerSide/typesetting/callback/generate_forme";
     private static final String NORMALIZED_FORME_OPERATION = "FORME_OP:NORMALIZED";
-    private static final String FULL_BOARD = "满版";
     private static final String NESTING_CALLBACK_PATH = "/api/manufacturerSide/typesetting/callback/generate_nested_files";
     private static final int DEFAULT_CONTAINER_WIDTH_INSET_COVER_BOARD_PARTS_MM = 16;
     private static final int DEFAULT_CONTAINER_HEIGHT_INSET_COVER_BOARD_PARTS_MM = 40;
@@ -193,6 +194,8 @@ public class AppTypesettingService {
     private TypesettingService domainTypesettingService;
     @Autowired
     private TypesettingResultService typesettingResultService;
+    @Autowired
+    private AppPrintingPlateService appPrintingPlateService;
     @Autowired
     private GraphicsWorkflowService graphicsWorkflowService;
     @Autowired
@@ -4043,10 +4046,16 @@ public class AppTypesettingService {
             if (result == null || !workflowId.equals(result.getConfirmationWorkflowId())
                     || !TypesettingStatus.CONFIRM_IN_PROGRESS.getCode().equals(result.getStatus())
                     || !NORMALIZED_FORME_OPERATION.equals(result.getRemark())) {
+                if (result != null && TypesettingResultStatus.COMPLETED.getCode().equals(result.getStatus())
+                        && TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(result.getLayoutMode())
+                        && "success".equalsIgnoreCase(response.getStatus())) {
+                    appPrintingPlateService.groupAfterNormalizedForme(result);
+                }
                 log.info("忽略过期或已处理的规范化制版回调，resultId={}, graphicsTaskId={}", recordId, workflowId);
                 return;
             }
             if (typesettingResultService.completeExistingNormalizedPlate(recordId, workflowId)) {
+                appPrintingPlateService.groupAfterNormalizedForme(result);
                 log.info("已补齐规范化排版结果的完成状态，resultId={}, graphicsTaskId={}", recordId, workflowId);
                 return;
             }
@@ -4069,6 +4078,7 @@ public class AppTypesettingService {
             typesettingResultService.saveNormalizedPlate(result, status, workflowId);
             log.info("规范化制版回调已落库，orderId={}, typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}, plateStatus={}",
                     result.getOrderId(), result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId, status.getCode());
+            appPrintingPlateService.groupAfterNormalizedForme(result);
         } finally {
             releaseOperationLocks(lockKeys, lockToken);
         }

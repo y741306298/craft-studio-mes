@@ -11,22 +11,36 @@ import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.domain.base.repository.PagedResult;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class AppPrintingPlateService {
     private final PrintingPlateRepository plates;
     private final ProductionPieceService productionPieces;
+    private final TypesettingResultRepository layouts;
 
     public PagedResult<PrintingPlate> list(PrintingPlateListRequest request, String authenticatedManufacturerId) {
         String manufacturerId = manufacturer(request.manufacturerMetaId(), authenticatedManufacturerId);
@@ -74,6 +88,95 @@ public class AppPrintingPlateService {
         return group;
     }
 
+    /** 拼版制版回调和晚到的满版回调均可触发同一组。 */
+    public void groupAfterNormalizedForme(TypesettingResultInfo finished) {
+        String factory = finished.getManufacturerMetaId();
+        if (finished.getGangedSections() != null && !finished.getGangedSections().isEmpty()) {
+            groupGangedPlates(factory, finished.getId(), finished.getGangedSections());
+        } else if (TypesettingResult.FULL_BOARD.equals(finished.getBoardType())) {
+            if (Boolean.TRUE.equals(finished.getSingleBoard())) {
+                groupForPrinting(factory, "normalized-single:" + finished.getId(), List.of(finished.getId()), finished.getId());
+                return;
+            }
+            String orderId = finished.getOrderId();
+            if (StringUtils.isBlank(orderId)) {
+                return;
+            }
+            List<TypesettingResult> gangedBoards = layouts.findCompletedGangingForOrder(factory, orderId);
+            for (TypesettingResult ganged : gangedBoards) {
+                groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections());
+            }
+            if (gangedBoards.isEmpty() && !layouts.existsPendingGanging(factory, orderId)) {
+                groupOrderPlates(factory, Set.of(orderId), null,
+                        "normalized-order:" + factory + ":" + orderId);
+            }
+        }
+    }
+
+    private void groupGangedPlates(String factory, String gangedPlateId, List<GangedFormeSection> sections) {
+        Set<String> orders = sections.stream().map(GangedFormeSection::orderId)
+                .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
+        groupOrderPlates(factory, orders, gangedPlateId, "normalized-ganging:" + gangedPlateId);
+    }
+
+    private void groupOrderPlates(String factory, Set<String> orders, String gangedPlateId, String groupKey) {
+        List<TypesettingResult> fullBoards = layouts.findNormalizedFullBoardsForOrders(factory, orders);
+        if (fullBoards.stream().anyMatch(board -> board.getStatus() == TypesettingResultStatus.PENDING_FORME
+                || board.getStatus() == TypesettingResultStatus.CONFIRM_IN_PROGRESS)) {
+            return;
+        }
+
+        List<String> ids = new ArrayList<>(fullBoards.stream()
+                .sorted(Comparator.comparing(TypesettingResult::getOrderId).thenComparing(TypesettingResult::getId))
+                .map(TypesettingResult::getId).toList());
+        if (gangedPlateId != null) {
+            ids.add(gangedPlateId);
+        }
+        groupForPrinting(factory, groupKey, ids, gangedPlateId);
+    }
+
+    private void groupForPrinting(String factory, String groupKey, List<String> ids, String requiredPlateId) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        String groupId = UUID.nameUUIDFromBytes(groupKey.getBytes(StandardCharsets.UTF_8)).toString();
+        Map<String, PrintingPlate> byId = plates.findForGangedGroup(factory, ids).stream()
+                .collect(Collectors.toMap(PrintingPlate::getId, plate -> plate));
+        if (requiredPlateId != null && !canJoinGangedGroup(byId.get(requiredPlateId), groupId)) {
+            return;
+        }
+        List<PrintingPlate> members = ids.stream().map(byId::get).filter(plate -> canJoinGangedGroup(plate, groupId)).toList();
+        List<PrintingPlate> pending = members.stream().filter(this::readyForGangedPrinting).toList();
+        if (pending.isEmpty()) {
+            return;
+        }
+
+        PrintingPlateGroup group = new PrintingPlateGroup(groupId, members.stream().map(PrintingPlate::getId).toList());
+        if (!plates.reserveGangedGroup(factory, group)) {
+            throw new IllegalStateException("印版分组状态已变化，请重试制版回调：" + groupId);
+        }
+        for (PrintingPlate plate : pending) {
+            if (plate.getLeaveQuantity() == null || plate.getLeaveQuantity() <= 0) {
+                throw new IllegalStateException("印版待打印数量无效：" + plate.getId());
+            }
+            if (!PrintSource.isMirror(plate.getId(), plate.getTypesettingId())) {
+                productionPieces.preparePlateForPrinting(factory, plate.getId(),
+                        resolvePrintQuantities(factory, plate.getId(), plate.getLeaveQuantity()));
+            }
+        }
+        plates.openGangedGroupForPrinting(factory, group);
+        log.info("自动分组已进入待打印，manufacturerMetaId={}, groupId={}, plateIds={}", factory, groupId, group.plateIds());
+    }
+
+    private boolean canJoinGangedGroup(PrintingPlate plate, String groupId) {
+        return plate != null && (Objects.equals(groupId, plate.getGroupId())
+                || (plate.getGroupId() == null && readyForGangedPrinting(plate)));
+    }
+
+    private boolean readyForGangedPrinting(PrintingPlate plate) {
+        return plate.getStatus() == PrintingPlateStatus.WAITING || plate.getStatus() == PrintingPlateStatus.PENDING_GROUPING;
+    }
+
     public void startById(String manufacturerMetaId, String id, String authenticatedManufacturerId) {
         String manufacturerId = manufacturer(manufacturerMetaId, authenticatedManufacturerId);
         if (!plates.startPrinting(manufacturerId, plateId(id))) {
@@ -89,14 +192,19 @@ public class AppPrintingPlateService {
         }
         if (completion.leaveQuantity() > 0
                 && !PrintSource.isMirror(completion.plateId(), completion.typesettingId())) {
-            Map<String, PrintSource> sources = loadSources(manufacturerId, completion.plateId());
-            Map<String, Integer> quantities = new HashMap<>();
-            accumulate(completion.plateId(), completion.leaveQuantity(), sources, new HashSet<>(), quantities);
-            productionPieces.completePrinting(manufacturerId, completion.completionId(), quantities);
+            productionPieces.completePrinting(manufacturerId, completion.completionId(),
+                    resolvePrintQuantities(manufacturerId, completion.plateId(), completion.leaveQuantity()));
         }
         if (!plates.completePrinting(completion)) {
             throw new IllegalArgumentException("印版已发生变化，请刷新后重试");
         }
+    }
+
+    private Map<String, Integer> resolvePrintQuantities(String manufacturerId, String plateId, int copies) {
+        Map<String, PrintSource> sources = loadSources(manufacturerId, plateId);
+        Map<String, Integer> quantities = new HashMap<>();
+        accumulate(plateId, copies, sources, new HashSet<>(), quantities);
+        return quantities;
     }
 
     /** 按层批量加载；同一个子印版只读取一次，但每条引用都要计入实际用量。 */

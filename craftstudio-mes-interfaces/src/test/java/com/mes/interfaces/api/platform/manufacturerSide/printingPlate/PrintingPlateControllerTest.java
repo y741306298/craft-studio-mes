@@ -33,7 +33,7 @@ class PrintingPlateControllerTest {
 
     @BeforeEach
     void setUp() {
-        var controller = new PrintingPlateController(null, null, new AppPrintingPlateService(plates, pieces));
+        var controller = new PrintingPlateController(null, null, new AppPrintingPlateService(plates, pieces, null));
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new ApiControllerHandler()).build();
     }
 
