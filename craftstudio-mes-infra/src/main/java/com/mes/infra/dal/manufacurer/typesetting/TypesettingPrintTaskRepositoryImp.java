@@ -53,6 +53,23 @@ public class TypesettingPrintTaskRepositoryImp extends BaseRepositoryImp<Typeset
 
     private Criteria plateTasks(String manufacturerMetaId, List<String> plateIds, TypesettingPrintTaskType type) {
         Criteria match = Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("typesettingCode").in(plateIds);
+        return withDownloadFiles(match, type);
+    }
+
+    @Override
+    public List<TypesettingPrintTask> findPendingForDevice(String manufacturerMetaId, String deviceCode, boolean pltOnly) {
+        Criteria pending = Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("status").is(TypesettingPrintTaskStatus.PENDING.getCode()).and("deviceCode").is(deviceCode);
+        if (pltOnly) {
+            pending = withDownloadFiles(pending, TypesettingPrintTaskType.PLT);
+        }
+        // 领取会改变待领取集合，按设备一次读取，避免按偏移量翻页时漏掉任务。
+        Query query = new SoftDeleteQuery(pending).withReadPreference(ReadPreference.primary())
+                .with(Sort.by(Sort.Direction.DESC, "updateTime", "_id"));
+        return mongoTemplate.find(query, poClass()).stream().map(TypesettingPrintTaskPo::toDO).toList();
+    }
+
+    private Criteria withDownloadFiles(Criteria match, TypesettingPrintTaskType type) {
         String suffix = TypesettingPrintTaskType.PLT_SUFFIX + "$";
         Criteria file = Criteria.where("$regex").is("\\S");
         // 文件数组至少包含一个非空白地址，防止没有可下载文件的任务被标记为已领取。

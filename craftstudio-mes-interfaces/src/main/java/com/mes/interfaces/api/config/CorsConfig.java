@@ -40,6 +40,7 @@ public class CorsConfig implements WebMvcConfigurer {
                         "/api/manufacturerSide/deliveryPkg/pkgDetail",
                         "/api/manufacturerSide/**/callback/**",
                         "/api/manufacturerSide/deviceCfg/factory/task/claim",
+                        "/api/manufacturerSide/deviceCfg/factory/task/plt/claim",
                         "/api/manufacturerSide/deviceCfg/factory/task/download",
                         ALGORITHM_CORE_API_CALL_RECORD_QUERY_PATH
                 );

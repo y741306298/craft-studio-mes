@@ -14,6 +14,9 @@ public interface TypesettingPrintTaskRepository extends BaseRepository<Typesetti
     List<TypesettingPrintTask> claimForPlates(String manufacturerMetaId, List<String> plateIds,
                                               TypesettingPrintTaskType type);
 
+    /** 按工厂和剩余设备编号读取本次可领取的任务。 */
+    List<TypesettingPrintTask> findPendingForDevice(String manufacturerMetaId, String deviceCode, boolean pltOnly);
+
     /** 设备轮询只可更新仍待领取、且剩余设备列表未变化的任务。 */
     boolean updatePendingTargets(TypesettingPrintTask task, List<String> expectedDeviceCodes);
 

@@ -1,6 +1,5 @@
 package com.mes.interfaces.api.platform.manufacturerSide.manufacturer;
 
-import com.alibaba.fastjson.JSON;
 import com.mes.application.command.device.AppDeviceService;
 import com.mes.application.command.auth.AppLoginService;
 import com.mes.application.command.manufacturerMeta.AppManufacturerDeviceCfgService;
@@ -16,7 +15,6 @@ import com.mes.domain.manufacturer.device.entity.Device;
 import com.mes.domain.manufacturer.device.enums.DeviceType;
 import com.mes.domain.manufacturer.manufacturerMeta.entity.ManufacturerDeviceCfg;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
-import com.mes.interfaces.api.platform.manufacturerSide.order.OrderController;
 import com.piliofpala.craftstudio.shared.domain.base.repository.PagedQuery;
 import com.piliofpala.craftstudio.shared.domain.base.repository.PagedResult;
 import jakarta.validation.Valid;
@@ -209,10 +207,22 @@ public class ManufacturerDeviceCfgController {
     @PostMapping("/factory/task/claim")
     public ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> claimFactoryDownloadTasks(
             @Valid @RequestBody ManufacturerFactoryDownloadTaskRequest request) {
+        return claimDeviceTasks(request, false);
+    }
+
+    /** 仅领取当前绑定设备的 PLT 任务，保留打印任务。 */
+    @PostMapping("/factory/task/plt/claim")
+    public ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> claimFactoryPltTasks(
+            @Valid @RequestBody ManufacturerFactoryDownloadTaskRequest request) {
+        return claimDeviceTasks(request, true);
+    }
+
+    private ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> claimDeviceTasks(
+            ManufacturerFactoryDownloadTaskRequest request, boolean pltOnly) {
         List<TypesettingDownloadTaskData> tasks;
         try {
             tasks = appDeviceCfgService.listDownloadTasksByDeviceCfg(
-                    request.getMachine().getId(), request.getMachine().getVersion());
+                    request.getMachine().getId(), request.getMachine().getVersion(), pltOnly);
         } catch (IllegalStateException ex) {
             return ApiResponse.fail(ApiResponse.RepStatusCode.OutdatedMachineBind, ex.getMessage());
         }

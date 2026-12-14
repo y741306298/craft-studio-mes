@@ -27,6 +27,44 @@
 
 任务写入后，印版进入 `printing` 待打印，无需再调用 `/confirmPrint`。如果写入中断，重试制版回调会沿用已分配的设备并补齐缺失任务，已领取的任务保持原状态。
 
+## 按设备领取 PLT 任务
+
+两个 `ManufacturerDeviceCfgController` 均提供 PLT 专用轮询接口。切割设备只需下载 PLT 时，请将原 `/factory/task/claim` 调用切换到下表中的地址。原接口仍会领取该设备的全部待领取任务，包括打印和 PLT 任务。
+
+| 端 | 方法 | 完整路径 | 鉴权 |
+| --- | --- | --- | --- |
+| 制造商端 | POST | `/api/manufacturerSide/deviceCfg/factory/task/plt/claim` | 校验设备绑定信息，无需登录令牌 |
+| 配置端 | POST | `/api/configSide/deviceCfg/factory/task/plt/claim` | 校验设备绑定信息，并携带 `Authorization: Bearer <配置端登录令牌>` |
+
+两端使用相同的 JSON 请求体。`machine.id` 是工厂设备配置的主键，`machine.version` 是绑定接口返回的版本号。两者均为必填，无需传入 `groupId`。
+
+```json
+{
+  "machine": {
+    "id": "device-cfg-1",
+    "version": 1
+  }
+}
+```
+
+成功响应中的 `data` 示例
+
+```json
+[
+  {
+    "id": "plate-A",
+    "imamges": [],
+    "jsons": [],
+    "plts": ["a.plt", "a-reverse.plt"]
+  }
+]
+```
+
+- `id` 为印版主键。`plts` 只包含有效的 PLT 文件地址，按原顺序去重。沿用现有字段拼写 `imamges`，图片、标记和 JSON 均不下发。
+- 接口仅领取本厂分配给当前设备、`typesettingInfoId` 以 `_plt` 结尾且有可下载文件的待领取任务。打印任务的状态和待领取设备列表保持不变。
+- 同一条 PLT 任务分配给多台设备时，本次只移除当前设备。最后一台设备领取后，任务才变为已领取。当前设备再次轮询时不会重复领取。没有匹配任务时返回 `data: []`。
+- 设备不存在时，响应体的 `code` 为 `404`。已解绑或版本不匹配时，制造商端返回业务码 `409`，配置端返回业务码 `400`。
+
 ## 按组领取与重复下载
 
 以下四个接口使用路径前缀 `/api/manufacturerSide/deviceCfg/factory/task/group`。请求头携带 `Authorization: Bearer <登录令牌>`，工厂从登录信息获取。业务参数只需要 `groupId`。
@@ -106,3 +144,5 @@ POST 只返回本次成功领取的任务，将它们标为已领取并清空剩
 运行 `PrintingPlateControllerTest` 验证手动分组、分页和打印接口。运行 `AutomaticPrintTaskTest` 验证自动分组的等待条件、任务文件、设备分配和失败处理。
 
 `GroupDownloadTaskControllerTest` 验证四个接口的请求参数、组内顺序和文件分类。`GroupDownloadTaskRepositoryTest` 使用内存 MongoDB 验证工厂隔离、并发领取、重复下载和空文件任务的处理。
+
+`DevicePltClaimControllerTest` 验证两端的设备 PLT 领取、鉴权、绑定版本校验和原领取接口的兼容性。

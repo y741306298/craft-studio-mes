@@ -180,6 +180,10 @@ public class AppManufacturerDeviceCfgService {
     }
 
     public List<TypesettingDownloadTaskData> listDownloadTasksByDeviceCfg(String id, Integer version) {
+        return listDownloadTasksByDeviceCfg(id, version, false);
+    }
+
+    public List<TypesettingDownloadTaskData> listDownloadTasksByDeviceCfg(String id, Integer version, boolean pltOnly) {
         if (StringUtils.isBlank(id)) {
             throw new IllegalArgumentException("设备id不能为空");
         }
@@ -196,86 +200,57 @@ public class AppManufacturerDeviceCfgService {
             throw new IllegalStateException("该设备已经解绑，需要重新绑定");
         }
 
-        Map<String, Object> cfgFilters = new HashMap<String, Object>();
-        cfgFilters.put("manufacturerMetaId", cfg.getManufacturerMetaId());
-        cfgFilters.put("deviceCode", cfg.getDeviceCode());
-        List<ManufacturerDeviceCfg> matchedCfgList = manufacturerDeviceCfgRepository.filterList(1, 1, cfgFilters);
-        if (matchedCfgList == null || matchedCfgList.isEmpty()) {
-            return new ArrayList<TypesettingDownloadTaskData>();
+        String deviceCode = cfg.getDeviceCode();
+        if (StringUtils.isBlank(cfg.getManufacturerMetaId()) || StringUtils.isBlank(deviceCode)) {
+            return List.of();
         }
-
-        String currentDeviceInfoId = matchedCfgList.get(0).getDeviceInfoId();
-        String currentDeviceCode = matchedCfgList.get(0).getDeviceCode();
-        Map<String, Object> taskFilters = new HashMap<String, Object>();
-        taskFilters.put("status", TypesettingPrintTaskStatus.PENDING.getCode());
-        taskFilters.put("manufacturerMetaId", cfg.getManufacturerMetaId());
-        List<TypesettingDownloadTaskData> result = new ArrayList<TypesettingDownloadTaskData>();
-
-        int current = 1;
-        int size = 200;
-        while (true) {
-            List<TypesettingPrintTask> pageItems = typesettingPrintTaskRepository.filterList(current, size, taskFilters);
-            if (pageItems == null || pageItems.isEmpty()) {
-                break;
+        List<TypesettingDownloadTaskData> result = new ArrayList<>();
+        for (TypesettingPrintTask task : typesettingPrintTaskRepository.findPendingForDevice(
+                cfg.getManufacturerMetaId(), deviceCode, pltOnly)) {
+            TypesettingDownloadTaskData data = pltOnly ? pltDownload(task.getData()) : task.getData();
+            if (data == null) {
+                continue;
             }
-            for (TypesettingPrintTask task : pageItems) {
-                if (task == null) {
-                    continue;
-                }
-                List<String> targetDeviceCodes = task.getDeviceCode();
-                if (targetDeviceCodes == null || targetDeviceCodes.isEmpty() || !targetDeviceCodes.contains(currentDeviceCode)) {
-                    continue;
-                }
-                List<String> remainDeviceCodes = new ArrayList<String>(targetDeviceCodes);
-                remainDeviceCodes.removeIf(currentDeviceCode::equals);
-                task.setDeviceCode(remainDeviceCodes);
-
-                List<String> targetDeviceInfoIds = task.getDeviceInfoId();
-                List<String> remainDeviceInfoIds = targetDeviceInfoIds == null
-                        ? new ArrayList<String>()
-                        : new ArrayList<String>(targetDeviceInfoIds);
-                remainDeviceInfoIds.removeIf(currentDeviceInfoId::equals);
-                task.setDeviceInfoId(remainDeviceInfoIds);
-                if (remainDeviceCodes.isEmpty()) {
-                    task.setStatus(TypesettingPrintTaskStatus.CLAIMED.getCode());
-                } else {
-                    task.setStatus(TypesettingPrintTaskStatus.PENDING.getCode());
-                }
-                if (!typesettingPrintTaskRepository.updatePendingTargets(task, targetDeviceCodes)) {
-                    continue;
-                }
-                if (task.getData() != null) {
-                    if (StringUtils.isNotBlank(task.getTypesettingCode())) {
-                        task.getData().setId(task.getTypesettingCode());
-                    }
-                    result.add(task.getData());
-                }
+            List<String> targetCodes = task.getDeviceCode();
+            List<String> remainingCodes = new ArrayList<>(targetCodes);
+            remainingCodes.removeIf(deviceCode::equals);
+            List<String> remainingIds = task.getDeviceInfoId() == null
+                    ? new ArrayList<>() : new ArrayList<>(task.getDeviceInfoId());
+            if (cfg.getDeviceInfoId() != null) {
+                remainingIds.removeIf(cfg.getDeviceInfoId()::equals);
             }
-            if (pageItems.size() < size) {
-                break;
+            task.setDeviceCode(remainingCodes);
+            task.setDeviceInfoId(remainingIds);
+            if (remainingCodes.isEmpty()) {
+                task.setStatus(TypesettingPrintTaskStatus.CLAIMED.getCode());
             }
-            current++;
+            if (!typesettingPrintTaskRepository.updatePendingTargets(task, targetCodes)) {
+                continue;
+            }
+            if (StringUtils.isNotBlank(task.getTypesettingCode())) {
+                data.setId(task.getTypesettingCode());
+            }
+            result.add(data);
         }
         return result;
     }
 
-    private TypesettingDownloadTaskData copyDownloadTaskData(TypesettingDownloadTaskData source) {
-        TypesettingDownloadTaskData copy = new TypesettingDownloadTaskData();
-        copy.setId(source.getId());
-        copy.setImamges(copyStringList(source.getImamges()));
-        copy.setPlts(copyStringList(source.getPlts()));
-        copy.setJsons(copyStringList(source.getJsons()));
-        copy.setMarks(copyStringList(source.getMarks()));
-        copy.setDeviceInfoId(source.getDeviceInfoId());
-        copy.setDeviceInfoIds(copyStringList(source.getDeviceInfoIds()));
-        copy.setDeviceCodes(copyStringList(source.getDeviceCodes()));
-        return copy;
+    private TypesettingDownloadTaskData pltDownload(TypesettingDownloadTaskData source) {
+        if (source == null || source.getPlts() == null) {
+            return null;
+        }
+        List<String> files = source.getPlts().stream().filter(StringUtils::isNotBlank).distinct().toList();
+        if (files.isEmpty()) {
+            return null;
+        }
+        TypesettingDownloadTaskData data = new TypesettingDownloadTaskData();
+        data.setId(source.getId());
+        data.setPlts(files);
+        data.setImamges(List.of());
+        data.setJsons(List.of());
+        data.setMarks(List.of());
+        return data;
     }
-
-    private List<String> copyStringList(List<String> source) {
-        return source == null ? null : new ArrayList<String>(source);
-    }
-
 
     public TypesettingDownloadTaskData listDownloadTasksByTypesettingCode(String typesettingCode) {
         if (StringUtils.isBlank(typesettingCode)) {
