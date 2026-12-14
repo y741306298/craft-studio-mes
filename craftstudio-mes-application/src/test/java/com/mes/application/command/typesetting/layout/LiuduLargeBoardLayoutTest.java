@@ -39,26 +39,31 @@ class LiuduLargeBoardLayoutTest {
         FormeLayoutBuildResult result = build(context);
 
         assertEquals(20, result.getMargin().getTop());
-        assertEquals(21, result.getMargin().getLeft());
+        assertEquals(26, result.getMargin().getLeft());
         assertEquals(11, result.getMargin().getRight());
         assertEquals(0, result.getMargin().getBottom());
-        assertEquals(List.of(0, 90, 110, 410, 415, 430, 510), markYs(result, "asset-5x10", 0));
+        assertEquals(List.of(0, 90, 110, 410, 415, 430, 510), markYs(result, "asset-10x10", 0));
+        for (FormeGenerationRequest.Mark mark : result.getMarks()) {
+            if (mark.getPosition().getX() == 0) {
+                assertEquals(BigDecimal.TEN, mark.getSize().getWidth());
+                assertEquals(BigDecimal.TEN, mark.getSize().getHeight());
+            }
+        }
         List<Integer> bYs = List.of(80, 100, 580, 600, 670, 690, 710, 990, 995, 1010);
-        assertEquals(bYs, markYs(result, "asset-10x10", 11));
-        assertEquals(bYs, markYs(result, "asset-10x10", 801));
-        assertEquals(List.of(0), markYs(result, "asset-3x1020", 8));
-        assertEquals(List.of(0), markYs(result, "asset-1x1020", 811));
+        assertEquals(bYs, markYs(result, "asset-10x10", 16));
+        assertEquals(bYs, markYs(result, "asset-10x10", 806));
+        assertEquals(List.of(0), markYs(result, "asset-3x1020", 13));
+        assertEquals(List.of(0), markYs(result, "asset-1x1020", 816));
         assertEquals(29, result.getMarks().size());
         assertTrue(result.getAnchorPoints().isEmpty());
         assertNotNull(result.getOutputs().getJson());
         assertNotNull(result.getOutputs().getFormeSvg());
         assertNull(result.getOutputs().getPlt());
         assertEquals(Map.of("source", "source.png", "elementA", "asset-3x1020", "elementB", "asset-10x10",
-                "elementC", "asset-5x10", "elementD", "asset-1x1020"), context.getTypesettingInfo().getMarks());
+                "elementC", "asset-10x10", "elementD", "asset-1x1020"), context.getTypesettingInfo().getMarks());
 
         assertBlackPngRequested(3, 1020);
         assertBlackPngRequested(10, 10);
-        assertBlackPngRequested(5, 10);
         assertBlackPngRequested(1, 1020);
         verifyNoMoreInteractions(imgUtil);
     }
@@ -82,12 +87,12 @@ class LiuduLargeBoardLayoutTest {
 
         NestingRequest.Element piece = new NestingRequest.Element();
         rule.applyElementStyle(piece, false, false, false);
-        assertEquals(10, piece.getVMargin());
+        assertEquals(20, piece.getVMargin());
 
         NestingRequest.Element plate = new NestingRequest.Element();
         plate.setForme(true);
         rule.applyElementStyle(plate, true, true, true);
-        assertEquals(10, plate.getVMargin());
+        assertEquals(20, plate.getVMargin());
     }
 
     private FormeBuildContext context(String originalHeight, List<Double> gridYs) {

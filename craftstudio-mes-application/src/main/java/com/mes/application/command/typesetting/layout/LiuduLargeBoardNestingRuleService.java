@@ -6,7 +6,7 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class LiuduLargeBoardNestingRuleService implements NestingRequestRuleService {
-    private static final int VERTICAL_MARGIN_MM = 10;
+    private static final int VERTICAL_MARGIN_MM = 20;
 
     @Override
     public TypesettingLayoutMode supportMode() {

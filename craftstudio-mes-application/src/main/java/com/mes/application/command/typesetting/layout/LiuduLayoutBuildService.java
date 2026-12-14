@@ -19,18 +19,19 @@ import java.util.Set;
 @Service
 public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
     private static final int EXPAND_TOP_MM = 20;
-    private static final int EXPAND_LEFT_MM = 21;
     private static final int EXPAND_RIGHT_MM = 11;
 
+    // 左侧从外到内依次为 C、3 mm 间隙、A、B，B 紧贴原版左边。
+    private static final int BLOCK_SIZE_MM = 10;
     private static final int ELEMENT_A_WIDTH_MM = 3;
-    private static final int ELEMENT_A_X_MM = 8;
-    private static final int ELEMENT_B_WIDTH_MM = 10;
+    private static final int ELEMENT_A_X_MM = BLOCK_SIZE_MM + 3;
+    private static final int LEFT_B_X_MM = ELEMENT_A_X_MM + ELEMENT_A_WIDTH_MM;
+    private static final int EXPAND_LEFT_MM = LEFT_B_X_MM + BLOCK_SIZE_MM;
+
     private static final int ELEMENT_B_FIRST_OFFSET_Y_MM = 70;
     private static final int ELEMENT_B_SECOND_OFFSET_Y_MM = 90;
-    private static final int ELEMENT_C_WIDTH_MM = 5;
     private static final int ELEMENT_C_OFFSET_UP_MM = 510;
     private static final int ELEMENT_D_WIDTH_MM = 1;
-    private static final int BLOCK_HEIGHT_MM = 10;
     private static final int TOP_REFERENCE_Y_MM = 10;
 
     public LiuduLayoutBuildService(OssTagUploadService ossTagUploadService) {
@@ -50,7 +51,6 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
         double bottomY = expandedHeight.doubleValue();
         // 印版接口使用左上角原点和整数坐标，右侧标记向下取整以留在版面内。
         int svgRightX = EXPAND_LEFT_MM + context.getNestedWidth().setScale(0, RoundingMode.FLOOR).intValueExact();
-        int leftBX = EXPAND_LEFT_MM - ELEMENT_B_WIDTH_MM;
         int rightDX = svgRightX + EXPAND_RIGHT_MM - ELEMENT_D_WIDTH_MM;
 
         FormeLayoutBuildResult result = new FormeLayoutBuildResult();
@@ -64,8 +64,7 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
         String businessId = context.getBusinessId();
         String subDir = buildTagUploadSubDir(context);
         String elementA = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_A_WIDTH_MM, pngHeight), subDir);
-        String elementB = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_B_WIDTH_MM, BLOCK_HEIGHT_MM), subDir);
-        String elementC = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_C_WIDTH_MM, BLOCK_HEIGHT_MM), subDir);
+        String blackBlock = ossTagUploadService.uploadTagPng(businessId, createBlackPng(BLOCK_SIZE_MM, BLOCK_SIZE_MM), subDir);
         String elementD = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_D_WIDTH_MM, pngHeight), subDir);
 
         TypesettingInfo typesettingInfo = context.getTypesettingInfo();
@@ -82,12 +81,12 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
 
         List<FormeGenerationRequest.Mark> marks = new ArrayList<>();
         for (int y : elementCYs) {
-            marks.add(createMark(elementC, ELEMENT_C_WIDTH_MM, BLOCK_HEIGHT_MM, 0, y));
+            marks.add(createMark(blackBlock, BLOCK_SIZE_MM, BLOCK_SIZE_MM, 0, y));
         }
         marks.add(createFullHeightMark(elementA, ELEMENT_A_WIDTH_MM, expandedHeight, ELEMENT_A_X_MM));
         for (int y : elementBYs) {
-            marks.add(createMark(elementB, ELEMENT_B_WIDTH_MM, BLOCK_HEIGHT_MM, leftBX, y));
-            marks.add(createMark(elementB, ELEMENT_B_WIDTH_MM, BLOCK_HEIGHT_MM, svgRightX, y));
+            marks.add(createMark(blackBlock, BLOCK_SIZE_MM, BLOCK_SIZE_MM, LEFT_B_X_MM, y));
+            marks.add(createMark(blackBlock, BLOCK_SIZE_MM, BLOCK_SIZE_MM, svgRightX, y));
         }
         marks.add(createFullHeightMark(elementD, ELEMENT_D_WIDTH_MM, expandedHeight, rightDX));
 
@@ -97,8 +96,8 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
                 markFiles.putAll(typesettingInfo.getMarks());
             }
             markFiles.put("elementA", elementA);
-            markFiles.put("elementB", elementB);
-            markFiles.put("elementC", elementC);
+            markFiles.put("elementB", blackBlock);
+            markFiles.put("elementC", blackBlock);
             markFiles.put("elementD", elementD);
             typesettingInfo.setMarks(markFiles);
         }
@@ -124,7 +123,7 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
 
     private void addBlockY(Set<Integer> positions, double y, double bottomY) {
         long roundedY = Math.round(y);
-        if (y >= 0 && y + BLOCK_HEIGHT_MM <= bottomY && roundedY + BLOCK_HEIGHT_MM <= bottomY) {
+        if (y >= 0 && y + BLOCK_SIZE_MM <= bottomY && roundedY + BLOCK_SIZE_MM <= bottomY) {
             positions.add((int) roundedY);
         }
     }
