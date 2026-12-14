@@ -6,6 +6,7 @@ import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.mes.infra.base.BasePO;
@@ -29,6 +30,7 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private String typesettingId;
     private String orderId;
     private Integer parcelNumber;
+    private BoardParcel boardParcel;
     private List<GangedFormeSection> gangedSections;
     private Element element;
     private MaterialConfig materialConfig;

@@ -3,7 +3,10 @@ package com.mes.application.command.typesetting.layout;
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.graphics.RemoteImage;
+import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import org.apache.commons.lang3.StringUtils;
@@ -12,13 +15,21 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /** 规范化印版左侧标签条及算法输出配置。 */
 @Component
 public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildService {
     public static final int LABEL_WIDTH_MM = 20;
-    private static final String BOX_LABEL = "17号箱";
+    private final PackagingBoxService packagingBoxService;
+    private final TypesettingResultService results;
+
+    public NormalizedFormeLayoutBuildService(PackagingBoxService packagingBoxService, TypesettingResultService results) {
+        this.packagingBoxService = packagingBoxService;
+        this.results = results;
+    }
 
     @Override
     public TypesettingLayoutMode supportMode() {
@@ -31,8 +42,15 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         String normalPlt = context.getPlateNameSupplier().get();
         String reversePlt = context.getPlateNameBBSupplier().get();
         boolean multipleBoards = !"1/1".equals(resultInfo.getTemplateCode());
+        var parcel = resultInfo.getBoardParcel();
+        Integer position = 1;
+        if (hasBox(parcel) && parcel.fullCount() > 1) {
+            position = results.parcelBoardPositions(resultInfo.getManufacturerMetaId(), List.of(resultInfo.getOrderId()),
+                    List.of(resultInfo.getParcelNumber())).get(resultInfo.getId());
+        }
         FormeGenerationRequest.Mark mark = renderLabel(context,
-                labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode()),
+                labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),
+                        boxLabel(parcel, position, resultInfo.getManufacturerMetaId(), new HashMap<>())),
                 context.getNestedHeight(), 0, multipleBoards ? context.getQrDataUriGenerator().apply(normalPlt) : null);
         return buildLayout(context, normalPlt, reversePlt, List.of(mark));
     }
@@ -42,17 +60,57 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         String reversePlt = context.getPlateNameBBSupplier().get();
         GangedFormeSection top = sections.stream().min(Comparator.comparing(GangedFormeSection::topMm)).orElseThrow();
         String qrData = context.getQrDataUriGenerator().apply(normalPlt);
+        String manufacturerId = context.getTypesettingInfo().getManufacturerMetaId();
+        Map<String, String> names = new HashMap<>();
+        // 同箱仅一张残版时它一定排在最后。多张时一次取回各来源箱的顺序，不能按 SVG 分段顺序重排。
+        var multiple = sections.stream().filter(s -> hasBox(s.boardParcel()) && s.boardParcel().remainderCount() > 1)
+                .toList();
+        Map<String, Integer> positions = multiple.isEmpty() ? Map.of() : results.parcelBoardPositions(manufacturerId,
+                multiple.stream().map(GangedFormeSection::orderId).distinct().toList(),
+                multiple.stream().map(GangedFormeSection::parcelNumber).distinct().toList());
         // 制版算法的 position 使用整数毫米，标签尺寸保留 SVG 分组的实际高度。
         List<FormeGenerationRequest.Mark> marks = sections.stream()
-                .map(section -> renderLabel(context, labelText(section.parcelNumber(), section.orderId(), section.templateCode()),
-                        section.heightMm(), section.topMm().setScale(0, RoundingMode.HALF_UP).intValueExact(),
-                        section == top ? qrData : null))
+                .map(section -> {
+                    var parcel = section.boardParcel();
+                    Integer position = positions.get(section.sourceResultId());
+                    if (parcel != null && parcel.remainderCount() == 1) {
+                        position = parcel.boardCount();
+                    }
+                    String text = labelText(section.parcelNumber(), section.orderId(), section.templateCode(),
+                            boxLabel(parcel, position, manufacturerId, names));
+                    return renderLabel(context, text, section.heightMm(),
+                            section.topMm().setScale(0, RoundingMode.HALF_UP).intValueExact(), section == top ? qrData : null);
+                })
                 .toList();
         return buildLayout(context, normalPlt, reversePlt, marks);
     }
 
-    private String labelText(Integer parcelNumber, String orderId, String templateCode) {
-        return "%s  %s  %s  %s".formatted(parcelNumber, BOX_LABEL, orderId, StringUtils.trimToEmpty(templateCode)).stripTrailing();
+    private static boolean hasBox(BoardParcel parcel) {
+        return parcel != null && StringUtils.isNotBlank(parcel.packagingBoxId());
+    }
+
+    private String boxLabel(BoardParcel parcel, Integer position, String manufacturerId, Map<String, String> names) {
+        // 纯残版和历史记录可能没有箱规，保留其余标签内容。
+        if (!hasBox(parcel)) {
+            return "";
+        }
+        if (position == null || position < 1 || position > parcel.boardCount()) {
+            throw new IllegalStateException("无法确定箱内印版序号，箱序：" + parcel.boxIndex());
+        }
+        String name = names.computeIfAbsent(parcel.packagingBoxId(), id -> {
+            var box = packagingBoxService.findById(id);
+            if (StringUtils.isBlank(manufacturerId) || !manufacturerId.equals(box.getManufacturerId())
+                    || StringUtils.isBlank(box.getBoxName())) {
+                throw new IllegalArgumentException("包装箱不属于本厂或缺少箱名：" + id);
+            }
+            return box.getBoxName();
+        });
+        return name + " " + position + "/" + parcel.boardCount();
+    }
+
+    private String labelText(Integer parcelNumber, String orderId, String templateCode, String boxName) {
+        String box = boxName.isEmpty() ? "" : boxName + "  ";
+        return "%s  %s%s  %s".formatted(parcelNumber, box, orderId, StringUtils.trimToEmpty(templateCode)).stripTrailing();
     }
 
     private FormeGenerationRequest.Mark renderLabel(FormeBuildContext context, String text, BigDecimal height,

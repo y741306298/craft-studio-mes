@@ -77,8 +77,10 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
@@ -191,6 +193,8 @@ public class AppTypesettingService {
     private TypesettingService domainTypesettingService;
     @Autowired
     private TypesettingResultService typesettingResultService;
+    @Autowired
+    private PackagingBoxService packagingBoxService;
     @Autowired
     private AppPrintingPlateService appPrintingPlateService;
     @Autowired
@@ -1375,7 +1379,7 @@ public class AppTypesettingService {
         request.setOrderId(orderId.trim());
         request.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
         request.setTypesettingCells(cells);
-        request.setContainers(Stream.of(1200, 1000)
+        request.setContainers(BoardPacking.WIDTHS_MM.stream()
                 .flatMap(width -> NORMALIZED_BOARD_HEIGHTS_MM.stream()
                         .map(height -> new LayoutConfirmRequest.ContainerInfo(width, height)))
                 .toList());
@@ -3881,7 +3885,7 @@ public class AppTypesettingService {
                     () -> typesettingSequencePoolService.nextSequence(
                             manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER));
             sections.add(new GangedFormeSection(source.getId(), section.getSvgGroupId(), section.getTopMm(),
-                    section.getHeightMm(), source.getOrderId(), parcelNumber, source.getTemplateCode()));
+                    section.getHeightMm(), source.getOrderId(), parcelNumber, source.getTemplateCode(), source.getBoardParcel()));
             TypesettingSourceCell cell = new TypesettingSourceCell();
             cell.setSourceType(TypesettingSourceType.TYPESETTING.getCode());
             cell.setSourceId(source.getId());
@@ -5307,8 +5311,6 @@ public class AppTypesettingService {
                         taskHaveBlood = true;
                     }
                 }
-                Integer parcelNumber = autoLayout && normalizedBoards.stream().anyMatch(board -> FULL_BOARD.equals(board.type()))
-                        ? resolveNormalizedParcelNumber(typesettingInfos, baseTypesettingInfo.getManufacturerMetaId()) : null;
                 for (int i = 0; i < total; i++) {
                     NestingResponse.Result callbackResult = results.get(i);
                     List<TypesettingSourceCell> usedCells = usedCellsByResult.get(i);
@@ -5355,7 +5357,6 @@ public class AppTypesettingService {
                     if (autoLayout && result instanceof TypesettingResultInfo resultInfo) {
                         TypesettingResultInfo orderLayout = (TypesettingResultInfo) baseTypesettingInfo;
                         resultInfo.setOrderId(orderLayout.getOrderId());
-                        resultInfo.setParcelNumber(parcelNumber);
                         resultInfo.setManufacturerMetaId(orderLayout.getManufacturerMetaId());
                         resultInfo.setIsUrgent(orderLayout.getIsUrgent());
                         resultInfo.setMarks(orderLayout.getMarks());
@@ -5382,7 +5383,12 @@ public class AppTypesettingService {
                     }
                 }
                 if (autoLayout) {
-                    NormalizedBackSlot.plan(autoLayoutBoards);
+                    String manufacturerMetaId = baseTypesettingInfo.getManufacturerMetaId();
+                    NormalizedBoardPacking.assign(autoLayoutBoards, typesettingInfos,
+                            () -> typesettingSequencePoolService.nextSequence(
+                                    manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER),
+                            parcel -> packagingBoxService.requireIdBySize(manufacturerMetaId,
+                                    parcel.lengthMm(), parcel.widthMm(), parcel.heightMm()));
                     savingAutoLayoutBatch = true;
                     persistAutoLayoutBoards(typesettingInfos, autoLayoutBoards);
                 }
@@ -5434,13 +5440,6 @@ public class AppTypesettingService {
         log.info("规范化排版板型已落库，typesettingId={}, templateCode={}, boardType={}, height={}, status={}",
                 board.getTypesettingId(), board.getTemplateCode(), board.getBoardType(),
                 board.getElement().getHeight(), board.getStatus());
-    }
-
-    private int resolveNormalizedParcelNumber(List<TypesettingInfo> existing, String manufacturerMetaId) {
-        return existing.stream().filter(TypesettingResultInfo.class::isInstance).map(TypesettingResultInfo.class::cast)
-                .map(TypesettingResultInfo::getParcelNumber).filter(Objects::nonNull).findFirst()
-                .orElseGet(() -> typesettingSequencePoolService.nextSequence(
-                        manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER));
     }
 
     private void submitNormalizedFormeJobs(Collection<? extends TypesettingInfo> boards) {

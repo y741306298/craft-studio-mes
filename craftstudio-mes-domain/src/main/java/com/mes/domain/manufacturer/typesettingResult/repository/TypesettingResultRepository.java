@@ -20,6 +20,10 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
 
     List<TypesettingResult> findNormalizedFullBoardsForOrders(String manufacturerMetaId, Collection<String> orderIds);
 
+    /** 只投影箱内印版排序需要的字段，排除合拼产生的整张印版。 */
+    List<TypesettingResult> findParcelMembers(String manufacturerMetaId, Collection<String> orderIds,
+                                              Collection<Integer> parcelNumbers);
+
     int assignParcelNumberIfMissing(String manufacturerMetaId, String id, int parcelNumber);
 
     boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String workflowId);

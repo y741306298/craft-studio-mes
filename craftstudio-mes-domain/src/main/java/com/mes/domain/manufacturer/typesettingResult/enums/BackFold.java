@@ -6,7 +6,32 @@ import java.util.List;
 
 /** 自动排版的折叠方案，开背位置以来源板上边缘为原点，单位为 mm。 */
 public enum BackFold {
-    NONE, TWO, THREE, FOUR;
+    NONE(1), TWO(2), THREE(3), FOUR(4);
+
+    public static final int THICKNESS_MM = 5;
+    private static final BigDecimal DEPTH = BigDecimal.valueOf(THICKNESS_MM);
+    private final int layers;
+
+    BackFold(int layers) {
+        this.layers = layers;
+    }
+
+    public int layers() {
+        return layers;
+    }
+
+    /** 只有装箱时才向上取整，开背坐标仍按原始精度计算。 */
+    public int foldedLengthMm(BigDecimal height) {
+        return usableHeight(height).divide(BigDecimal.valueOf(layers), 0, RoundingMode.CEILING).intValueExact();
+    }
+
+    private BigDecimal usableHeight(BigDecimal height) {
+        int allowance = Math.max(0, layers - 2) * THICKNESS_MM;
+        if (height == null || height.compareTo(BigDecimal.valueOf(allowance)) <= 0) {
+            throw new IllegalArgumentException("原板高度不足以折叠：" + height + "，折法：" + this);
+        }
+        return height.subtract(BigDecimal.valueOf(allowance));
+    }
 
     private record Rule(int maxHeightMm, BackFold full, BackFold remainder) {
     }
@@ -18,6 +43,7 @@ public enum BackFold {
             new Rule(1600, THREE, TWO),
             new Rule(1800, FOUR, THREE));
 
+    /** 仅恢复未记录折法的历史满版。新满版随整单装箱计算。 */
     public static BackFold forFullBoard(BigDecimal remainderHeight) {
         return remainderHeight == null ? TWO : ruleFor(remainderHeight).full();
     }
@@ -38,33 +64,21 @@ public enum BackFold {
         throw new IllegalArgumentException("多张排版的残版高度超出开背规则：" + height);
     }
 
-    public List<BigDecimal> slotOffsetsMm(BigDecimal height, BigDecimal thickness) {
+    public List<BigDecimal> slotOffsetsMm(BigDecimal height) {
         if (this == NONE) {
             return List.of();
         }
-        if (height == null || height.signum() <= 0) {
-            throw new IllegalArgumentException("开背缺少有效的原板高度");
-        }
+        BigDecimal usable = usableHeight(height);
         if (this == TWO) {
-            return List.of(height.divide(BigDecimal.TWO));
-        }
-        if (thickness == null || thickness.signum() <= 0 || thickness.multiply(BigDecimal.TWO).compareTo(height) >= 0) {
-            throw new IllegalArgumentException("开背缺少有效的材料厚度 materialConfig.usageSize3D.depth");
+            return List.of(usable.divide(BigDecimal.TWO));
         }
         if (this == THREE) {
-            BigDecimal first = thirdOf(height.subtract(thickness));
-            // 第二道线按 (h - 3 mm) / 3 + d，第一道线按 (h - d) / 3。
-            BigDecimal second = thirdOf(height.subtract(BigDecimal.valueOf(3))).add(thickness);
-            return List.of(first, second, height.subtract(first));
+            BigDecimal first = usable.divide(BigDecimal.valueOf(3), 6, RoundingMode.HALF_UP);
+            return List.of(first, first.add(DEPTH), height.subtract(first));
         }
-        BigDecimal twiceThickness = thickness.multiply(BigDecimal.TWO);
-        BigDecimal first = height.subtract(twiceThickness).divide(BigDecimal.valueOf(4));
+        BigDecimal first = usable.divide(BigDecimal.valueOf(4));
         BigDecimal second = first.multiply(BigDecimal.TWO);
-        BigDecimal third = second.add(twiceThickness);
+        BigDecimal third = second.add(DEPTH.multiply(BigDecimal.TWO));
         return List.of(first, second, third, third.add(first));
-    }
-
-    private static BigDecimal thirdOf(BigDecimal length) {
-        return length.divide(BigDecimal.valueOf(3), 6, RoundingMode.HALF_UP);
     }
 }

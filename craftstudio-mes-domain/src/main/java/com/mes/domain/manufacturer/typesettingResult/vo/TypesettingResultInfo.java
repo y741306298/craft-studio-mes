@@ -26,5 +26,8 @@ public class TypesettingResultInfo extends TypesettingInfo {
     private Integer parcelNumber;
     @Getter
     @Setter
+    private BoardParcel boardParcel;
+    @Getter
+    @Setter
     private List<GangedFormeSection> gangedSections;
 }

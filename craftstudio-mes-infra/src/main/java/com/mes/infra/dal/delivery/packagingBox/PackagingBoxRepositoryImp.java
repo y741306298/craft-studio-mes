@@ -41,6 +41,22 @@ public class PackagingBoxRepositoryImp extends BaseRepositoryImp<PackagingBox, P
     }
 
     @Override
+    public List<String> findActiveIdsBySize(String manufacturerId, int lengthMm, int widthMm, int heightMm) {
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("manufacturerId").is(manufacturerId)
+                .and("boxLength").regex(mmPattern(lengthMm))
+                .and("boxWidth").regex(mmPattern(widthMm))
+                .and("height").regex(mmPattern(heightMm)));
+        query.fields().include("_id");
+        query.limit(2);
+        return mongoTemplate.find(query, poClass()).stream().map(PackagingBoxPo::getId).toList();
+    }
+
+    private static String mmPattern(int mm) {
+        // PO 按字符串保存 BigDecimal，兼容接口录入的 600.0 和脚本写入的 600。
+        return "^" + mm + "(?:\\.0+)?$";
+    }
+
+    @Override
     public boolean updateActive(PackagingBox box, PackagingBox existing) {
         SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("_id").is(box.getId()));
         Update update = new Update()

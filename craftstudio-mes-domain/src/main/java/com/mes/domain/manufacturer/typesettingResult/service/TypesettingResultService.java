@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.IntSupplier;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -63,6 +64,31 @@ public class TypesettingResultService {
             }
             return toInfo(board, null);
         }).toList();
+    }
+
+    /** 与自动打印分组一致，同箱满版按印版主键升序，拼版中的残版随后按来源主键编号。 */
+    public Map<String, Integer> parcelBoardPositions(String manufacturerMetaId, Collection<String> orderIds,
+                                                    Collection<Integer> parcelNumbers) {
+        record BoxGroup(String orderId, String batchId, int parcelNumber, int boxIndex, String boardType) {}
+        var groups = resultRepository.findParcelMembers(manufacturerMetaId, orderIds, parcelNumbers).stream()
+                .sorted(Comparator.comparing(TypesettingResult::getId))
+                .collect(Collectors.groupingBy(board -> new BoxGroup(board.getOrderId(), board.getTypesettingId(),
+                        board.getParcelNumber(), board.getBoardParcel().boxIndex(), board.getBoardType())));
+        Map<String, Integer> positions = new HashMap<>();
+        for (var boards : groups.values()) {
+            var first = boards.getFirst();
+            var parcel = first.getBoardParcel();
+            boolean remainder = TypesettingResult.REMAINDER_BOARD.equals(first.getBoardType());
+            // 同类来源板缺失时，补打不能将后面的板提前编号。残版的起始位置以装箱时的满版数为准。
+            if (boards.size() != (remainder ? parcel.remainderCount() : parcel.fullCount())) {
+                continue;
+            }
+            int position = remainder ? parcel.fullCount() : 0;
+            for (var board : boards) {
+                positions.put(board.getId(), ++position);
+            }
+        }
+        return positions;
     }
 
     public int resolveGangingParcelNumber(TypesettingResultInfo source, IntSupplier nextParcelNumber) {

@@ -1,0 +1,242 @@
+package com.mes.application.command.typesetting;
+
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachining;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
+import com.mes.infra.base.BasePO;
+import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.BeanUtils;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.FULL_BOARD;
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
+import static com.mes.domain.manufacturer.typesettingResult.enums.BackFold.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class BoardPackingTest {
+    @Test
+    void allStandardSizesAndCounts() {
+        // 宽、原高、多张折数、标准箱长、单箱上限、单张四折标准箱长。
+        int[][] cases = {{1000,1600,2,800,20,400}, {1000,1800,2,900,10,450}, {1000,2400,3,800,13,600},
+                {1200,1600,3,535,17,400}, {1200,1800,3,600,13,450}, {1200,2400,4,600,10,600}};
+        for (int[] c : cases) {
+            for (int n = 1; n <= 100; n++) {
+                var boards = full(c[0], c[1], n);
+                var boxes = pack(boards);
+                assertEquals(Math.ceilDiv(n, c[4]), boxes.size());
+                assertEquals(n == 1 ? c[5] : c[3], boxes.getFirst().lengthMm());
+                int expected = n == 1 ? 4 : c[2];
+                assertTrue(boards.stream().allMatch(b -> b.getBackFold().layers() == expected));
+            }
+        }
+    }
+
+    @Test
+    void fillFirstAndBorrowButNeverUseThreeBoxHeights() {
+        assertEquals(List.of(9, 2), fullCounts(11));
+        assertEquals(List.of(10, 2), fullCounts(12));
+        assertEquals(List.of(10, 10), fullCounts(20));
+        assertEquals(List.of(9, 9, 3), fullCounts(21));
+    }
+
+    private List<Integer> fullCounts(int n) {
+        return pack(full(1000, 1800, n)).stream().map(BoardParcel::fullCount).toList();
+    }
+
+    @Test
+    void wholeRemaindersAndFullBoardsShareAtMostTwoHeights() {
+        var boards = full(1000, 1800, 21);
+        boards.add(remainder(1000, "500"));
+        // 43 层不能拆成 19 + 19 + 5，只有一张奇数层的残版。
+        assertEquals(List.of(95, 60, 60), pack(boards).stream().map(BoardParcel::heightMm).toList());
+        boards.add(remainder(1000, "1000"));
+        boards.add(remainder(1000, "1700"));
+        assertEquals(List.of(100, 100, 40), pack(boards).stream().map(BoardParcel::heightMm).toList());
+        assertEquals(List.of(NONE, TWO, THREE), boards.subList(21, 24).stream()
+                .map(TypesettingResultInfo::getBackFold).toList());
+    }
+
+    @Test
+    void remainderUsesActualOriginalHeightAndCeiling() {
+        // 满版折后 598；残版 598 不折、598.001 二折、1196.001 三折，三张分别计厚。
+        var boards = full(1200, 2400, 1);
+        boards.add(remainder(1200, "598"));
+        boards.add(remainder(1200, "598.001"));
+        boards.add(remainder(1200, "1196.001"));
+        assertEquals(List.of(new BoardParcel(1, 1, 600, 1200, 50, 1, 3, "id-50")), pack(boards));
+        assertEquals(List.of(FOUR, NONE, TWO, THREE), boards.stream().map(TypesettingResultInfo::getBackFold).toList());
+        var small = full(1200, 1600, 2);
+        small.add(remainder(1000, "1700"));
+        assertEquals(50, pack(small).getFirst().heightMm());
+        assertEquals(FOUR, small.getLast().getBackFold());
+    }
+
+    @Test
+    void onlyOneFullBoardCanShareTheRequiredFourLayersWithRemainders() {
+        var two = full(1000, 1600, 1);
+        two.add(remainder(1000, "500"));
+        assertEquals(20, pack(two).getFirst().heightMm());
+        assertEquals(TWO, two.getFirst().getBackFold());
+        assertEquals(TWO, two.getLast().getBackFold());
+
+        var three = full(1000, 2400, 1);
+        three.addFirst(remainder(1000, "700"));
+        assertEquals(20, pack(three).getFirst().heightMm());
+        assertEquals(NONE, three.getFirst().getBackFold());
+        assertEquals(THREE, three.getLast().getBackFold());
+    }
+
+    @Test
+    void remainderCanForceAnotherBoxAndFillAvailableSpaceInFirstBox() {
+        var boards = full(1200, 2400, 10);
+        boards.add(remainder(1200, "700"));
+        assertEquals(List.of(new BoardParcel(1, 2, 600, 1200, 190, 9, 1, "id-190"),
+                new BoardParcel(2, 2, 600, 1200, 20, 1, 0, "id-20")), pack(boards));
+        assertEquals(1, boards.getLast().getParcelNumber());
+    }
+
+    @Test
+    void tailParcelSurvivesRetryAndGanging() {
+        var boards = full(1200, 2400, 11);
+        var tail = remainder(1200, "700");
+        boards.add(tail);
+        assertEquals(List.of(new BoardParcel(1, 2, 600, 1200, 200, 10, 0, "id-200"),
+                new BoardParcel(2, 2, 600, 1200, 30, 1, 1, "id-30")), pack(boards));
+        assertEquals(2, tail.getParcelNumber());
+        var retry = full(1200, 2400, 11);
+        retry.add(remainder(1200, "700"));
+        NormalizedBoardPacking.assign(retry, List.of(tail, boards.get(3)), () -> fail("重试不应重新领号"),
+                p -> "id-" + p.heightMm());
+        assertEquals(1, retry.getFirst().getParcelNumber());
+        assertEquals(2, retry.getLast().getParcelNumber());
+        assertEquals("id-30", retry.getLast().getBoardParcel().packagingBoxId());
+
+        var entity = new TypesettingResult();
+        BeanUtils.copyProperties(tail, entity);
+        var stored = BasePO.fromDO(entity, TypesettingResultPo.class).toDO();
+        assertEquals(tail.getBoardParcel(), stored.getBoardParcel());
+        assertEquals(TWO, stored.getBackFold());
+        var section = new GangedFormeSection(tail.getId(), "g", new BigDecimal("800.003"),
+                BigDecimal.valueOf(680), "order", stored.getParcelNumber(), "12/12", stored.getBoardParcel());
+        var slots = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section), List.of(tail));
+        var line = slots.getItems().getLast().getParams().getFirst().getLines().getFirst();
+        assertEquals(new BigDecimal("1150.003"), line.getStart().getY());
+        assertEquals(BigDecimal.valueOf(1200), line.getEnd().getX());
+    }
+
+    @Test
+    void rejectsMixedFullSizesAndExcessWidthBeforeIssuingNumbers() {
+        var boards = full(1000, 1600, 1);
+        boards.add(remainder(1200, "500"));
+        assertThrows(IllegalArgumentException.class, () -> NormalizedBoardPacking.assign(
+                boards, List.of(), () -> fail(), p -> fail()));
+        boards.set(1, full(1000, 1800, 1).getFirst());
+        assertThrows(IllegalArgumentException.class, () -> pack(boards));
+        assertThrows(IllegalArgumentException.class, () -> pack(full(1100, 1600, 2)));
+        assertThrows(IllegalArgumentException.class, () -> pack(full(1000, 1700, 1)));
+    }
+
+    @Test
+    void noMaterialConfigNeededAndNoRoundingUpOfSlots() {
+        assertEquals(List.of(new BigDecimal("798.333333"), new BigDecimal("803.333333"),
+                new BigDecimal("1601.666667")), THREE.slotOffsetsMm(BigDecimal.valueOf(2400)));
+        var board = full(1200, 2400, 1).getFirst();
+        pack(List.of(board));
+        var slots = NormalizedBackSlot.full(new GlobalMachining(), board);
+        var lines = slots.getItems().getFirst().getParams().getFirst().getLines();
+        assertEquals(List.of(597.5,1195.0,1205.0,1802.5),
+                lines.stream().map(l -> l.getStart().getY().doubleValue()).toList());
+    }
+
+    @Test
+    void remainderOnlyStillGetsItsNumberAtGangingTime() {
+        var board = remainder(1000, "1400");
+        NormalizedBoardPacking.assign(List.of(board), List.of(), () -> fail(), p -> fail());
+        assertEquals(NONE, board.getBackFold());
+        assertNull(board.getBoardParcel());
+        assertNull(board.getParcelNumber());
+    }
+
+    @Test
+    void resolvesAllSizesBeforeIssuingParcelNumbers() {
+        var boards = full(1000, 1800, 21);
+        assertThrows(IllegalArgumentException.class, () -> NormalizedBoardPacking.assign(
+                boards, List.of(), () -> fail("不能提前领号"), p -> {
+                    if (p.heightMm() == 30) throw new IllegalArgumentException("未配置包装箱");
+                    return "large";
+                }));
+        assertTrue(boards.stream().allMatch(b -> b.getBoardParcel() == null && b.getParcelNumber() == null));
+    }
+
+    private List<BoardParcel> pack(List<TypesettingResultInfo> boards) {
+        var sequence = new AtomicInteger();
+        var lookedUp = new HashSet<Integer>();
+        NormalizedBoardPacking.assign(boards, List.of(), sequence::incrementAndGet, parcel -> {
+            assertTrue(lookedUp.add(parcel.heightMm()), "同一规格应只查询一次");
+            return "id-" + parcel.heightMm();
+        });
+        var grouped = boards.stream().collect(Collectors.groupingBy(TypesettingResultInfo::getParcelNumber));
+        var sizes = new HashSet<Integer>();
+        var result = new ArrayList<BoardParcel>();
+        assertEquals(sequence.get(), grouped.size());
+        for (int number = 1; number <= grouped.size(); number++) {
+            var box = grouped.get(number);
+            var p = box.getFirst().getBoardParcel();
+            assertEquals("id-" + p.heightMm(), p.packagingBoxId());
+            if (!result.isEmpty()) {
+                assertEquals(result.getFirst().widthMm(), p.widthMm());
+                assertEquals(result.getFirst().lengthMm(), p.lengthMm());
+            }
+            assertEquals(number, p.boxIndex());
+            assertEquals(grouped.size(), p.boxCount());
+            assertEquals(box.stream().filter(b -> FULL_BOARD.equals(b.getBoardType())).count(), p.fullCount());
+            assertEquals(box.size(), p.fullCount() + p.remainderCount());
+            assertTrue(p.lengthMm() + p.widthMm() + p.heightMm() <= 2000);
+            assertTrue(p.heightMm() >= 20);
+            assertEquals(p.heightMm(), box.stream().mapToInt(b -> b.getBackFold().layers() * 5).sum());
+            for (var b : box) {
+                assertEquals(p, b.getBoardParcel());
+                assertTrue(b.getElement().getWidth().intValueExact() <= p.widthMm());
+                assertTrue(b.getBackFold().foldedLengthMm(b.getElement().getHeight()) <= p.lengthMm());
+            }
+            result.add(p);
+            sizes.add(p.heightMm());
+        }
+        assertTrue(sizes.size() <= 2);
+        assertEquals(sizes, lookedUp);
+        return result;
+    }
+
+    private List<TypesettingResultInfo> full(int width, int height, int n) {
+        var boards = new ArrayList<TypesettingResultInfo>();
+        for (int i = 0; i < n; i++) {
+            var board = remainder(width, Integer.toString(height));
+            board.setId("full-" + i);
+            board.setBoardType(FULL_BOARD);
+            boards.add(board);
+        }
+        return boards;
+    }
+
+    private TypesettingResultInfo remainder(int width, String h) {
+        var board = new TypesettingResultInfo();
+        board.setBoardType(REMAINDER_BOARD);
+        board.setId("rem-" + h);
+        var element = new TypesettingElement();
+        element.setHeight(new BigDecimal(h));
+        element.setWidth(BigDecimal.valueOf(width));
+        board.setElement(element);
+        return board;
+    }
+}

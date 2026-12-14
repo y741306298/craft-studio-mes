@@ -86,6 +86,19 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
+    public List<TypesettingResult> findParcelMembers(String manufacturerMetaId, Collection<String> orderIds,
+                                                     Collection<Integer> parcelNumbers) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("orderId").in(orderIds).and("parcelNumber").in(parcelNumbers)
+                .and("boardType").in(TypesettingResult.FULL_BOARD, TypesettingResult.REMAINDER_BOARD)
+                .and("boardParcel.boxIndex").exists(true)
+                .and("gangedSections.sourceResultId").exists(false))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("_id", "orderId", "typesettingId", "parcelNumber", "boardType", "boardParcel");
+        return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
+    }
+
+    @Override
     public int assignParcelNumberIfMissing(String manufacturerMetaId, String id, int parcelNumber) {
         Query missingParcel = new SoftDeleteQuery(Criteria.where("_id").is(id)
                 .and("manufacturerMetaId").is(manufacturerMetaId).and("parcelNumber").is(null));

@@ -36,6 +36,20 @@ public class PackagingBoxService {
         return box;
     }
 
+    /** 自动装箱只能使用当前制造商唯一、未删除且长宽高完全匹配的箱规。 */
+    public String requireIdBySize(String manufacturerId, int lengthMm, int widthMm, int heightMm) {
+        if (manufacturerId == null || manufacturerId.isBlank() || lengthMm <= 0 || widthMm <= 0 || heightMm <= 0) {
+            throw new IllegalArgumentException("匹配包装箱需要制造商 ID 和有效的箱体尺寸");
+        }
+        var ids = repository.findActiveIdsBySize(manufacturerId, lengthMm, widthMm, heightMm);
+        if (ids.size() != 1) {
+            String reason = ids.isEmpty() ? "未配置包装箱" : "存在多个同规格包装箱";
+            throw new IllegalArgumentException("%s：%s，%d × %d × %d mm".formatted(
+                    reason, manufacturerId, lengthMm, widthMm, heightMm));
+        }
+        return ids.getFirst();
+    }
+
     public void update(PackagingBox box) {
         validate(box);
         PackagingBox existing = findById(box.getId());

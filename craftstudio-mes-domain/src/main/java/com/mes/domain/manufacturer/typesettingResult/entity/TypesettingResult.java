@@ -5,6 +5,7 @@ import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
@@ -25,6 +26,7 @@ public class TypesettingResult extends BaseEntity {
     private String typesettingId;
     private String orderId;
     private Integer parcelNumber;
+    private BoardParcel boardParcel;
     private List<GangedFormeSection> gangedSections;
     private TypesettingResultElement element;
     private MaterialConfig materialConfig;
