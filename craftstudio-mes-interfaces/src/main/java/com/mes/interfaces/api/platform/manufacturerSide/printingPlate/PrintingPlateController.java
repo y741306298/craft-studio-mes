@@ -1,6 +1,7 @@
 package com.mes.interfaces.api.platform.manufacturerSide.printingPlate;
 
 import com.mes.application.command.printingPlate.AppPrintingPlateService;
+import com.mes.application.command.printingPlate.vo.PrintingPlateListItemVO;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.vo.ConfirmPrintResult;
 import com.mes.application.command.typesetting.vo.LayoutConfirmResult;
@@ -46,7 +47,7 @@ public class PrintingPlateController {
     }
 
     @PostMapping("/list")
-    public ApiResponse<PagedResult<PrintingPlate>> list(
+    public ApiResponse<PagedResult<PrintingPlateListItemVO>> list(
             @RequestBody PrintingPlateListRequest request,
             @RequestAttribute(name = MANUFACTURER_META_ID_ATTRIBUTE, required = false) String manufacturerId) {
         return ApiResponse.success(printingPlateService.list(request, manufacturerId));

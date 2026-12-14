@@ -23,16 +23,12 @@ public class PendingPrintTypesettingVO extends TypesettingInfo {
         vo.setTypesettingId(info.getTypesettingId());
         vo.setManufacturerMetaId(info.getManufacturerMetaId());
         vo.setStatus(info.getStatus());
-        vo.setIsUrgent(Boolean.TRUE.equals(info.getIsUrgent()));
+        vo.setIsUrgent(info.getIsUrgent());
         vo.setMaterialConfig(info.getMaterialConfig());
         vo.setMaterialConfigs(info.getMaterialConfigs());
         vo.setQuantity(info.getQuantity());
         vo.setLeaveQuantity(info.getLeaveQuantity());
         vo.setElement(info.getElement());
-        if (vo.getElement() != null) {
-            vo.getElement().setWidth(ceilBigDecimal(vo.getElement().getWidth()));
-            vo.getElement().setHeight(ceilBigDecimal(vo.getElement().getHeight()));
-        }
         vo.setProcedureFlow(info.getProcedureFlow());
         vo.setProcessingFlow(info.getProcessingFlow());
         vo.setTypesettingCells(info.getTypesettingCells());
@@ -51,9 +47,17 @@ public class PendingPrintTypesettingVO extends TypesettingInfo {
         vo.setTemplateCode(info.getTemplateCode());
         vo.setMarks(info.getMarks());
 
-        String elementJson = info.getElement() == null ? null : info.getElement().getJson();
-        vo.setJsonfile(extractJsonFileName(elementJson));
+        vo.formatForPrint();
         return vo;
+    }
+
+    protected void formatForPrint() {
+        setIsUrgent(Boolean.TRUE.equals(getIsUrgent()));
+        if (getElement() != null) {
+            getElement().setWidth(ceilBigDecimal(getElement().getWidth()));
+            getElement().setHeight(ceilBigDecimal(getElement().getHeight()));
+            setJsonfile(extractJsonFileName(getElement().getJson()));
+        }
     }
 
     private static BigDecimal ceilBigDecimal(BigDecimal value) {

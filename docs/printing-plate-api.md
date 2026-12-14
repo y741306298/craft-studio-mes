@@ -109,7 +109,15 @@ POST 只返回本次成功领取的任务，将它们标为已领取并清空剩
 }
 ```
 
-按印版分页，默认第 1 页，每页 20 条，最多 100 条。传入 `groupId` 时按 `groupOrder`、`_id` 升序排列，筛选后保留原序号。未指定组时按 `createTime`、`_id` 降序排列。历史未分组数据无需迁移。MongoDB 直接计数、排序和分页，每页最多执行一次计数和一次列表读取。
+按印版分页，默认第 1 页，每页 20 条，最多 100 条。传入 `groupId` 时按 `groupOrder`、`_id` 升序排列，筛选后保留原序号。未指定组时按 `createTime`、`_id` 降序排列。历史未分组数据无需迁移。
+
+`data.items` 每项沿用 `POST /api/manufacturerSide/print/pending/list` 的待打印数据结构，并保留印版的 `groupId`、`groupOrder`、`orderId`、`parcelNumber`、`typesettingCode` 和 `haveBlood`。同组印版各占一条，未分组时分组字段为空。
+
+- `id` 为印版主键。状态、设备、数量、备注和时间以印版为准。`isUrgent` 缺省为 `false`。
+- `element` 包含印版的 `json`、`plt`、`formeSvg` 以及排版结果的 `nestedSvg`、`nestedMirrorSvg`、`gridLines`。宽高和利用率优先取印版值，缺失时取排版值。宽高向上取整，顶层 `jsonfile` 取 `element.json` 的文件名。
+- `materialConfig`、`materialConfigs`、`processingFlow`、`procedureFlow`、`typesettingCells` 和 `maskSvg` 来自同厂同主键的排版结果。找不到有效排版结果时仍返回印版，缺失的字段为空。
+
+MongoDB 按筛选条件计数并排序分页，仅用当前页的印版主键批量读取上述排版字段。非空页最多执行 3 次查询，越界页仅计数。
 
 ## 开始与完成
 

@@ -16,7 +16,9 @@ import org.springframework.stereotype.Repository;
 
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Repository
@@ -26,6 +28,22 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     @Override
     public Class<TypesettingResultPo> poClass() {
         return TypesettingResultPo.class;
+    }
+
+    @Override
+    public Map<String, TypesettingResult> findForPlateList(String manufacturerMetaId, Collection<String> plateIds) {
+        if (plateIds.isEmpty()) {
+            return Map.of();
+        }
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("_id").in(plateIds));
+        query.fields().include("_id", "materialConfig", "materialConfigs", "processingFlow", "procedureFlow",
+                "typesettingCells", "maskSvg", "element");
+        Map<String, TypesettingResult> layouts = new HashMap<>();
+        for (TypesettingResultPo result : mongoTemplate.find(query, poClass())) {
+            layouts.put(result.getId(), result.toDO());
+        }
+        return layouts;
     }
 
     @Override

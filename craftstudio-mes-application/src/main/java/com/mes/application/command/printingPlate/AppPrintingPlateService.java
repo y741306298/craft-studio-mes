@@ -1,5 +1,6 @@
 package com.mes.application.command.printingPlate;
 
+import com.mes.application.command.printingPlate.vo.PrintingPlateListItemVO;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.dto.req.printingPlate.PrintingPlateGroupRequest;
 import com.mes.application.dto.req.printingPlate.PrintingPlateListRequest;
@@ -50,7 +51,7 @@ public class AppPrintingPlateService {
     private final PrintTaskFactory printTaskFactory;
     private final TypesettingPrintTaskRepository printTasks;
 
-    public PagedResult<PrintingPlate> list(PrintingPlateListRequest request, String authenticatedManufacturerId) {
+    public PagedResult<PrintingPlateListItemVO> list(PrintingPlateListRequest request, String authenticatedManufacturerId) {
         String manufacturerId = manufacturer(request.manufacturerMetaId(), authenticatedManufacturerId);
         int current = request.current() == null ? 1 : request.current();
         int size = request.size() == null ? 20 : request.size();
@@ -82,8 +83,16 @@ public class AppPrintingPlateService {
             filters.put("orderId", request.orderId().trim());
         }
         long total = plates.filterTotal(filters);
-        List<PrintingPlate> items = (long) (current - 1) * size >= total
+        List<PrintingPlate> page = (long) (current - 1) * size >= total
                 ? List.of() : plates.findPage(filters, current, size);
+        if (page.isEmpty()) {
+            return new PagedResult<>(List.of(), total, size, current);
+        }
+        Map<String, TypesettingResult> byId = layouts.findForPlateList(manufacturerId,
+                page.stream().map(PrintingPlate::getId).toList());
+        List<PrintingPlateListItemVO> items = page.stream()
+                .map(plate -> PrintingPlateListItemVO.from(plate, byId.get(plate.getId())))
+                .toList();
         return new PagedResult<>(items, total, size, current);
     }
 

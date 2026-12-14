@@ -6,14 +6,23 @@ import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintCompletion;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateElement;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.mes.interfaces.api.handler.ApiControllerHandler;
+import com.piliofpala.craftstudio.shared.domain.graphics.vo.Size3D;
+import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.math.BigDecimal;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -29,11 +38,12 @@ class PrintingPlateControllerTest {
     private static final String API = "/api/manufacturerSide/printingPlate";
     private final PrintingPlateRepository plates = mock(PrintingPlateRepository.class);
     private final ProductionPieceService pieces = mock(ProductionPieceService.class);
+    private final TypesettingResultRepository layouts = mock(TypesettingResultRepository.class);
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        var controller = new PrintingPlateController(null, null, new AppPrintingPlateService(plates, pieces, null, null, null));
+        var controller = new PrintingPlateController(null, null, new AppPrintingPlateService(plates, pieces, layouts, null, null));
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new ApiControllerHandler()).build();
     }
 
@@ -46,6 +56,7 @@ class PrintingPlateControllerTest {
         Map<String, Object> filters = Map.of("manufacturerMetaId", "factory", "groupId", "g", "orderId", "o",
                 "status", "printing", "createTime_gte", new Date(1000), "createTime_lte", new Date(2000));
         var plate = new PrintingPlate();
+        plate.setId("p");
         plate.setStatus(PrintingPlateStatus.PRINTING);
         plate.setGroupOrder(9);
         when(plates.filterTotal(filters)).thenReturn(9L);
@@ -61,7 +72,99 @@ class PrintingPlateControllerTest {
                 .andExpect(jsonPath("$.data.items[0].groupOrder").value(9));
         verify(plates).filterTotal(filters);
         verify(plates).findPage(filters, 2, 8);
-        verifyNoMoreInteractions(plates, pieces);
+        verify(layouts).findForPlateList("factory", List.of("p"));
+        verifyNoMoreInteractions(plates, pieces, layouts);
+    }
+
+    @Test
+    void mergesOnlyThisPageInPlateOrderAndKeepsPlatesWithoutLayouts() throws Exception {
+        var filters = Map.<String, Object>of("manufacturerMetaId", "factory");
+        var plate = new PrintingPlate();
+        plate.setId("b");
+        plate.setGroupId("group");
+        plate.setGroupOrder(2);
+        plate.setStatus(PrintingPlateStatus.PRINTING);
+        plate.setDeviceCode("printer");
+        plate.setLeaveQuantity(3);
+        plate.setOrderId("order");
+        plate.setHaveBlood(true);
+        var file = new PrintingPlateElement();
+        file.setWidth(new BigDecimal("1200.2"));
+        file.setJson("folder/b.json");
+        file.setPlt(new TypesettingElement.PltObjectName("b.plt", null));
+        plate.setElement(file);
+        var other = new PrintingPlate();
+        other.setId("a");
+        var layout = new TypesettingResult();
+        layout.setDeviceCode("old");
+        layout.setLeaveQuantity(99);
+        var material = new MaterialConfig();
+        material.setMaterialId("board");
+        material.setUsageSize3D(new Size3D(1200, 2400, 3));
+        layout.setMaterialConfig(material);
+        layout.setMaterialConfigs(List.of("board"));
+        layout.setMaskSvg("mask.svg");
+        layout.setProcessingFlow("flow");
+        var flow = new ProcedureFlow();
+        flow.setProcedureFlowId("flow-id");
+        layout.setProcedureFlow(flow);
+        var cell = new TypesettingSourceCell();
+        cell.setSourceId("piece");
+        layout.setTypesettingCells(List.of(cell));
+        var nested = new TypesettingResultElement();
+        nested.setNestedSvg("b.svg");
+        nested.setWidth(BigDecimal.TEN);
+        nested.setHeight(new BigDecimal("1599.1"));
+        layout.setElement(nested);
+
+        when(plates.filterTotal(filters)).thenReturn(50L);
+        when(plates.findPage(filters, 2, 2)).thenReturn(List.of(plate, other));
+        when(layouts.findForPlateList("factory", List.of("b", "a"))).thenReturn(Map.of("b", layout));
+        mvc.perform(post(API + "/list").requestAttr(MANUFACTURER_META_ID_ATTRIBUTE, "factory")
+                        .contentType("application/json").content("""
+                        {"current":2,"size":2}
+                        """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(50))
+                .andExpect(jsonPath("$.data.items[0].id").value("b"))
+                .andExpect(jsonPath("$.data.items[0].groupId").value("group"))
+                .andExpect(jsonPath("$.data.items[0].groupOrder").value(2))
+                .andExpect(jsonPath("$.data.items[0].orderId").value("order"))
+                .andExpect(jsonPath("$.data.items[0].haveBlood").value(true))
+                .andExpect(jsonPath("$.data.items[0].deviceCode").value("printer"))
+                .andExpect(jsonPath("$.data.items[0].leaveQuantity").value(3))
+                .andExpect(jsonPath("$.data.items[0].isUrgent").value(false))
+                .andExpect(jsonPath("$.data.items[0].jsonfile").value("b.json"))
+                .andExpect(jsonPath("$.data.items[0].element.json").value("folder/b.json"))
+                .andExpect(jsonPath("$.data.items[0].element.plt.normal").value("b.plt"))
+                .andExpect(jsonPath("$.data.items[0].element.nestedSvg").value("b.svg"))
+                .andExpect(jsonPath("$.data.items[0].element.width").value(1201))
+                .andExpect(jsonPath("$.data.items[0].element.height").value(1600))
+                .andExpect(jsonPath("$.data.items[0].materialConfig.materialId").value("board"))
+                .andExpect(jsonPath("$.data.items[0].materialConfigs[0]").value("board"))
+                .andExpect(jsonPath("$.data.items[0].procedureFlow.procedureFlowId").value("flow-id"))
+                .andExpect(jsonPath("$.data.items[0].processingFlow").value("flow"))
+                .andExpect(jsonPath("$.data.items[0].maskSvg").value("mask.svg"))
+                .andExpect(jsonPath("$.data.items[0].typesettingCells[0].sourceId").value("piece"))
+                .andExpect(jsonPath("$.data.items[1].id").value("a"))
+                .andExpect(jsonPath("$.data.items[1].materialConfig").doesNotExist());
+        verify(plates).filterTotal(filters);
+        verify(plates).findPage(filters, 2, 2);
+        verify(layouts).findForPlateList("factory", List.of("b", "a"));
+        verifyNoMoreInteractions(plates, pieces, layouts);
+    }
+
+    @Test
+    void skipsPageAndLayoutQueriesPastLastPage() throws Exception {
+        var filters = Map.<String, Object>of("manufacturerMetaId", "factory");
+        when(plates.filterTotal(filters)).thenReturn(20L);
+        mvc.perform(post(API + "/list").requestAttr(MANUFACTURER_META_ID_ATTRIBUTE, "factory")
+                        .contentType("application/json").content("""
+                        {"current":2}
+                        """))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(20))
+                .andExpect(jsonPath("$.data.items").isEmpty());
+        verify(plates).filterTotal(filters);
+        verifyNoMoreInteractions(plates, pieces, layouts);
     }
 
     @Test

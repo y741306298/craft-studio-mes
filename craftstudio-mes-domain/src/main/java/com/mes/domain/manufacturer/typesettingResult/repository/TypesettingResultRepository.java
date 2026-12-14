@@ -5,9 +5,13 @@ import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public interface TypesettingResultRepository extends BaseRepository<TypesettingResult> {
+    /** 按当前页印版主键批量读取打印列表所需的排版字段。 */
+    Map<String, TypesettingResult> findForPlateList(String manufacturerMetaId, Collection<String> plateIds);
+
     List<TypesettingResult> findByProductionPieceSourceIds(Collection<String> sourceIds);
 
     Set<String> findActiveGangedSourceIds(Collection<String> sourceIds);
