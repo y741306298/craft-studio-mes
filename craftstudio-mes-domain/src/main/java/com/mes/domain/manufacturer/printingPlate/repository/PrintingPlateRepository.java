@@ -14,6 +14,9 @@ import java.util.Map;
 public interface PrintingPlateRepository extends BaseRepository<PrintingPlate> {
     List<PrintingPlate> findPage(Map<String, Object> filters, int current, int size);
 
+    /** 只查询本厂组内的印版主键，按组内顺序返回。 */
+    List<String> findGroupPlateIds(String manufacturerMetaId, String groupId);
+
     boolean assignGroup(String manufacturerMetaId, PrintingPlateGroup group);
 
     List<PrintingPlate> findForGangedGroup(String manufacturerMetaId, Collection<String> plateIds);

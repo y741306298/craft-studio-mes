@@ -53,6 +53,16 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     }
 
     @Override
+    public List<String> findGroupPlateIds(String manufacturerMetaId, String groupId) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("groupId").is(groupId))
+                .with(Sort.by(Sort.Direction.ASC, "groupOrder", "_id"))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("_id");
+        return mongoTemplate.find(query, poClass()).stream().map(PrintingPlatePo::getId).toList();
+    }
+
+    @Override
     public boolean assignGroup(String manufacturerMetaId, PrintingPlateGroup group) {
         List<String> ids = group.plateIds();
         SoftDeleteQuery candidates = new SoftDeleteQuery(groupable(manufacturerMetaId).and("_id").in(ids));

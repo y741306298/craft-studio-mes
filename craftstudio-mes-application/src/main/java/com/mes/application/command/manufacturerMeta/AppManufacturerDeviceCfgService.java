@@ -226,12 +226,6 @@ public class AppManufacturerDeviceCfgService {
                 if (targetDeviceCodes == null || targetDeviceCodes.isEmpty() || !targetDeviceCodes.contains(currentDeviceCode)) {
                     continue;
                 }
-                if (task.getData() != null) {
-                    if (StringUtils.isNotBlank(task.getTypesettingCode())) {
-                        task.getData().setId(task.getTypesettingCode());
-                    }
-                    result.add(task.getData());
-                }
                 List<String> remainDeviceCodes = new ArrayList<String>(targetDeviceCodes);
                 remainDeviceCodes.removeIf(currentDeviceCode::equals);
                 task.setDeviceCode(remainDeviceCodes);
@@ -247,7 +241,15 @@ public class AppManufacturerDeviceCfgService {
                 } else {
                     task.setStatus(TypesettingPrintTaskStatus.PENDING.getCode());
                 }
-                typesettingPrintTaskRepository.update(task);
+                if (!typesettingPrintTaskRepository.updatePendingTargets(task, targetDeviceCodes)) {
+                    continue;
+                }
+                if (task.getData() != null) {
+                    if (StringUtils.isNotBlank(task.getTypesettingCode())) {
+                        task.getData().setId(task.getTypesettingCode());
+                    }
+                    result.add(task.getData());
+                }
             }
             if (pageItems.size() < size) {
                 break;

@@ -11,7 +11,9 @@ import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskType;
 import com.mes.domain.manufacturer.typesetting.repository.TypesettingPrintTaskRepository;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
@@ -92,6 +94,69 @@ public class AppPrintingPlateService {
             throw new IllegalArgumentException("只能选择本厂未分组的待分组、已生成或待打印印版，请刷新后重试");
         }
         return group;
+    }
+
+    public List<TypesettingDownloadTaskData> claimGroupTasks(String groupId, String manufacturerId,
+                                                              TypesettingPrintTaskType type) {
+        return groupDownloads(groupId, manufacturerId, type, true);
+    }
+
+    public List<TypesettingDownloadTaskData> downloadGroupTasks(String groupId, String manufacturerId,
+                                                                 TypesettingPrintTaskType type) {
+        return groupDownloads(groupId, manufacturerId, type, false);
+    }
+
+    private List<TypesettingDownloadTaskData> groupDownloads(String groupId, String manufacturerId,
+                                                              TypesettingPrintTaskType type, boolean claim) {
+        if (StringUtils.isBlank(groupId)) {
+            throw new IllegalArgumentException("groupId 不能为空");
+        }
+        if (StringUtils.isBlank(manufacturerId)) {
+            throw new IllegalArgumentException("请使用已绑定工厂的登录令牌");
+        }
+        List<String> plateIds = plates.findGroupPlateIds(manufacturerId, groupId.trim());
+        if (plateIds.isEmpty()) {
+            return List.of();
+        }
+        List<TypesettingPrintTask> tasks = claim ? printTasks.claimForPlates(manufacturerId, plateIds, type)
+                : printTasks.findForPlates(manufacturerId, plateIds, type);
+        // 同批印版共用 typesettingInfoId，按印版主键关联，并保留组内顺序。
+        Map<String, List<TypesettingPrintTask>> byPlate = tasks.stream()
+                .collect(Collectors.groupingBy(TypesettingPrintTask::getTypesettingCode));
+        List<TypesettingDownloadTaskData> downloads = new ArrayList<>();
+        for (String id : plateIds) {
+            if (!byPlate.containsKey(id)) {
+                continue;
+            }
+            Set<String> images = new LinkedHashSet<>();
+            Set<String> jsons = new LinkedHashSet<>();
+            Set<String> plts = new LinkedHashSet<>();
+            for (TypesettingPrintTask task : byPlate.get(id)) {
+                TypesettingDownloadTaskData data = task.getData();
+                if (type == TypesettingPrintTaskType.PLT) {
+                    addFiles(plts, data.getPlts());
+                } else {
+                    addFiles(images, data.getImamges());
+                    addFiles(images, data.getMarks());
+                    addFiles(jsons, data.getJsons());
+                }
+            }
+            if (!images.isEmpty() || !jsons.isEmpty() || !plts.isEmpty()) {
+                TypesettingDownloadTaskData item = new TypesettingDownloadTaskData();
+                item.setId(id);
+                item.setImamges(List.copyOf(images));
+                item.setJsons(List.copyOf(jsons));
+                item.setPlts(List.copyOf(plts));
+                downloads.add(item);
+            }
+        }
+        return downloads;
+    }
+
+    private void addFiles(Set<String> target, List<String> files) {
+        if (files != null) {
+            files.stream().filter(StringUtils::isNotBlank).forEach(target::add);
+        }
     }
 
     /** 拼版制版回调和晚到的满版回调均可触发同一组。 */

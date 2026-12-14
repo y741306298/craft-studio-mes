@@ -31,6 +31,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskType.PLT_SUFFIX;
+
 /** 自动分组和 confirmPrint 共用的设备分发及下载清单。此处不划转工件或修改印版状态。 */
 @Component
 @RequiredArgsConstructor
@@ -120,7 +122,7 @@ public class PrintTaskFactory {
         cutting.setJsons(List.of());
         cutting.setMarks(List.of());
         cutting.setPlts(files.plts().stream().distinct().toList());
-        return List.of(print, task(targets.factory(), layoutId + "_plt", files.plateId(), targets.cutters(), cutting));
+        return List.of(print, task(targets.factory(), layoutId + PLT_SUFFIX, files.plateId(), targets.cutters(), cutting));
     }
 
     private TypesettingPrintTask task(String factory, String layoutId, String plateId,

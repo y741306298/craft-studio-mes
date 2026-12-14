@@ -27,6 +27,31 @@
 
 任务写入后，印版进入 `printing` 待打印，无需再调用 `/confirmPrint`。如果写入中断，重试制版回调会沿用已分配的设备并补齐缺失任务，已领取的任务保持原状态。
 
+## 按组领取与重复下载
+
+以下四个接口使用路径前缀 `/api/manufacturerSide/deviceCfg/factory/task/group`。请求头携带 `Authorization: Bearer <登录令牌>`，工厂从登录信息获取。业务参数只需要 `groupId`。
+
+| 方法 | 路径 | 参数 | 对领取状态的影响 |
+| --- | --- | --- | --- |
+| POST | `/print/claim` | JSON 请求体 `{"groupId":"g1"}` | 领取待领取的打印任务 |
+| POST | `/plt/claim` | JSON 请求体 `{"groupId":"g1"}` | 领取待领取的 PLT 任务 |
+| GET | `/print/download` | 查询参数 `?groupId=g1` | 查询全部打印任务，状态不变 |
+| GET | `/plt/download` | 查询参数 `?groupId=g1` | 查询全部 PLT 任务，状态不变 |
+
+POST 只返回本次成功领取的任务，将它们标为已领取并清空剩余领取设备，包括广播给多台切割设备的 PLT 任务。对应设备后续轮询将跳过这些任务。两类任务独立领取，均不改变印版状态或工件数量。如果响应丢失，可用相应的 GET 接口重新下载。
+
+接口按登录工厂和 `groupId` 查找印版，用印版主键匹配 `typesetting_print_task.typesettingCode`。返回的 `data` 数组按 `groupOrder`、印版主键升序排列，每张有匹配文件的印版一项，同一印版内的文件去重。组不存在、属于其他工厂或没有匹配任务时返回空数组。缺少或传入空白 `groupId` 时返回 HTTP 400。
+
+打印任务的 `imamges` 沿用设备接口的字段拼写，包含图片和标记。以下分别为打印和 PLT 接口的 `data` 示例。
+
+```json
+[{"id":"plate-A","imamges":["a.png","mark.png"],"jsons":["a.json"],"plts":[]}]
+```
+
+```json
+[{"id":"plate-A","imamges":[],"jsons":[],"plts":["a.plt","a-reverse.plt"]}]
+```
+
 ## 手动按顺序分组
 
 调用 `POST /group` 时，按希望的组内顺序提交同一制造商的印版。
@@ -79,3 +104,5 @@
 ## 验证
 
 运行 `PrintingPlateControllerTest` 验证手动分组、分页和打印接口。运行 `AutomaticPrintTaskTest` 验证自动分组的等待条件、任务文件、设备分配和失败处理。
+
+`GroupDownloadTaskControllerTest` 验证四个接口的请求参数、组内顺序和文件分类。`GroupDownloadTaskRepositoryTest` 使用内存 MongoDB 验证工厂隔离、并发领取、重复下载和空文件任务的处理。
