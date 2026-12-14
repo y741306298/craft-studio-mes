@@ -11,6 +11,7 @@ import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.api.req.NestingRequest;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
 import com.mes.application.command.printingPlate.AppPrintingPlateService;
+import com.mes.application.command.printingPlate.PrintTaskFactory;
 import com.mes.application.command.api.vo.CallbackConfig;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
@@ -50,7 +51,6 @@ import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.application.dto.req.typesetting.LayoutConfirmRequest;
 import com.mes.application.dto.req.typesetting.RetryConfirmedFormeRequest;
 import com.mes.domain.base.repository.ApiResponse;
-import com.mes.domain.manufacturer.device.enums.DeviceType;
 import com.mes.domain.shared.utils.JsonLogUtil;
 import com.mes.domain.manufacturer.manufacturerMeta.entity.ManufacturerDeviceCfg;
 import com.mes.domain.manufacturer.manufacturerMeta.repository.ManufacturerDeviceCfgRepository;
@@ -66,7 +66,6 @@ import com.mes.domain.manufacturer.typesetting.entity.TypesettingContainerWidthI
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
-import com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingSequenceUsageType;
@@ -77,7 +76,6 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingPrintTaskServi
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
-import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
@@ -166,8 +164,6 @@ public class AppTypesettingService {
     private static final String TEMP_CODE_QUEUE_KEY_PREFIX = "typesetting:temp-code:queue:";
     private static final String TEMP_CODE_QUEUE_INIT_KEY_PREFIX = "typesetting:temp-code:init:";
     private static final int TEMP_CODE_QUEUE_MAX = 100000;
-    private static final Pattern SVG_IMAGE_TAG_PATTERN = Pattern.compile(
-            "<(?:[\\w.-]+:)?(?:img|image)(?=[\\s/>])[^>]*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern SVG_LENGTH_PATTERN = Pattern.compile(
             "\\s*([0-9]+(?:\\.[0-9]+)?)\\s*(?:px|mm)?\\s*", Pattern.CASE_INSENSITIVE);
     private static final String MARKED_NESTING_PREFIX = "marked-nesting-";
@@ -211,6 +207,8 @@ public class AppTypesettingService {
     private ProductionPieceService productionPieceService;
     @Autowired
     private TypesettingPrintTaskService typesettingPrintTaskService;
+    @Autowired
+    private PrintTaskFactory printTaskFactory;
     @Autowired
     private TypesettingSequencePoolService typesettingSequencePoolService;
     @Autowired
@@ -4219,29 +4217,29 @@ public class AppTypesettingService {
         collectProductionPieceUsageForQuantityTransfer(typesettingInfo, 1, visitedTypesettingKeys, productionPieceUsage);
         int plateUseCount = typesettingInfo.getLeaveQuantity() != null && typesettingInfo.getLeaveQuantity() > 0
                 ? typesettingInfo.getLeaveQuantity() : 1;
-        String callbackTypesettingId = StringUtils.isNotBlank(typesettingInfo.getTypesettingId())
-                ? typesettingInfo.getTypesettingId() : typesettingInfo.getId();
         Set<String> productionPieceIds = collectProductionPieceIdsForDownload(typesettingInfo);
         productionPieceIds.addAll(productionPieceUsage.keySet());
-        String deviceInfoId = resolveDeviceInfoIdByDeviceCode(typesettingInfo.getManufacturerMetaId(), deviceCode);
+        ManufacturerDeviceCfg device = findDeviceCfgByDeviceCode(typesettingInfo.getManufacturerMetaId(), deviceCode);
         mergeExistingMarksBeforeUpdate(typesettingInfo);
-        Map<String, String> allMarks = collectTypesettingMarks(typesettingInfo);
-        TypesettingDownloadTaskData downloadTaskData = buildDownloadTaskData(
-                callbackTypesettingId,
-                deviceInfoId,
-                deviceCode,
-                typesettingInfo.getElement(),
-                allMarks,
-                productionPieceIds,
-                typesettingInfo);
-        TypesettingDownloadTaskData nonPltData = copyDownloadTaskDataWithoutPlts(downloadTaskData);
+        Set<String> plts = new LinkedHashSet<>();
+        collectRequiredPltsRecursive(typesettingInfo, plts, new HashSet<>());
+        TypesettingElement element = typesettingInfo.getElement();
+        String formeSvg = element == null ? null : element.getFormeSvg();
+        if (StringUtils.isNoneBlank(ossBucket, ossEndpoint)) {
+            formeSvg = buildCompleteOssUrl(formeSvg);
+        }
+        var files = new PrintTaskFactory.PlateFiles(typesettingInfo.getId(), typesettingInfo.getTypesettingId(),
+                element == null ? null : element.getJson(), formeSvg,
+                collectTypesettingMarks(typesettingInfo).values(), plts);
+        var targets = printTaskFactory.forDevice(typesettingInfo.getManufacturerMetaId(), device, !plts.isEmpty());
+        List<TypesettingPrintTask> tasks = printTaskFactory.build(targets, files, productionPieceIds,
+                isSublimationTypesetting(typesettingInfo) && skipQuantityTransferForMirror);
         Map<String, Integer> requiredQuantities = repeatedPrintCallback || skipQuantityTransferForMirror
                 ? Map.of() : resolveQuantitiesToPrinting(productionPieceUsage, plateUseCount);
-        return new PrintHandoff(callbackTypesettingId, requiredQuantities, downloadTaskData, nonPltData);
+        return new PrintHandoff(requiredQuantities, tasks);
     }
 
-    private record PrintHandoff(String typesettingId, Map<String, Integer> requiredQuantities,
-                                TypesettingDownloadTaskData downloadTaskData, TypesettingDownloadTaskData nonPltData) {}
+    private record PrintHandoff(Map<String, Integer> requiredQuantities, List<TypesettingPrintTask> tasks) {}
 
     private void executePrintHandoff(TypesettingInfo typesettingInfo, PrintHandoff handoff) {
         Map<String, Integer> requiredQuantities = handoff.requiredQuantities();
@@ -4251,8 +4249,7 @@ public class AppTypesettingService {
             throw new IllegalStateException("生产工件数量并发变更，期望转移="
                     + requiredQuantities.size() + "，实际转移=" + transferred);
         }
-        savePrintTaskByDeviceCode(handoff.typesettingId(), typesettingInfo.getId(), typesettingInfo.getManufacturerMetaId(), typesettingInfo.getDeviceCode(), handoff.nonPltData());
-        savePltBroadcastPrintTask(handoff.typesettingId(), typesettingInfo.getId(), typesettingInfo.getManufacturerMetaId(), handoff.downloadTaskData(), typesettingInfo);
+        handoff.tasks().forEach(typesettingPrintTaskService::saveOrUpdate);
         typesettingInfo.setStatus(TypesettingStatus.PRINTING.getCode());
         completeFormeConfirmation(typesettingInfo);
         domainTypesettingService.updateTypesetting(typesettingInfo);
@@ -4359,14 +4356,6 @@ public class AppTypesettingService {
                 || TypesettingLayoutMode.RECT_TYPESETTING_PLT_QR_CROSS == layoutMode
                 || TypesettingLayoutMode.GRID_TYPESETTING_PLT_QR_CIRCLE == layoutMode
                 || TypesettingLayoutMode.GRID_TYPESETTING_PLT_QR_CROSS == layoutMode;
-    }
-
-    private String resolveDeviceInfoIdByDeviceCode(String manufacturerMetaId, String deviceCode) {
-        ManufacturerDeviceCfg deviceCfg = findDeviceCfgByDeviceCode(manufacturerMetaId, deviceCode);
-        if (StringUtils.isBlank(deviceCfg.getDeviceInfoId())) {
-            throw new RuntimeException("设备编号未绑定设备信息：" + deviceCode);
-        }
-        return deviceCfg.getDeviceInfoId();
     }
 
     private ManufacturerDeviceCfg findDeviceCfgByDeviceCode(String manufacturerMetaId, String deviceCode) {
@@ -4577,64 +4566,6 @@ public class AppTypesettingService {
     }
 
 
-    private TypesettingDownloadTaskData buildDownloadTaskData(String typesettingInfoId,
-                                                              String deviceInfoId,
-                                                              String deviceCode,
-                                                              TypesettingElement typesettingElement,
-                                                              Map<String, String> marks,
-                                                              Set<String> productionPieceIds,
-                                                              TypesettingInfo rootTypesettingInfo) {
-        LinkedHashSet<String> imageSet = new LinkedHashSet<>();
-        List<ProductionPiece> sourcePieces = new ArrayList<>();
-        for (String productionPieceId : productionPieceIds) {
-            ProductionPiece piece = productionPieceService.findById(productionPieceId);
-            if (piece == null) {
-                continue;
-            }
-            sourcePieces.add(piece);
-            String baseImage = resolveProductionPieceImageForDownload(piece);
-            appendRawFile(imageSet, baseImage);
-            appendMirrorConfigImages(imageSet, piece);
-        }
-        LinkedHashSet<String> pltSet = new LinkedHashSet<>();
-        LinkedHashSet<String> jsonSet = new LinkedHashSet<>();
-        LinkedHashSet<String> markSet = new LinkedHashSet<>();
-        if (typesettingElement != null) {
-            appendRawFile(jsonSet, typesettingElement.getJson());
-            appendFormeSvgImgFiles(imageSet, typesettingElement.getFormeSvg());
-        }
-        collectRequiredPltsRecursive(rootTypesettingInfo, pltSet, new HashSet<>());
-        if (marks != null && !marks.isEmpty()) {
-            for (String markFile : marks.values()) {
-                appendMarkFiles(markSet, markFile);
-            }
-        }
-        // 不能只依赖排版记录上的汇总 marks：历史排版记录或回调前创建的记录可能尚未回填该字段。
-        // 打印任务以实际参与排版的零件为准，直接补齐零件自身的 mark 资源，保证下载端拿到完整文件集。
-        for (ProductionPiece sourcePiece : sourcePieces) {
-            if (isSublimationTypesetting(rootTypesettingInfo) && isMirrorTypesettingInfo(rootTypesettingInfo)) {
-                break;
-            }
-            if (sourcePiece.getMarks() == null || sourcePiece.getMarks().isEmpty()) {
-                continue;
-            }
-            for (String markFile : sourcePiece.getMarks().values()) {
-                appendMarkFiles(markSet, markFile);
-            }
-        }
-        TypesettingDownloadTaskData data = new TypesettingDownloadTaskData();
-        data.setId(typesettingInfoId);
-        data.setDeviceInfoId(deviceInfoId);
-        data.setDeviceInfoIds(Collections.singletonList(deviceInfoId));
-        data.setDeviceCodes(Collections.singletonList(deviceCode));
-        data.setImamges(new ArrayList<>(imageSet));
-        data.setPlts(new ArrayList<>(pltSet));
-        data.setJsons(new ArrayList<>(jsonSet));
-        data.setMarks(new ArrayList<>(markSet));
-        return data;
-    }
-
-
     private void collectRequiredPltsRecursive(TypesettingInfo typesettingInfo,
                                               Set<String> pltSet,
                                               Set<String> visitedIds) {
@@ -4648,8 +4579,12 @@ public class AppTypesettingService {
         if (isRequirePltFile(typesettingInfo)) {
             TypesettingElement element = typesettingInfo.getElement();
             if (element != null && element.getPlt() != null) {
-                appendRawFile(pltSet, element.getPlt().getNormal());
-                appendRawFile(pltSet, element.getPlt().getReverse());
+                if (StringUtils.isNotBlank(element.getPlt().getNormal())) {
+                    pltSet.add(element.getPlt().getNormal());
+                }
+                if (StringUtils.isNotBlank(element.getPlt().getReverse())) {
+                    pltSet.add(element.getPlt().getReverse());
+                }
             }
         }
         if (typesettingInfo.getTypesettingCells() == null || typesettingInfo.getTypesettingCells().isEmpty()) {
@@ -4688,278 +4623,6 @@ public class AppTypesettingService {
         return Boolean.TRUE.equals(typesettingInfo.getRequirePltFile());
     }
 
-
-    private void appendMirrorConfigImages(Set<String> imageSet, ProductionPiece piece) {
-        if (piece == null || piece.getMirrorConfigs() == null || piece.getMirrorConfigs().isEmpty()) {
-            return;
-        }
-        for (MirrorConfig mirrorConfig : piece.getMirrorConfigs()) {
-            if (mirrorConfig == null) {
-                continue;
-            }
-            appendRawFile(imageSet, mirrorConfig.getImg());
-        }
-    }
-
-    private String resolveProductionPieceImageForDownload(ProductionPiece piece) {
-        if (piece == null || piece.getProductImageFile() == null) {
-            return null;
-        }
-        if (StringUtils.isNotBlank(piece.getRouteImg())) {
-            return piece.getRouteImg();
-        }
-        if (StringUtils.isNotBlank(piece.getRouteImg())) {
-            return piece.getRouteImg();
-        }
-        return piece.getProductImageFile().getRawFile();
-    }
-
-    private void appendRawFile(Set<String> container, String fileUrl) {
-        if (StringUtils.isNotBlank(fileUrl)) {
-            container.add(fileUrl);
-        }
-    }
-
-    private void appendFormeSvgImgFiles(Set<String> imageSet, String formeSvg) {
-        if (imageSet == null || StringUtils.isBlank(formeSvg)) {
-            return;
-        }
-        try {
-            String svgContent = readFormeSvgContent(formeSvg);
-            if (StringUtils.isBlank(svgContent)) {
-                return;
-            }
-            Matcher imgTagMatcher = SVG_IMAGE_TAG_PATTERN.matcher(svgContent);
-            while (imgTagMatcher.find()) {
-                String imgTag = imgTagMatcher.group();
-                for (String attribute : List.of("src", "href", "xlink:href")) {
-                    String reference = StringUtils.trimToEmpty(extractImgTagAttribute(imgTag, attribute));
-                    if (!reference.startsWith("#") && !StringUtils.startsWithIgnoreCase(reference, "data:")) {
-                        appendRawFile(imageSet, reference.replace("&amp;", "&"));
-                    }
-                }
-            }
-        } catch (Exception ex) {
-            log.warn("读取 formeSvg 中的图片资源失败, formeSvg={}, error={}", formeSvg, ex.getMessage());
-        }
-    }
-
-    private String readFormeSvgContent(String formeSvg) throws IOException {
-        String completeUrl = buildCompleteOssUrl(formeSvg);
-        if (StringUtils.isNotBlank(completeUrl) && (completeUrl.startsWith("http://") || completeUrl.startsWith("https://"))) {
-            return restTemplate.getForObject(URI.create(completeUrl), String.class);
-        }
-        Path localPath = Path.of(formeSvg);
-        if (Files.exists(localPath)) {
-            return Files.readString(localPath, StandardCharsets.UTF_8);
-        }
-        return null;
-    }
-
-    private String extractImgTagAttribute(String imgTag, String attributeName) {
-        if (StringUtils.isBlank(imgTag) || StringUtils.isBlank(attributeName)) {
-            return null;
-        }
-        Matcher attributeMatcher = Pattern.compile("(?i)(?<![\\w:-])" + Pattern.quote(attributeName)
-                + "\\s*=\\s*(\"([^\"]*)\"|'([^']*)'|([^\\s>]+))").matcher(imgTag);
-        if (!attributeMatcher.find()) {
-            return null;
-        }
-        if (attributeMatcher.group(2) != null) {
-            return attributeMatcher.group(2);
-        }
-        if (attributeMatcher.group(3) != null) {
-            return attributeMatcher.group(3);
-        }
-        return attributeMatcher.group(4);
-    }
-
-    private void appendMarkFiles(Set<String> container, String markFileUrl) {
-        appendRawFile(container, markFileUrl);
-        if (StringUtils.isBlank(markFileUrl)) {
-            return;
-        }
-        String lower = markFileUrl.toLowerCase(Locale.ROOT);
-        if (lower.contains("/basetag/") && lower.contains(".svg")) {
-            String pngUrl = markFileUrl.substring(0, markFileUrl.length() - 4) + ".png";
-            appendRawFile(container, pngUrl);
-        }
-    }
-
-
-    private void savePrintTaskByDeviceCode(String typesettingInfoId,
-                                           String typesettingCode,
-                                           String manufacturerMetaId,
-                                           String deviceCode,
-                                           TypesettingDownloadTaskData data) {
-        ManufacturerDeviceCfg deviceCfg = findDeviceCfgByDeviceCode(manufacturerMetaId, deviceCode);
-        if (StringUtils.isBlank(deviceCfg.getDeviceInfoId())) {
-            throw new RuntimeException("设备编号未绑定设备信息：" + deviceCode);
-        }
-        String deviceInfoId = deviceCfg.getDeviceInfoId();
-        String resolvedDeviceCode = StringUtils.isNotBlank(deviceCfg.getDeviceCode()) ? deviceCfg.getDeviceCode() : deviceCode;
-        if (data != null) {
-            data.setDeviceInfoId(deviceInfoId);
-            data.setDeviceInfoIds(Collections.singletonList(deviceInfoId));
-            data.setDeviceCodes(Collections.singletonList(resolvedDeviceCode));
-        }
-        savePrintTask(typesettingInfoId, typesettingCode, manufacturerMetaId, Collections.singletonList(deviceInfoId), Collections.singletonList(resolvedDeviceCode), data);
-    }
-
-    private void savePrintTask(String typesettingInfoId, String typesettingCode, String deviceInfoId, TypesettingDownloadTaskData data) {
-        savePrintTask(typesettingInfoId, typesettingCode, null, Collections.singletonList(deviceInfoId), Collections.emptyList(), data);
-    }
-
-    private void savePrintTask(String typesettingInfoId,
-                               String typesettingCode,
-                               String manufacturerMetaId,
-                               List<String> deviceInfoIds,
-                               List<String> deviceCodes,
-                               TypesettingDownloadTaskData data) {
-        List<String> normalizedDeviceInfoIds = normalizeStringList(deviceInfoIds);
-        List<String> normalizedDeviceCodes = normalizeStringList(deviceCodes);
-        if ((normalizedDeviceInfoIds.isEmpty() || normalizedDeviceCodes.isEmpty()) && data != null) {
-            if (normalizedDeviceInfoIds.isEmpty()) {
-                normalizedDeviceInfoIds = normalizeStringList(data.getDeviceInfoIds());
-                if (normalizedDeviceInfoIds.isEmpty() && StringUtils.isNotBlank(data.getDeviceInfoId())) {
-                    normalizedDeviceInfoIds = Collections.singletonList(data.getDeviceInfoId());
-                }
-            }
-            if (normalizedDeviceCodes.isEmpty()) {
-                normalizedDeviceCodes = normalizeStringList(data.getDeviceCodes());
-            }
-        }
-        if (data != null) {
-            if (StringUtils.isNotBlank(typesettingCode)) {
-                data.setId(typesettingCode);
-            }
-            data.setDeviceInfoIds(normalizedDeviceInfoIds);
-            data.setDeviceCodes(normalizedDeviceCodes);
-            if (StringUtils.isBlank(data.getDeviceInfoId()) && !normalizedDeviceInfoIds.isEmpty()) {
-                data.setDeviceInfoId(normalizedDeviceInfoIds.get(0));
-            }
-        }
-        TypesettingPrintTask task = new TypesettingPrintTask();
-        task.setTypesettingInfoId(typesettingInfoId);
-        task.setTypesettingCode(typesettingCode);
-        task.setManufacturerMetaId(manufacturerMetaId);
-        task.setDeviceInfoId(normalizedDeviceInfoIds);
-        task.setDeviceCode(normalizedDeviceCodes);
-        task.setStatus(TypesettingPrintTaskStatus.PENDING.getCode());
-        task.setData(data);
-        typesettingPrintTaskService.saveOrUpdate(task);
-    }
-
-    private List<String> normalizeStringList(List<String> source) {
-        if (source == null || source.isEmpty()) {
-            return Collections.emptyList();
-        }
-        LinkedHashSet<String> values = new LinkedHashSet<>();
-        for (String item : source) {
-            if (StringUtils.isNotBlank(item)) {
-                values.add(item);
-            }
-        }
-        return values.isEmpty() ? Collections.emptyList() : new ArrayList<>(values);
-    }
-
-    private void savePltBroadcastPrintTask(String typesettingInfoId,
-                                           String typesettingCode,
-                                           String manufacturerMetaId,
-                                           TypesettingDownloadTaskData originalData) {
-        savePltBroadcastPrintTask(typesettingInfoId, typesettingCode, manufacturerMetaId, originalData, null);
-    }
-
-    private void savePltBroadcastPrintTask(String typesettingInfoId,
-                                           String typesettingCode,
-                                           String manufacturerMetaId,
-                                           TypesettingDownloadTaskData originalData,
-                                           TypesettingInfo rootTypesettingInfo) {
-        LinkedHashSet<String> pltSet = new LinkedHashSet<>();
-        if (originalData != null) {
-            pltSet.addAll(normalizeStringList(originalData.getPlts()));
-        }
-        collectRequiredPltsRecursive(rootTypesettingInfo, pltSet, new HashSet<>());
-        if (pltSet.isEmpty()) {
-            return;
-        }
-        List<ManufacturerDeviceCfg> cuttingDeviceCfgs = findCuttingDeviceCfgs(manufacturerMetaId);
-        LinkedHashSet<String> cuttingDeviceInfoIds = new LinkedHashSet<>();
-        LinkedHashSet<String> cuttingDeviceCodes = new LinkedHashSet<>();
-        for (ManufacturerDeviceCfg cfg : cuttingDeviceCfgs) {
-            if (StringUtils.isNotBlank(cfg.getDeviceInfoId())) {
-                cuttingDeviceInfoIds.add(cfg.getDeviceInfoId());
-            }
-            if (StringUtils.isNotBlank(cfg.getDeviceCode())) {
-                cuttingDeviceCodes.add(cfg.getDeviceCode());
-            }
-        }
-        if (cuttingDeviceInfoIds.isEmpty() && originalData != null) {
-            cuttingDeviceInfoIds.addAll(normalizeStringList(originalData.getDeviceInfoIds()));
-            if (cuttingDeviceInfoIds.isEmpty() && StringUtils.isNotBlank(originalData.getDeviceInfoId())) {
-                cuttingDeviceInfoIds.add(originalData.getDeviceInfoId());
-            }
-        }
-        if (cuttingDeviceCodes.isEmpty() && originalData != null) {
-            cuttingDeviceCodes.addAll(normalizeStringList(originalData.getDeviceCodes()));
-        }
-        if (cuttingDeviceInfoIds.isEmpty() && originalData != null) {
-            cuttingDeviceInfoIds.addAll(normalizeStringList(originalData.getDeviceInfoIds()));
-            if (cuttingDeviceInfoIds.isEmpty() && StringUtils.isNotBlank(originalData.getDeviceInfoId())) {
-                cuttingDeviceInfoIds.add(originalData.getDeviceInfoId());
-            }
-        }
-        if (cuttingDeviceCodes.isEmpty() && originalData != null) {
-            cuttingDeviceCodes.addAll(normalizeStringList(originalData.getDeviceCodes()));
-        }
-        if (cuttingDeviceInfoIds.isEmpty()) {
-            return;
-        }
-        TypesettingDownloadTaskData pltOnlyData = new TypesettingDownloadTaskData();
-        pltOnlyData.setId(originalData == null ? typesettingInfoId : originalData.getId());
-        pltOnlyData.setDeviceInfoId(cuttingDeviceInfoIds.iterator().next());
-        pltOnlyData.setDeviceInfoIds(new ArrayList<>(cuttingDeviceInfoIds));
-        pltOnlyData.setDeviceCodes(new ArrayList<>(cuttingDeviceCodes));
-        pltOnlyData.setImamges(Collections.emptyList());
-        pltOnlyData.setPlts(new ArrayList<>(pltSet));
-        pltOnlyData.setJsons(Collections.emptyList());
-        pltOnlyData.setMarks(Collections.emptyList());
-        savePrintTask(typesettingInfoId + "_plt", typesettingCode, manufacturerMetaId, new ArrayList<>(cuttingDeviceInfoIds), new ArrayList<>(cuttingDeviceCodes), pltOnlyData);
-    }
-
-    private List<ManufacturerDeviceCfg> findCuttingDeviceCfgs(String manufacturerMetaId) {
-        Map<String, Object> filters = new HashMap<>();
-        if (StringUtils.isNotBlank(manufacturerMetaId)) {
-            filters.put("manufacturerMetaId", manufacturerMetaId);
-        }
-        List<ManufacturerDeviceCfg> cfgList = manufacturerDeviceCfgRepository.filterList(1, 1000, filters);
-        if (cfgList == null || cfgList.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<ManufacturerDeviceCfg> cuttingCfgs = new ArrayList<>();
-        for (ManufacturerDeviceCfg cfg : cfgList) {
-            if (cfg != null && cfg.getDeviceType() == DeviceType.CUTTING) {
-                cuttingCfgs.add(cfg);
-            }
-        }
-        return cuttingCfgs;
-    }
-
-    private TypesettingDownloadTaskData copyDownloadTaskDataWithoutPlts(TypesettingDownloadTaskData originalData) {
-        if (originalData == null) {
-            return null;
-        }
-        TypesettingDownloadTaskData copied = new TypesettingDownloadTaskData();
-        copied.setId(originalData.getId());
-        copied.setDeviceInfoId(originalData.getDeviceInfoId());
-        copied.setDeviceInfoIds(originalData.getDeviceInfoIds() == null ? Collections.emptyList() : new ArrayList<>(originalData.getDeviceInfoIds()));
-        copied.setDeviceCodes(originalData.getDeviceCodes() == null ? Collections.emptyList() : new ArrayList<>(originalData.getDeviceCodes()));
-        copied.setImamges(originalData.getImamges() == null ? Collections.emptyList() : new ArrayList<>(originalData.getImamges()));
-        copied.setPlts(Collections.emptyList());
-        copied.setJsons(originalData.getJsons() == null ? Collections.emptyList() : new ArrayList<>(originalData.getJsons()));
-        copied.setMarks(originalData.getMarks() == null ? Collections.emptyList() : new ArrayList<>(originalData.getMarks()));
-        return copied;
-    }
 
     /**
      * 开始打印：将排版数据根据状态机改为打印中状态

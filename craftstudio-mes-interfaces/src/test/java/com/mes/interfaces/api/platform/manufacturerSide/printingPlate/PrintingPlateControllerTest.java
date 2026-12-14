@@ -33,7 +33,7 @@ class PrintingPlateControllerTest {
 
     @BeforeEach
     void setUp() {
-        var controller = new PrintingPlateController(null, null, new AppPrintingPlateService(plates, pieces, null));
+        var controller = new PrintingPlateController(null, null, new AppPrintingPlateService(plates, pieces, null, null, null));
         mvc = MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new ApiControllerHandler()).build();
     }
 
@@ -113,7 +113,7 @@ class PrintingPlateControllerTest {
         cell.setSourceId("piece");
         cell.setQuantity(3);
         when(plates.findPrintSources("factory", Set.of("p")))
-                .thenReturn(List.of(new PrintSource("p", "layout", List.of(cell))));
+                .thenReturn(List.of(new PrintSource("p", "layout", List.of(cell), null)));
         doThrow(new IllegalArgumentException("工件数量不足")).when(pieces)
                 .completePrinting("factory", "job", Map.of("piece", 6));
         mvc.perform(post(API + "/completeById").param("id", "p").param("manufacturerMetaId", "factory"))

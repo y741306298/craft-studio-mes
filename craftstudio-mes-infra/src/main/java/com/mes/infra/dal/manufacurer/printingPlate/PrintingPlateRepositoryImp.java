@@ -90,21 +90,24 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     public List<PrintingPlate> findForGangedGroup(String manufacturerMetaId, Collection<String> plateIds) {
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
                 .and("_id").in(plateIds)).withReadPreference(ReadPreference.primary());
-        query.fields().include("typesettingId").include("status").include("groupId").include("leaveQuantity");
+        query.fields().include("typesettingId").include("status").include("groupId").include("leaveQuantity")
+                .include("element").include("marks").include("deviceCode");
         return mongoTemplate.find(query, poClass()).stream().map(PrintingPlatePo::toDO).toList();
     }
 
     @Override
-    public boolean reserveGangedGroup(String manufacturerMetaId, PrintingPlateGroup group) {
+    public boolean reserveGangedGroup(String manufacturerMetaId, PrintingPlateGroup group,
+                                      String deviceCode, String deviceName) {
         BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
         Date now = new Date();
         List<String> ids = group.plateIds();
         for (int i = 0; i < ids.size(); i++) {
             Criteria candidate = Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("_id").is(ids.get(i))
-                    .orOperator(Criteria.where("groupId").is(group.groupId()),
+                    .orOperator(Criteria.where("groupId").is(group.groupId()).and("deviceCode").in(null, deviceCode),
                             Criteria.where("groupId").is(null).and("status").in(GANGING_READY));
             bulk.updateOne(new SoftDeleteQuery(candidate),
-                    new Update().set("groupId", group.groupId()).set("groupOrder", i + 1).set("updateTime", now));
+                    new Update().set("groupId", group.groupId()).set("groupOrder", i + 1).set("updateTime", now)
+                            .set("deviceCode", deviceCode).set("deviceName", deviceName));
         }
         // 部分写入可在回调重试时按同一个 groupId 继续，避免重复占用或划转工件。
         return bulk.execute().getMatchedCount() == ids.size();
@@ -153,13 +156,13 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
         List<PrintSource> sources = new ArrayList<>();
         Set<String> missing = new HashSet<>(ids);
         for (TypesettingResultPo result : mongoTemplate.find(sourceQuery(manufacturerMetaId, ids), TypesettingResultPo.class)) {
-            sources.add(new PrintSource(result.getId(), result.getTypesettingId(), result.getTypesettingCells()));
+            sources.add(new PrintSource(result.getId(), result.getTypesettingId(), result.getTypesettingCells(), result.getMarks()));
             missing.remove(result.getId());
         }
         // 二次排版可能引用拆分前的排版记录，按同层缺失的主键一次补齐。
         if (!missing.isEmpty()) {
             for (TypesettingPo legacy : mongoTemplate.find(sourceQuery(manufacturerMetaId, missing), TypesettingPo.class)) {
-                sources.add(new PrintSource(legacy.getId(), legacy.getTypesettingId(), legacy.getTypesettingCells()));
+                sources.add(new PrintSource(legacy.getId(), legacy.getTypesettingId(), legacy.getTypesettingCells(), legacy.getMarks()));
             }
         }
         return sources;
@@ -168,7 +171,7 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     private SoftDeleteQuery sourceQuery(String manufacturerMetaId, Collection<String> ids) {
         SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
                 .and("_id").in(ids));
-        query.fields().include("typesettingId").include("typesettingCells.sourceId")
+        query.fields().include("typesettingId").include("marks").include("typesettingCells.sourceId")
                 .include("typesettingCells.sourceType").include("typesettingCells.quantity");
         return query;
     }

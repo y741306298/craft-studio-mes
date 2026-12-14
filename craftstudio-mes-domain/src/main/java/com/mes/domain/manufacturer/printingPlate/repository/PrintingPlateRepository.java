@@ -18,7 +18,7 @@ public interface PrintingPlateRepository extends BaseRepository<PrintingPlate> {
 
     List<PrintingPlate> findForGangedGroup(String manufacturerMetaId, Collection<String> plateIds);
 
-    boolean reserveGangedGroup(String manufacturerMetaId, PrintingPlateGroup group);
+    boolean reserveGangedGroup(String manufacturerMetaId, PrintingPlateGroup group, String deviceCode, String deviceName);
 
     void openGangedGroupForPrinting(String manufacturerMetaId, PrintingPlateGroup group);
 

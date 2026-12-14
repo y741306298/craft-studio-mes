@@ -10,6 +10,8 @@ import com.mes.domain.manufacturer.printingPlate.vo.PrintCompletion;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
+import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
+import com.mes.domain.manufacturer.typesetting.repository.TypesettingPrintTaskRepository;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
@@ -27,6 +29,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,6 +45,8 @@ public class AppPrintingPlateService {
     private final PrintingPlateRepository plates;
     private final ProductionPieceService productionPieces;
     private final TypesettingResultRepository layouts;
+    private final PrintTaskFactory printTaskFactory;
+    private final TypesettingPrintTaskRepository printTasks;
 
     public PagedResult<PrintingPlate> list(PrintingPlateListRequest request, String authenticatedManufacturerId) {
         String manufacturerId = manufacturer(request.manufacturerMetaId(), authenticatedManufacturerId);
@@ -152,20 +158,51 @@ public class AppPrintingPlateService {
         }
 
         PrintingPlateGroup group = new PrintingPlateGroup(groupId, members.stream().map(PrintingPlate::getId).toList());
-        if (!plates.reserveGangedGroup(factory, group)) {
+        String reservedCode = members.stream().filter(plate -> groupId.equals(plate.getGroupId()))
+                .map(PrintingPlate::getDeviceCode).filter(StringUtils::isNotBlank).findFirst().orElse(null);
+        var targets = printTaskFactory.forGroup(factory, reservedCode);
+        var device = targets.device();
+        if (!plates.reserveGangedGroup(factory, group, device.getDeviceCode(), device.getDeviceName())) {
             throw new IllegalStateException("印版分组状态已变化，请重试制版回调：" + groupId);
         }
+        List<TypesettingPrintTask> tasks = new ArrayList<>();
+        Map<String, Map<String, Integer>> quantitiesByPlate = new LinkedHashMap<>();
         for (PrintingPlate plate : pending) {
             if (plate.getLeaveQuantity() == null || plate.getLeaveQuantity() <= 0) {
                 throw new IllegalStateException("印版待打印数量无效：" + plate.getId());
             }
+            Map<String, PrintSource> sources = loadSources(factory, plate.getId());
+            Map<String, Integer> quantities = resolvePrintQuantities(sources, plate.getId(), plate.getLeaveQuantity());
+            var files = normalizedFiles(plate, sources);
+            tasks.addAll(printTaskFactory.build(targets, files, quantities.keySet(), false));
             if (!PrintSource.isMirror(plate.getId(), plate.getTypesettingId())) {
-                productionPieces.preparePlateForPrinting(factory, plate.getId(),
-                        resolvePrintQuantities(factory, plate.getId(), plate.getLeaveQuantity()));
+                quantitiesByPlate.put(plate.getId(), quantities);
             }
         }
+        quantitiesByPlate.forEach((id, quantities) -> productionPieces.preparePlateForPrinting(factory, id, quantities));
+        // 全组工件准备就绪才发布任务。写入中断时仍可由下一次回调按同一组补齐。
+        printTasks.insertGroupTasksIfAbsent(tasks);
         plates.openGangedGroupForPrinting(factory, group);
         log.info("自动分组已进入待打印，manufacturerMetaId={}, groupId={}, plateIds={}", factory, groupId, group.plateIds());
+    }
+
+    private PrintTaskFactory.PlateFiles normalizedFiles(PrintingPlate plate, Map<String, PrintSource> sources) {
+        var element = plate.getElement();
+        if (element == null || element.getPlt() == null || StringUtils.isAnyBlank(element.getJson(),
+                element.getFormeSvg(), element.getPlt().getNormal(), element.getPlt().getReverse())) {
+            throw new IllegalStateException("自动分组印版缺少 JSON、SVG 或 PLT 文件：" + plate.getId());
+        }
+        Set<String> marks = new LinkedHashSet<>();
+        if (plate.getMarks() != null) {
+            marks.addAll(plate.getMarks().values());
+        }
+        for (PrintSource source : sources.values()) {
+            if (source.marks() != null) {
+                marks.addAll(source.marks().values());
+            }
+        }
+        return new PrintTaskFactory.PlateFiles(plate.getId(), plate.getTypesettingId(), element.getJson(),
+                element.getFormeSvg(), marks, List.of(element.getPlt().getNormal(), element.getPlt().getReverse()));
     }
 
     private boolean canJoinGangedGroup(PrintingPlate plate, String groupId) {
@@ -193,16 +230,16 @@ public class AppPrintingPlateService {
         if (completion.leaveQuantity() > 0
                 && !PrintSource.isMirror(completion.plateId(), completion.typesettingId())) {
             productionPieces.completePrinting(manufacturerId, completion.completionId(),
-                    resolvePrintQuantities(manufacturerId, completion.plateId(), completion.leaveQuantity()));
+                    resolvePrintQuantities(loadSources(manufacturerId, completion.plateId()),
+                            completion.plateId(), completion.leaveQuantity()));
         }
         if (!plates.completePrinting(completion)) {
             throw new IllegalArgumentException("印版已发生变化，请刷新后重试");
         }
     }
 
-    private Map<String, Integer> resolvePrintQuantities(String manufacturerId, String plateId, int copies) {
-        Map<String, PrintSource> sources = loadSources(manufacturerId, plateId);
-        Map<String, Integer> quantities = new HashMap<>();
+    private Map<String, Integer> resolvePrintQuantities(Map<String, PrintSource> sources, String plateId, int copies) {
+        Map<String, Integer> quantities = new LinkedHashMap<>();
         accumulate(plateId, copies, sources, new HashSet<>(), quantities);
         return quantities;
     }
