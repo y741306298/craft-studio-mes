@@ -1,6 +1,7 @@
 package com.mes.interfaces.api.platform.configSide.manufacturerMeta;
 
 import com.mes.domain.shared.utils.JsonLogUtil;
+import com.alibaba.fastjson.JSON;
 import com.mes.application.command.auth.AppLoginService;
 import com.mes.application.command.device.AppDeviceService;
 import com.mes.application.command.manufacturerMeta.AppManufacturerDeviceCfgService;
@@ -15,6 +16,7 @@ import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.interfaces.api.platform.manufacturerSide.manufacturer.ManufacturerFactoryDeviceBindResp;
 import com.mes.interfaces.api.platform.manufacturerSide.manufacturer.ManufacturerFactoryDeviceResp;
 import com.mes.interfaces.api.platform.manufacturerSide.manufacturer.ManufacturerFactoryDownloadTaskResp;
+import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowException;
 import com.piliofpala.craftstudio.shared.domain.base.repository.PagedQuery;
 import com.piliofpala.craftstudio.shared.domain.base.repository.PagedResult;
 import jakarta.validation.Valid;
@@ -198,6 +200,18 @@ public class ManufacturerDeviceCfgController {
         return ApiResponse.success("success");
     }
 
+    /** 按 typesettingCode 下载指定印版的 PLT 文件，可重复调用。 */
+    @GetMapping("/factory/task/plt/download")
+    public ApiResponse<ManufacturerFactoryDownloadTaskResp> downloadPlatePlt(
+            @RequestParam(name = "code", required = false) String code) {
+        var item = new ManufacturerFactoryDownloadTaskResp();
+        item.setPlts(appDeviceCfgService.downloadPltsByCode(code));
+        item.setId(code.trim());
+        item.setImamges(List.of());
+        item.setJsons(List.of());
+        return ApiResponse.success(item);
+    }
+
     /**
      * 领取下载任务
      * @param request 机器信息（设备id与绑定版本）
@@ -206,23 +220,11 @@ public class ManufacturerDeviceCfgController {
     @PostMapping("/factory/task/claim")
     public ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> claimFactoryDownloadTasks(
             @Valid @RequestBody ManufacturerFactoryDownloadTaskRequest request) {
-        return claimDeviceTasks(request, false);
-    }
-
-    /** 仅领取当前绑定设备的 PLT 任务，保留打印任务。 */
-    @PostMapping("/factory/task/plt/claim")
-    public ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> claimFactoryPltTasks(
-            @Valid @RequestBody ManufacturerFactoryDownloadTaskRequest request) {
-        return claimDeviceTasks(request, true);
-    }
-
-    private ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> claimDeviceTasks(
-            ManufacturerFactoryDownloadTaskRequest request, boolean pltOnly) {
         logger.info("接收到轮询领取任务，入参为"+ JsonLogUtil.toJSONString(request));
         List<TypesettingDownloadTaskData> tasks;
         try {
             tasks = appDeviceCfgService.listDownloadTasksByDeviceCfg(
-                    request.getMachine().getId(), request.getMachine().getVersion(), pltOnly);
+                    request.getMachine().getId(), request.getMachine().getVersion());
         } catch (IllegalStateException ex) {
             return ApiResponse.fail(ApiResponse.RepStatusCode.badParams, ex.getMessage());
         }

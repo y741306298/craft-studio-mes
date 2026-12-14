@@ -97,25 +97,18 @@ class GroupDownloadTaskRepositoryTest {
     }
 
     @Test
-    void devicePltPollLeavesPrintAndOtherDevicesPending() {
+    void exactPlateDownloadIsRepeatableAndLeavesBothClaimStatesUntouched() {
         mongo.getCollection("typesetting_print_task").insertMany(List.of(
-                task("print", "a", false), task("cut", "a", true),
-                task("foreign", "a", true).append("manufacturerMetaId", "other"),
-                task("deleted", "a", true).append("deleteAt", new Date()),
-                task("done", "a", true).append("status", "已领取"),
-                task("other-device", "a", true).append("deviceCode", List.of("C3")),
-                task("blank", "a", true).append("data", new Document("plts", List.of(" ")))));
-        var pending = tasks.findPendingForDevice("factory", "C1", true);
-        assertEquals(List.of("cut"), pending.stream().map(TypesettingPrintTask::getId).toList());
-        var cut = pending.getFirst();
-        cut.setDeviceCode(List.of("C2"));
-        cut.setDeviceInfoId(List.of("id2"));
-        assertTrue(tasks.updatePendingTargets(cut, List.of("C1", "C2")));
-        assertTrue(tasks.findPendingForDevice("factory", "C1", true).isEmpty());
-        assertEquals("cut", tasks.findPendingForDevice("factory", "C2", true).getFirst().getId());
-        assertTrue(tasks.findPendingForDevice("factory", "C1", false).stream()
-                .anyMatch(task -> "print".equals(task.getId())));
-        assertEquals(List.of("C1", "C2"), tasks.findById("print").getDeviceCode());
+                task("pending", "a", true), task("done", "a", true).append("status", "已领取"),
+                task("other", "ab", true), task("print", "a", false),
+                task("deleted", "a", true).append("deleteAt", new Date())));
+        for (int i = 0; i < 2; i++) {
+            assertEquals(List.of("done", "pending"), tasks.findPltByCode("a").stream()
+                    .map(TypesettingPrintTask::getId).sorted().toList());
+        }
+        assertEquals("待领取", tasks.findById("pending").getStatus());
+        assertEquals(List.of("C1", "C2"), tasks.findById("pending").getDeviceCode());
+        assertEquals("已领取", tasks.findById("done").getStatus());
     }
 
     @Test

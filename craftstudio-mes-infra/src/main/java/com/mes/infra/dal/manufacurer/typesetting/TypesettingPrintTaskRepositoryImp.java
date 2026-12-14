@@ -51,22 +51,15 @@ public class TypesettingPrintTaskRepositoryImp extends BaseRepositoryImp<Typeset
                 .and("typesettingCode").in(plateIds).and("groupClaimId").is(claimId));
     }
 
+    @Override
+    public List<TypesettingPrintTask> findPltByCode(String typesettingCode) {
+        return readDownloads(withDownloadFiles(Criteria.where("typesettingCode").is(typesettingCode),
+                TypesettingPrintTaskType.PLT));
+    }
+
     private Criteria plateTasks(String manufacturerMetaId, List<String> plateIds, TypesettingPrintTaskType type) {
         Criteria match = Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("typesettingCode").in(plateIds);
         return withDownloadFiles(match, type);
-    }
-
-    @Override
-    public List<TypesettingPrintTask> findPendingForDevice(String manufacturerMetaId, String deviceCode, boolean pltOnly) {
-        Criteria pending = Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
-                .and("status").is(TypesettingPrintTaskStatus.PENDING.getCode()).and("deviceCode").is(deviceCode);
-        if (pltOnly) {
-            pending = withDownloadFiles(pending, TypesettingPrintTaskType.PLT);
-        }
-        // 领取会改变待领取集合，按设备一次读取，避免按偏移量翻页时漏掉任务。
-        Query query = new SoftDeleteQuery(pending).withReadPreference(ReadPreference.primary())
-                .with(Sort.by(Sort.Direction.DESC, "updateTime", "_id"));
-        return mongoTemplate.find(query, poClass()).stream().map(TypesettingPrintTaskPo::toDO).toList();
     }
 
     private Criteria withDownloadFiles(Criteria match, TypesettingPrintTaskType type) {
