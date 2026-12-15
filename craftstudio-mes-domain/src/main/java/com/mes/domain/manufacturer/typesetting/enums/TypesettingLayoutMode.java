@@ -214,7 +214,7 @@ public enum TypesettingLayoutMode {
             "side_aux_line",
             null,
             "none",
-            10,
+            0,
             false
     ),
     /**
