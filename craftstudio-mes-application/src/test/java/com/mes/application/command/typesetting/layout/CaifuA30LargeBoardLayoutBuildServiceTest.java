@@ -43,7 +43,7 @@ class CaifuA30LargeBoardLayoutBuildServiceTest {
     void expandsOnlyLeftAndRightAndPlacesBlackStripFlushRight() {
         FormeBuildContext context = context(300, null);
         FormeLayoutBuildResult result = build(context);
-        assertEquals(10, builder.supportMode().getNestingSpacingMm());
+        assertEquals(0, builder.supportMode().getNestingSpacingMm());
         assertEquals(9, result.getMargin().getLeft());
         assertEquals(0, result.getMargin().getTop());
         assertEquals(4, result.getMargin().getRight());
