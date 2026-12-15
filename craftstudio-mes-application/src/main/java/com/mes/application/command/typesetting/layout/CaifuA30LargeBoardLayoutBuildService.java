@@ -2,46 +2,30 @@ package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
-import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
-import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
-import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 
 @Service
 public class CaifuA30LargeBoardLayoutBuildService extends CaifuLayoutBuildService {
-    /**
-     * XY切割（切割辅助线-裁赋A30大板）规则备注：
-     * 1) 在原svg基础上扩边：上20mm、右5mm、左8mm，扩边后左上角作为新原点；
-     * 2) 生成元素A：宽3mm、高=扩边后大板高度的黑色PNG；
-     * 3) 在 x=(2+svg.width), y=0 放置元素A；
-     * 4) 生成元素B：宽8mm、高3mm的黑色PNG；
-     * 5) 遍历 typesettingInfo.typesettingCells，按每个cell在当前版中的“左下角”为参考，
-     *    在其左8mm、上438mm位置放置元素B；若超出大板上边界则不放置。
-     */
-    private static final int EXPAND_TOP_MM = 20;
-    private static final int EXPAND_LEFT_MM = 8;
-    private static final int EXPAND_RIGHT_MM = 5;
+    private static final int EXPAND_TOP_MM = 5;
+    private static final int EXPAND_BOTTOM_MM = 5;
+    private static final int EXPAND_LEFT_MM = 9;
+    private static final int EXPAND_RIGHT_MM = 4;
 
     private static final int MARK_A_WIDTH_MM = 3;
-    private static final int MARK_C_OFFSET_X_MM = 10;
     private static final int MARK_B_WIDTH_MM = 8;
     private static final int MARK_B_HEIGHT_MM = 3;
-    private static final int MARK_B_OFFSET_LEFT_MM = 8;
-    private static final int MARK_B_OFFSET_UP_MM = 438;
-
-    private final OssTagUploadService ossTagUploadService;
+    private static final int MARK_B_OFFSET_UP_MM = 430;
 
     public CaifuA30LargeBoardLayoutBuildService(OssTagUploadService ossTagUploadService) {
         super(ossTagUploadService);
-        this.ossTagUploadService = ossTagUploadService;
     }
 
     @Override
@@ -51,22 +35,22 @@ public class CaifuA30LargeBoardLayoutBuildService extends CaifuLayoutBuildServic
 
     @Override
     public FormeLayoutBuildResult build(FormeBuildContext context) {
-        int originalWidth = context.getNestedWidth().intValue();
-        int originalHeight = context.getNestedHeight().intValue();
-        int expandedHeight = originalHeight + EXPAND_TOP_MM;
+        int expandedWidth = context.getNestedWidth().intValue() + EXPAND_LEFT_MM + EXPAND_RIGHT_MM;
+        double expandedHeight = context.getNestedHeight().doubleValue() + EXPAND_TOP_MM + EXPAND_BOTTOM_MM;
+        Set<Integer> markBYs = resolveMarkBYs(context, expandedHeight);
 
         FormeLayoutBuildResult result = new FormeLayoutBuildResult();
         FormeGenerationRequest.Margin margin = new FormeGenerationRequest.Margin();
         margin.setLeft(EXPAND_LEFT_MM);
         margin.setTop(EXPAND_TOP_MM);
         margin.setRight(EXPAND_RIGHT_MM);
-        margin.setBottom(0);
+        margin.setBottom(EXPAND_BOTTOM_MM);
         result.setMargin(margin);
 
         String tagUploadSubDir = buildTagUploadSubDir(context);
         String elementA = ossTagUploadService.uploadTagPng(
                 context.getBusinessId(),
-                createBlackPng(MARK_A_WIDTH_MM, expandedHeight),
+                createBlackPng(MARK_A_WIDTH_MM, (int) Math.ceil(expandedHeight)),
                 tagUploadSubDir
         );
         String elementB = ossTagUploadService.uploadTagPng(
@@ -76,35 +60,14 @@ public class CaifuA30LargeBoardLayoutBuildService extends CaifuLayoutBuildServic
         );
 
         List<FormeGenerationRequest.Mark> marks = new ArrayList<>();
-        marks.add(createMark(
-                elementA,
-                MARK_A_WIDTH_MM,
-                expandedHeight,
-                MARK_C_OFFSET_X_MM + originalWidth,
-                0
-        ));
-
-        List<CellOrigin> cellOrigins = extractCellOrigins(context.getTypesettingInfo());
-        List<TypesettingSourceCell> typesettingCells = context.getTypesettingInfo() == null
-                ? null : context.getTypesettingInfo().getTypesettingCells();
-        if (typesettingCells != null && !typesettingCells.isEmpty()) {
-            int count = Math.min(typesettingCells.size(), cellOrigins.size());
-            for (int i = 0; i < count; i++) {
-                CellOrigin origin = cellOrigins.get(i);
-                int bX = origin.getX() - MARK_B_OFFSET_LEFT_MM;
-                // 业务坐标以cell左下角为原点（y轴向上），绘制坐标以扩边后左上角为原点（y轴向下）
-                int bY = expandedHeight - origin.getY() - MARK_B_OFFSET_UP_MM - MARK_B_HEIGHT_MM;
-                if (bY < 0 || bY + MARK_B_HEIGHT_MM > expandedHeight) {
-                    continue;
-                }
-                marks.add(createMark(elementB, MARK_B_WIDTH_MM, MARK_B_HEIGHT_MM, bX, bY));
-            }
+        marks.add(createMark(elementA, MARK_A_WIDTH_MM, expandedHeight, expandedWidth - MARK_A_WIDTH_MM, 0));
+        for (int y : markBYs) {
+            marks.add(createMark(elementB, MARK_B_WIDTH_MM, MARK_B_HEIGHT_MM, 0, y));
         }
 
         if (context.getTypesettingInfo() != null) {
             LinkedHashMap<String, String> markFiles = new LinkedHashMap<>();
             markFiles.put("elementA", elementA);
-            markFiles.put("elementC", elementA);
             markFiles.put("elementB", elementB);
             context.getTypesettingInfo().setMarks(markFiles);
         }
@@ -116,75 +79,29 @@ public class CaifuA30LargeBoardLayoutBuildService extends CaifuLayoutBuildServic
         return result;
     }
 
-    private List<CellOrigin> extractCellOrigins(TypesettingInfo typesettingInfo) {
-        if (typesettingInfo == null || typesettingInfo.getElement() == null || typesettingInfo.getElement().getGridLines() == null) {
-            return Collections.singletonList(new CellOrigin(0, 0));
+    private Set<Integer> resolveMarkBYs(FormeBuildContext context, double expandedHeight) {
+        List<NestedSvgPlacement> placements = context.getNestedSvgPlacements();
+        if (placements == null) {
+            throw new IllegalArgumentException("裁赋 A30 大板缺少 nestedSvg 子图位置，无法定位辅助线");
         }
-        TypesettingElement.GridLines gridLines = typesettingInfo.getElement().getGridLines();
-        List<Double> xs = gridLines.getXs();
-        List<Double> ys = gridLines.getYs();
-        if (xs == null || xs.isEmpty() || ys == null || ys.isEmpty()) {
-            return Collections.singletonList(new CellOrigin(0, 0));
+        Set<Integer> ys = new TreeSet<>();
+        double bottom = Double.NEGATIVE_INFINITY;
+        for (NestedSvgPlacement placement : placements) {
+            addMarkBY(ys, placement.centerY(), expandedHeight);
+            bottom = Math.max(bottom, placement.bottom());
         }
-        List<Double> sortedXs = new ArrayList<>(xs);
-        List<Double> sortedYs = new ArrayList<>(ys);
-        sortedXs.sort(Comparator.naturalOrder());
-        sortedYs.sort(Comparator.naturalOrder());
-        List<CellOrigin> origins = new ArrayList<>();
-        for (Double y : sortedYs) {
-            if (y == null) {
-                continue;
-            }
-            for (Double x : sortedXs) {
-                if (x == null) {
-                    continue;
-                }
-                origins.add(new CellOrigin((int) Math.round(x), (int) Math.round(y)));
-            }
+        if (!placements.isEmpty()) {
+            addMarkBY(ys, bottom, expandedHeight);
         }
-        return origins.isEmpty() ? Collections.singletonList(new CellOrigin(0, 0)) : origins;
+        return ys;
     }
 
-    protected String buildTagUploadSubDir(FormeBuildContext context) {
-        String manufacturerMetaId = context.getTypesettingInfo() == null ? null : context.getTypesettingInfo().getManufacturerMetaId();
-        String typesettingId = context.getTypesettingInfo() == null ? null : context.getTypesettingInfo().getTypesettingId();
-        if (isBlank(manufacturerMetaId) || isBlank(typesettingId)) {
-            return "mark";
-        }
-        return "mark/" + manufacturerMetaId + "/" + typesettingId;
-    }
-
-    private boolean isBlank(String value) {
-        return value == null || value.trim().isEmpty();
-    }
-
-    protected FormeGenerationRequest.Mark createMark(String img, int width, int height, int x, int y) {
-        FormeGenerationRequest.Mark mark = new FormeGenerationRequest.Mark();
-        mark.setImg(img);
-        mark.setSize(createSize(BigDecimal.valueOf(width), BigDecimal.valueOf(height)));
-        mark.setPosition(createPosition(Math.max(0, x), Math.max(0, y)));
-        return mark;
-    }
-
-    protected com.mes.application.command.graphics.RemotePng createBlackPng(int width, int height) {
-        return com.mes.application.command.graphics.RemoteGraphics.png("BLACK", com.mes.application.command.graphics.RemoteGraphics.params("width", width, "height", height));
-    }
-
-    private static class CellOrigin {
-        private final int x;
-        private final int y;
-
-        private CellOrigin(int x, int y) {
-            this.x = x;
-            this.y = y;
-        }
-
-        private int getX() {
-            return x;
-        }
-
-        private int getY() {
-            return y;
+    private void addMarkBY(Set<Integer> ys, double originalY, double expandedHeight) {
+        // 原图与外扩印版均向下为正。B 的左上角在外扩后的参考线上方 430mm。
+        double y = originalY + EXPAND_TOP_MM - MARK_B_OFFSET_UP_MM;
+        long roundedY = Math.round(y);
+        if (y >= 0 && y + MARK_B_HEIGHT_MM <= expandedHeight && roundedY + MARK_B_HEIGHT_MM <= expandedHeight) {
+            ys.add((int) roundedY);
         }
     }
 }

@@ -46,7 +46,7 @@
 | `SHAPED_CUTTING_PLT_QR_SQUARE` | `shaped_cutting_plt_qr_square` | `shaped_typesetting`（异形排版） | 异形切割（plt二维码）-方形定位点 | ✅ | ✅ | ✅ | `plt_qr` | `xxx` | `square` |
 | `XY_CUTTING_AUX_LINE_CAIFU_A20PR0` | `xy_cutting_aux_line_caifu_a20pr0` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-裁赋A20PR0） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 | `XY_CUTTING_AUX_LINE_CAIFU_A30_SMALL_GRAPH` | `xy_cutting_aux_line_caifu_a30_small_graph` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-裁赋A30小图） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
-| `XY_CUTTING_AUX_LINE_CAIFU_A30_LARGE_BOARD` | `xy_cutting_aux_line_caifu_a30_large_board` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-裁赋A30大板） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
+| `XY_CUTTING_AUX_LINE_CAIFU_A30_LARGE_BOARD` | `xy_cutting_aux_line_caifu_a30_large_board` | `vertical_typesetting`（纵向排版） | xy切割(切割辅助线-裁赋A30大板） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 | `XY_CUTTING_AUX_LINE_CAIFU_OPEN_BACK_A30H_FILM` | `xy_cutting_aux_line_caifu_open_back_a30h_film` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-裁赋开背A30H覆膜） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 | `XY_CUTTING_AUX_LINE_CAIFU_OPEN_BACK_A30H_NO_FILM` | `xy_cutting_aux_line_caifu_open_back_a30h_no_film` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-裁赋开背A30H不覆膜） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 | `XY_CUTTING_AUX_LINE_CAIFU_OPEN_BACK_A30PRO_NO_FILM` | `xy_cutting_aux_line_caifu_open_back_a30pro_no_film` | `vertical_typesetting`（竖直排版） | 裁赋开背A30pro不覆膜 | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
@@ -56,6 +56,14 @@
 ---
 
 ## 4. 自动回填机制（服务端）
+
+### 裁赋 A30 大板标记规则
+
+- 纵向排版，间隔 10 mm。原 SVG 左扩 9 mm、右扩 4 mm、上下各扩 5 mm，印版总高度增加 10 mm。外扩后以左上角为原点，y 向下增加。
+- 元素 A 为宽 3 mm、与外扩后印版等高的黑色 PNG，左上角为 `(外扩后宽度 - 3, 0)`。
+- 从 `nestedSvg` 读取带 ID 的子图位置。同一 ID 排放多次时分别计算，子印版内部零件不重复计算。优先读取 `data-cell-y` 和 `data-cell-height`，没有时使用变换后的图形边界。不再依赖 `gridLines` 或来源单元数量。
+- 原图中每个子图贡献一个参考值 `ys = (上边 y + 下边 y) / 2 + 5`，另补一个 `ys = 所有子图下边 y 的最大值 + 5`。版底有留白时，以最低子图的下边为准。
+- 元素 B 为 8 × 3 mm 黑色 PNG，左上角位于 `(0, ys - 430)`。按整数毫米四舍五入，相同位置只绘制一次，取整前后均须整块位于印版内。例如子图原始范围为 400 至 600 mm，只有这一张子图时，B 的 y 分别为 75 和 175 mm。
 
 ### 裁赋开背 A30pro 不覆膜标记规则
 

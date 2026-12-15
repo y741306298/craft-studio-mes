@@ -24,6 +24,7 @@ import com.aliyun.oss.model.ObjectMetadata;
 import com.mes.application.command.typesetting.layout.FormeBuildContext;
 import com.mes.application.command.typesetting.layout.CaifuOpenBackA30HFilmNestingRuleService;
 import com.mes.application.command.typesetting.layout.FormeLayoutBuildResult;
+import com.mes.application.command.typesetting.layout.NestedSvgPlacement;
 import com.mes.application.command.typesetting.layout.NestingRequestRuleService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
@@ -2236,7 +2237,9 @@ public class AppTypesettingService {
         if (nestedWidth == null || nestedHeight == null) {
             throw new IllegalArgumentException("buildFormeGenerationRequest 缺少必要参数：nestedWidth 和 nestedHeight 必须有入参");
         }
-        SvgRootSize rawNestedSize = resolveRawNestedSize(typesettingInfo);
+        FormeBuildContext buildContext = new FormeBuildContext();
+        buildContext.setTypesettingInfo(typesettingInfo);
+        SvgRootSize rawNestedSize = loadNestedSvgAndResolveSize(buildContext, layoutMode);
         if (rawNestedSize != null) {
             nestedWidth = rawNestedSize.width;
             nestedHeight = rawNestedSize.height;
@@ -2249,8 +2252,6 @@ public class AppTypesettingService {
             throw new IllegalArgumentException("未找到排版模式构建服务: " + layoutMode.getCode());
         }
         // 2) 组装构建上下文（统一单位：mm）
-        FormeBuildContext buildContext = new FormeBuildContext();
-        buildContext.setTypesettingInfo(typesettingInfo);
         buildContext.setBusinessId(businessId);
         buildContext.setNestedWidth(nestedWidth);
         buildContext.setNestedHeight(nestedHeight);
@@ -2432,20 +2433,28 @@ public class AppTypesettingService {
     }
 
     /**
-     * 从 nestedSvg 根节点读取原始排版宽高。
+     * 从 nestedSvg 根节点读取原始宽高，A30 大板在同一次流式读取中提取子图位置。
      *
      * <p>confirmLayout / confirmPrint 为了列表展示会把 element.width/height 同步为扩边后的印版尺寸。
      * 如果后续重复确认或生成 mirror 印版时继续使用已扩边的 element.height，底部标签条坐标会被重复推高
      * （例如 double-side mirror 的 bottom mark 会多出上下 20mm 标签条）。因此构建算法请求时优先以
      * nestedSvg 根节点尺寸作为真正的原始 nested 尺寸，下载或解析失败时再退回 element.width/height。</p>
      */
-    private SvgRootSize resolveRawNestedSize(TypesettingInfo typesettingInfo) {
+    private SvgRootSize loadNestedSvgAndResolveSize(FormeBuildContext context, TypesettingLayoutMode layoutMode) {
+        TypesettingInfo typesettingInfo = context.getTypesettingInfo();
         if (typesettingInfo == null || typesettingInfo.getElement() == null
                 || StringUtils.isBlank(typesettingInfo.getElement().getNestedSvg())) {
             return null;
         }
         try {
-            return scanNestedSvg(typesettingInfo.getElement().getNestedSvg(), this::readSvgRootSize);
+            return scanNestedSvg(typesettingInfo.getElement().getNestedSvg(), xml -> {
+                SvgRootSize size = readSvgRootSize(xml);
+                if (layoutMode == TypesettingLayoutMode.XY_CUTTING_AUX_LINE_CAIFU_A30_LARGE_BOARD) {
+                    BigDecimal height = size != null ? size.height : typesettingInfo.getElement().getHeight();
+                    context.setNestedSvgPlacements(NestedSvgPlacement.read(xml, height.doubleValue()));
+                }
+                return size;
+            });
         } catch (Exception e) {
             log.warn("解析 nestedSvg 原始尺寸失败，回退使用 element.width/height: typesettingId={}, nestedSvg={}, error={}",
                     typesettingInfo.getTypesettingId(), typesettingInfo.getElement().getNestedSvg(), e.getMessage());

@@ -4,6 +4,7 @@ import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -13,6 +14,8 @@ public class FormeBuildContext {
     private TypesettingInfo typesettingInfo;
     /** 本次业务主键（优先 typesettingId，兜底 record id）。 */
     private String businessId;
+    /** 读取原始宽高时同步提取的子图位置，坐标尚未外扩。 */
+    private List<NestedSvgPlacement> nestedSvgPlacements;
     /** 原始 element 宽度，单位 mm。 */
     private BigDecimal nestedWidth;
     /** 原始 element 高度，单位 mm。 */
