@@ -85,6 +85,8 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
             addBlockY(elementBYs, y + ELEMENT_B_FIRST_OFFSET_Y_MM, bottomY);
             addBlockY(elementBYs, y + ELEMENT_B_SECOND_OFFSET_Y_MM, bottomY);
         }
+        // 仅 C 额外以扩边后的印版底边为基准，沿用行间标记的越界检查和去重。
+        addBlockY(elementCYs, bottomY - ELEMENT_C_OFFSET_UP_MM, bottomY);
 
         List<FormeGenerationRequest.Mark> marks = new ArrayList<>();
         for (int y : elementCYs) {
