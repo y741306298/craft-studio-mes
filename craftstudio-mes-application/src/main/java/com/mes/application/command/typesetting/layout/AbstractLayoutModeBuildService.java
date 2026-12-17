@@ -52,12 +52,8 @@ public abstract class AbstractLayoutModeBuildService implements TypesettingLayou
             include(x + width, y + height, transform);
         }
 
-        private boolean isEmpty() {
+        protected boolean isEmpty() {
             return Double.isInfinite(minX) || Double.isInfinite(minY) || Double.isInfinite(maxX) || Double.isInfinite(maxY);
-        }
-
-        protected double centerY() {
-            return maxY > minY ? (minY + maxY) / 2 : Double.NaN;
         }
 
         protected BigDecimal getMinX() {

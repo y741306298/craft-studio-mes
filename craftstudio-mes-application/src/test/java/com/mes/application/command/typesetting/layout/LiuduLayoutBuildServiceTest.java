@@ -32,21 +32,35 @@ class LiuduLayoutBuildServiceTest {
     }
 
     @Test
-    void usesEveryPlacementOnceAndAddsTenInExpandedCoordinates() throws IOException {
+    void usesMidpointOfTheTwentyMillimeterGapNotCellCenters() throws IOException {
         String svg = """
                 <svg xmlns="http://www.w3.org/2000/svg">
-                    <g id="part" data-cell-y="-10" data-cell-height="10" transform="matrix(1 0 0 1 0 900)">
-                        <g id="internal" data-cell-y="50" data-cell-height="30"/>
+                    <g id="part" data-cell-y="120" data-cell-height="100"/>
+                    <g id="part" data-cell-y="0" data-cell-height="100" transform="matrix(1 0 0 1 0 900)">
+                        <g id="internal" data-cell-y="100" data-cell-height="20"/>
                     </g>
-                    <g id="part" data-cell-y="10" data-cell-height="10"/>
-                    <g id="same-row" data-cell-y="10" data-cell-height="10"/>
-                    <g id="forme-base" data-cell-y="1" data-cell-height="100"/>
-                    <g data-cell-y="1" data-cell-height="100"/>
-                    <g id="missing-height" y="1"/>
+                    <g id="same-row" data-cell-y="0" data-cell-height="80"/>
+                    <g id="forme-base" data-cell-y="0" data-cell-height="220"/>
+                    <g data-cell-y="100" data-cell-height="20"/>
+                    <g id="missing-height" y="100"/>
                 </svg>
                 """;
-        // 上扩后第一行上下边为 10 和 20，第二行上下边为 30 和 40。
-        assertEquals(Set.of(10d, 15d, 35d), references(svg));
+        // 上扩后前一行底边为 120、后一行顶边为 140。只取间隔中线 130 及顶部固定值 10。
+        assertEquals(Set.of(10d, 130d), references(svg));
+    }
+
+    @Test
+    void mergesOverlappingAndTouchingRowsAndUsesTheActualGap() throws IOException {
+        String svg = """
+                <svg>
+                    <g id="first" y="0" height="60"/>
+                    <g id="overlap" y="30" height="80"/>
+                    <g id="short" y="50" height="10"/>
+                    <g id="touching" y="110" height="10"/>
+                    <g id="second" y="130" height="100"/>
+                </svg>
+                """;
+        assertEquals(Set.of(10d, 145d), references(svg));
     }
 
     @Test
@@ -54,18 +68,19 @@ class LiuduLayoutBuildServiceTest {
         String svg = """
                 <svg>
                     <g id="matrix" transform="matrix(1, 0, 0, 1, 0, 45)" height="5"/>
-                    <svg id="child" y="100mm" height="20mm"/>
+                    <svg id="child" y="70mm" height="120mm"/>
                     <g id="outline" transform="translate(0 200)">
                         <g transform="matrix(1 0 0 1 0 10)"><rect width="20" height="10"/></g>
                         <path d="M0 40 h20 v10 h-20 Z"/>
                     </g>
                 </svg>
                 """;
-        assertEquals(Set.of(10d, 67.5d, 130d, 250d), references(svg));
+        assertEquals(Set.of(10d, 80d, 220d), references(svg));
     }
 
     @Test
-    void fixedReferenceRemainsWhenThereAreNoIds() throws IOException {
+    void onlyFixedReferenceRemainsWithoutTwoRows() throws IOException {
+        assertEquals(Set.of(10d), references("<svg><g id='only' y='0' height='100'/></svg>"));
         assertEquals(Set.of(10d), references("<svg><g data-forme='true'/></svg>"));
     }
 
@@ -77,20 +92,19 @@ class LiuduLayoutBuildServiceTest {
                     <g id="rotated" transform="matrix(0 1 -1 0 100 200)">
                         <rect x="10" y="30" width="20" height="50"/>
                     </g>
-                    <g id="same-as-fixed" y="-15" height="10"/>
                 </svg>
                 """;
-        assertEquals(Set.of(10d, 160d, 240d), references(svg));
+        assertEquals(Set.of(10d, 205d), references(svg));
     }
 
     @Test
     void placesPairedBlocksAtSeventyAndNinetyBelowEachReference() throws IOException {
         String svg = """
                 <svg>
-                    <g id="first" data-forme="true" data-cell-y="0" data-cell-height="20">
+                    <g id="first" data-forme="true" data-cell-y="0" data-cell-height="100.5">
                         <rect x="8" y="0" width="100" height="600"/>
                     </g>
-                    <g id="second" data-cell-y="100" data-cell-height="11"/>
+                    <g id="second" data-cell-y="120.5" data-cell-height="449.5"/>
                     <g id="last" data-cell-y="590" data-cell-height="10"/>
                 </svg>
                 """;
@@ -123,11 +137,11 @@ class LiuduLayoutBuildServiceTest {
 
         assertEquals(20, result.getMargin().getTop());
         assertEquals(List.of(400d), element.getGridLines().getYs());
-        // 10+90 和 30+70 重合，125.5 保留到计算 B 时再取整。末行只有 C 在版内。
-        List<Integer> bRows = List.of(80, 100, 120, 196, 216);
+        // 间隔中线为 130.5 和 600，前者在计算 B 时取整，后者只有 C 在版内。
+        List<Integer> bRows = List.of(80, 100, 201, 221);
         assertEquals(bRows, rowsAt(result, 16));
         assertEquals(bRows, rowsAt(result, 226));
-        assertEquals(List.of(105), rowsAt(result, 0));
+        assertEquals(List.of(90), rowsAt(result, 0));
         assertEquals(List.of(0), rowsAt(result, 13));
         assertEquals(List.of(0), rowsAt(result, 236));
     }

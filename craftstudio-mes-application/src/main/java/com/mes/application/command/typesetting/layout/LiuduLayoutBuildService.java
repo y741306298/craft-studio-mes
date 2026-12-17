@@ -12,12 +12,13 @@ import org.springframework.stereotype.Service;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
-import java.awt.geom.Point2D;
+import java.awt.geom.Rectangle2D;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -123,10 +124,11 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
         return SvgResourceReader.scanXml(URI.create(element.getNestedSvg()), this::readReferenceYs);
     }
 
-    /** 与 A30H 覆膜一样只读取顶层排版节点，六渡按全部 ID 的实际出现位置取中线。 */
+    private record CellSpan(double top, double bottom) {}
+
+    /** 六渡没有 A30H 的独立分隔条，按相邻排版行之间的空白取中线。 */
     Set<Double> readReferenceYs(XMLStreamReader xml) throws XMLStreamException {
-        Set<Double> ys = new TreeSet<>();
-        ys.add((double) TOP_REFERENCE_Y_MM);
+        List<CellSpan> cells = new ArrayList<>();
         int depth = 0;
         while (xml.hasNext()) {
             int event = xml.next();
@@ -141,32 +143,49 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
                 if (StringUtils.isBlank(id) || "forme-base".equals(id)) {
                     continue;
                 }
-                double center = cellCenterY(xml);
-                if (!Double.isFinite(center)) {
-                    // 缺少单元格尺寸时读取轮廓，该操作会消费当前节点的结束标签。
-                    center = readElementBounds(xml).centerY();
+                CellSpan cell = cellSpan(xml);
+                if (cell == null) {
+                    // 读取轮廓后，解析器已停在当前节点的结束标签。
+                    BoundingBox bounds = readElementBounds(xml);
                     depth--;
+                    if (bounds.isEmpty()) {
+                        continue;
+                    }
+                    cell = new CellSpan(bounds.getMinY().doubleValue(), bounds.getMaxY().doubleValue());
                 }
-                if (Double.isFinite(center)) {
-                    ys.add(center + EXPAND_TOP_MM);
+                if (cell.bottom() > cell.top()) {
+                    cells.add(cell);
                 }
             }
+        }
+
+        // SVG 节点顺序不一定是排版顺序。同一行可能有多个 cell，合并重叠区间后再找空白。
+        cells.sort(Comparator.comparingDouble(CellSpan::top));
+        Set<Double> ys = new TreeSet<>();
+        ys.add((double) TOP_REFERENCE_Y_MM);
+        double rowBottom = Double.NEGATIVE_INFINITY;
+        for (CellSpan cell : cells) {
+            if (Double.isFinite(rowBottom) && cell.top() > rowBottom) {
+                ys.add(EXPAND_TOP_MM + (rowBottom + cell.top()) / 2);
+            }
+            rowBottom = Math.max(rowBottom, cell.bottom());
         }
         return ys;
     }
 
-    private double cellCenterY(XMLStreamReader xml) {
+    private CellSpan cellSpan(XMLStreamReader xml) {
         double top = svgNumber(xml, "data-cell-y", Double.NaN);
         double height = svgNumber(xml, "data-cell-height", Double.NaN);
         if ("svg".equalsIgnoreCase(xml.getLocalName()) && !Double.isFinite(top) && !Double.isFinite(height)) {
             // 子 SVG 的可视区域先变换到原版坐标系，内部图形不参与计算。
             double h = svgNumber(xml, "height", Double.NaN);
             if (h > 0) {
-                double x = svgNumber(xml, "x", 0) + svgNumber(xml, "width", 0) / 2;
-                double y = svgNumber(xml, "y", 0) + h / 2;
-                return svgTransform(xml).transform(new Point2D.Double(x, y), null).getY();
+                Rectangle2D viewport = new Rectangle2D.Double(svgNumber(xml, "x", 0), svgNumber(xml, "y", 0),
+                        svgNumber(xml, "width", 0), h);
+                Rectangle2D bounds = svgTransform(xml).createTransformedShape(viewport).getBounds2D();
+                return new CellSpan(bounds.getMinY(), bounds.getMaxY());
             }
-            return Double.NaN;
+            return null;
         }
         // data-cell-y 已经是原版坐标，不再叠加 transform。
         if (!Double.isFinite(top) && StringUtils.isNotBlank(xml.getAttributeValue(null, "transform"))) {
@@ -178,7 +197,7 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
         if (!Double.isFinite(height)) {
             height = svgNumber(xml, "height", Double.NaN);
         }
-        return height > 0 ? top + height / 2 : Double.NaN;
+        return height > 0 && Double.isFinite(top) ? new CellSpan(top, top + height) : null;
     }
 
     private void addBlockY(Set<Integer> positions, double y, double bottomY) {
