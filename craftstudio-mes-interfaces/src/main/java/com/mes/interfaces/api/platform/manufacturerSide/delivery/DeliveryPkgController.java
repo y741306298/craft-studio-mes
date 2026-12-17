@@ -255,6 +255,7 @@ public class DeliveryPkgController {
                 if (StringUtils.isNotBlank(pieceId)) {
                     ProductionPiece productionPiece = piecesById.get(pieceId);
                     if (productionPiece != null) {
+                        detail.setIsRedo(productionPiece.getIsRedo());
                         detail.setMaterialConfig(productionPiece.getMaterialConfig());
                         detail.setProcessingFlow(productionPiece.getProcessingFlow());
                         detail.setWidth(scaleToTwoDecimal(productionPiece.getWidth()));

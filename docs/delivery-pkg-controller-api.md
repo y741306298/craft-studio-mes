@@ -150,31 +150,34 @@
 {
   "code": 200,
   "message": "success",
-  "current": 1,
-  "size": 20,
-  "total": 1,
-  "data": [
-    {
-      "deliveryPkgId": "DP20260508001",
-      "deliveryPkgCode": "DP20260508001",
-      "orderId": "ORD_3001",
-      "carrierId": "SF",
-      "carrierName": "顺丰",
-      "recipientName": "张三",
-      "recipientPhone": "13800000000",
-      "recipientAddress": "浙江省杭州市西湖区xxx",
-      "deliveryPkgStatus": "PENDING_PACKING",
-      "createTime": "2026-05-08T09:12:00Z",
-      "deliveryPkgItems": [
-        {
-          "orderItemId": "OI_2001",
-          "productionPieceId": ["PP_1001"],
-          "quantity": 2,
-          "previewUrl": "https://oss.example.com/previews/PP_1001.png"
-        }
-      ]
-    }
-  ]
+  "data": {
+    "items": [
+      {
+        "deliveryPkgId": "DP20260508001",
+        "deliveryPkgCode": "DP20260508001",
+        "orderId": "ORD_3001",
+        "carrierId": "SF",
+        "carrierName": "顺丰",
+        "recipientName": "张三",
+        "recipientPhone": "13800000000",
+        "recipientAddress": "浙江省杭州市西湖区xxx",
+        "deliveryPkgStatus": "PENDING_PACKING",
+        "createTime": "2026-05-08T09:12:00Z",
+        "deliveryPkgItems": [
+          {
+            "orderItemId": "OI_2001",
+            "productionPieceId": ["PP_1001"],
+            "isRedo": false,
+            "quantity": 2,
+            "previewUrl": "https://oss.example.com/previews/PP_1001.png"
+          }
+        ]
+      }
+    ],
+    "current": 1,
+    "size": 20,
+    "total": 1
+  }
 }
 ```
 

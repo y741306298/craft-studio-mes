@@ -285,7 +285,7 @@
 2. 按 `current`、`size` 查询当前页，并使用相同条件统计 `total`。
 3. 每个包裹会根据 `routeId`、`routeNodeId` 计算 `routeDesc`；路线信息不完整或路线不存在时返回 `未定义路线`。
 4. 根据包裹保存的 `carrierId`、`carrierName` 和 `presetType` 组装 `logisticsCarrierInfo`，方便调用方直接复用统一物流信息结构。
-5. 对每条 `deliveryPkgItems` 补充生产零件的材料配置、加工流程、宽高以及订单 ID。
+5. 根据每条包裹明细的首个生产零件 ID 补充重做标记、材料配置、加工流程和宽高，并根据订单明细补充订单 ID。
 6. 将持久化在 `DeliveryPkg` 中的 `logisticsCloudPrintData` 原样返回，使列表页也能使用与 `addPkg` 一致的云打印参数。
 7. 批量查询包裹对应的订单，并在每个列表项的 `orderInfo` 中返回订单信息（包括 `orderInfo.orgInfo`）。
 
@@ -356,6 +356,7 @@
 | `orderItemId` | string/null | 订单明细 ID。 |
 | `orderId` | string/null | 根据订单明细补充的订单 ID。 |
 | `productionPieceId` | array[string] | 生产零件 ID 列表。 |
+| `isRedo` | boolean/null | 首个零件是否为重做件。未找到该零件或未设置标记时为 `null`。 |
 | `quantity` | integer | 包裹中的零件数量。 |
 | `previewUrl` | string/null | 零件预览图。 |
 | `materialConfig` | object/null | 从生产零件补充的材料配置。 |
@@ -398,6 +399,7 @@
             "orderItemId": "OI_2001",
             "orderId": "ORD_3001",
             "productionPieceId": ["PP_1001"],
+            "isRedo": false,
             "quantity": 2,
             "previewUrl": "https://oss.example.com/previews/PP_1001.png",
             "materialConfig": {},

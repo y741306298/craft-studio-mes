@@ -63,6 +63,7 @@ public class DeliveryPkgListItemResponse extends BaseEntity {
         private String orderItemId;
         private String orderId;
         private List<String> productionPieceId;
+        private Boolean isRedo;
         private Integer quantity;
         private String previewUrl;
         private MaterialConfig materialConfig;
