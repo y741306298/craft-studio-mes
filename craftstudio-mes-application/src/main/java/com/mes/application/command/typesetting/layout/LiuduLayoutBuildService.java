@@ -40,6 +40,7 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
     private static final int ELEMENT_B_FIRST_OFFSET_Y_MM = 70;
     private static final int ELEMENT_B_SECOND_OFFSET_Y_MM = 90;
     private static final int ELEMENT_C_OFFSET_UP_MM = 510;
+    private static final int ELEMENT_C_BOTTOM_OFFSET_UP_MM = 500;
     private static final int ELEMENT_D_WIDTH_MM = 1;
     private static final int TOP_REFERENCE_Y_MM = 10;
 
@@ -85,8 +86,8 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
             addBlockY(elementBYs, y + ELEMENT_B_FIRST_OFFSET_Y_MM, bottomY);
             addBlockY(elementBYs, y + ELEMENT_B_SECOND_OFFSET_Y_MM, bottomY);
         }
-        // 仅 C 额外以扩边后的印版底边为基准，沿用行间标记的越界检查和去重。
-        addBlockY(elementCYs, bottomY - ELEMENT_C_OFFSET_UP_MM, bottomY);
+        // 印版底边没有行间的 10 mm 半间距，最下面的 C 只向上偏移 500 mm。
+        addBlockY(elementCYs, bottomY - ELEMENT_C_BOTTOM_OFFSET_UP_MM, bottomY);
 
         List<FormeGenerationRequest.Mark> marks = new ArrayList<>();
         for (int y : elementCYs) {

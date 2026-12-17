@@ -141,8 +141,8 @@ class LiuduLayoutBuildServiceTest {
         List<Integer> bRows = List.of(80, 100, 201, 221);
         assertEquals(bRows, rowsAt(result, 16));
         assertEquals(bRows, rowsAt(result, 226));
-        // 行间 C 为 600 - 510，底部 C 为 (600 + 20) - 510。
-        assertEquals(List.of(90, 110), rowsAt(result, 0));
+        // 行间 C 为 600 - 510，底部 C 为 (600 + 20) - 500。
+        assertEquals(List.of(90, 120), rowsAt(result, 0));
         assertEquals(List.of(0), rowsAt(result, 13));
         assertEquals(List.of(0), rowsAt(result, 236));
     }
@@ -153,10 +153,10 @@ class LiuduLayoutBuildServiceTest {
         context.setBusinessId("test");
         context.setNestedWidth(BigDecimal.valueOf(200));
         context.setNestedHeight(BigDecimal.valueOf(600));
-        assertEquals(List.of(110), rowsAt(service.build(context), 0));
-        context.setNestedHeight(BigDecimal.valueOf(490));
+        assertEquals(List.of(120), rowsAt(service.build(context), 0));
+        context.setNestedHeight(BigDecimal.valueOf(480));
         assertEquals(List.of(0), rowsAt(service.build(context), 0));
-        context.setNestedHeight(new BigDecimal("489.9"));
+        context.setNestedHeight(new BigDecimal("479.9"));
         assertEquals(List.of(), rowsAt(service.build(context), 0));
     }
 
