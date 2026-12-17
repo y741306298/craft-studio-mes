@@ -51,7 +51,7 @@
 | `XY_CUTTING_AUX_LINE_CAIFU_OPEN_BACK_A30H_NO_FILM` | `xy_cutting_aux_line_caifu_open_back_a30h_no_film` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-裁赋开背A30H不覆膜） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 | `XY_CUTTING_AUX_LINE_CAIFU_OPEN_BACK_A30PRO_NO_FILM` | `xy_cutting_aux_line_caifu_open_back_a30pro_no_film` | `vertical_typesetting`（竖直排版） | 裁赋开背A30pro不覆膜 | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 | `XY_CUTTING_AUX_LINE_NINE_SEGMENT` | `xy_cutting_aux_line_nine_segment` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-九段） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
-| `XY_CUTTING_AUX_LINE_LIUDU` | `xy_cutting_aux_line_liudu` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-六渡） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
+| `XY_CUTTING_AUX_LINE_LIUDU_LARGE_BOARD` | `xy_cutting_aux_line_liudu_large_board` | `grid_typesetting`（网格排版） | xy切割(切割辅助线-六渡大板模式） | ✅ | ❌ | ✅ | `side_aux_line` | `null` | `none` |
 
 ---
 
@@ -63,6 +63,13 @@
 - 元素 A 为宽 3 mm、与原版等高的黑色 PNG，左上角为 `(外扩后宽度 - 3, 0)`。
 - 直接使用 `typesettingInfo.element.gridLines.ys` 中的有效坐标，补充印版底边 `y = 原版高度`。缺少网格线时仅使用底边。
 - 元素 B 为 8 × 3 mm 黑色 PNG，左上角位于 `(0, ys - 425)`。按整数毫米四舍五入，相同位置只绘制一次，取整前后均须整块位于印版内。例如原版高度 2400 mm、网格线 y 为 1200 mm 时，B 的 y 分别为 775 和 1975 mm。
+
+### 六渡大板标记规则
+
+- 原 SVG 上扩 20 mm、左扩 26 mm、右扩 11 mm，以扩边后的左上角为原点。
+- 读取 `nestedSvg` 顶层带 ID 的 `g` 和子 `svg`，跳过 `forme-base`。同一 ID 出现多次时按各自位置计算。优先读取 `data-cell-y` 和 `data-cell-height`，缺失时使用节点的变换、位置和高度或轮廓边界。
+- `ys` 包含扩边后各节点的 Y 中值和固定值 10，按位置去重。例如扩边后上下边为 10 和 20 mm，得到 `ys = [10, 15]`。不使用回调的 `gridLines.ys`，也不额外添加版面底边。
+- 每个参考值在左右两侧生成 B，位置为 `ys + 70` 和 `ys + 90`，例如固定参考值 10 对应 80 和 100 mm。左侧 C 放在 `ys - 510`。超出版面的方块不放置，取整后重合的位置只放一次。
 
 ### 裁赋开背 A30pro 不覆膜标记规则
 

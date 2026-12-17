@@ -2,17 +2,19 @@ package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import org.apache.batik.parser.AWTPathProducer;
+import org.apache.batik.parser.AWTTransformProducer;
+import org.apache.batik.parser.PathParser;
 import org.apache.commons.lang3.StringUtils;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamException;
 import javax.xml.stream.XMLStreamReader;
 import java.awt.geom.AffineTransform;
 import java.awt.geom.Point2D;
+import java.awt.geom.Rectangle2D;
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * 模式构建抽象基类。
@@ -23,8 +25,6 @@ import java.util.regex.Pattern;
 public abstract class AbstractLayoutModeBuildService implements TypesettingLayoutModeBuildService {
     private static final String LARGE_ANCHOR_MANUFACTURER_META_ID = "69f95b080ff1ad90a9611468";
     private static final int LARGE_ANCHOR_SIZE_MM = 6;
-    private static final Pattern MATRIX_PATTERN = Pattern.compile("matrix\\s*\\(([^)]*)\\)");
-    private static final Pattern NUMBER_PATTERN = Pattern.compile("[-+]?\\d*\\.?\\d+");
 
     /** 2D 边界框。 */
     protected static class BoundingBox {
@@ -54,6 +54,10 @@ public abstract class AbstractLayoutModeBuildService implements TypesettingLayou
 
         private boolean isEmpty() {
             return Double.isInfinite(minX) || Double.isInfinite(minY) || Double.isInfinite(maxX) || Double.isInfinite(maxY);
+        }
+
+        protected double centerY() {
+            return maxY > minY ? (minY + maxY) / 2 : Double.NaN;
         }
 
         protected BigDecimal getMinX() {
@@ -166,89 +170,86 @@ public abstract class AbstractLayoutModeBuildService implements TypesettingLayou
         return outputs;
     }
 
-    /** 从首个 data-forme=true 节点解析边界，累计该节点及其子节点的 matrix 变换。 */
+    /** 从首个 data-forme=true 节点解析边界。 */
     protected BoundingBox parseFormeBoundingBox(XMLStreamReader xml) throws XMLStreamException {
-        BoundingBox box = new BoundingBox();
-        Deque<AffineTransform> transforms = new ArrayDeque<>();
         while (xml.hasNext()) {
-            int event = xml.next();
-            if (event == XMLStreamConstants.START_ELEMENT) {
-                if (transforms.isEmpty() && !"true".equalsIgnoreCase(xml.getAttributeValue(null, "data-forme"))) {
-                    continue;
+            if (xml.next() == XMLStreamConstants.START_ELEMENT
+                    && "true".equalsIgnoreCase(xml.getAttributeValue(null, "data-forme"))) {
+                BoundingBox box = readElementBounds(xml);
+                if (box.isEmpty()) {
+                    throw new IllegalArgumentException("无法从印版节点解析有效几何边界");
                 }
-                AffineTransform parent = transforms.peek();
-                AffineTransform current = parent == null ? new AffineTransform() : new AffineTransform(parent);
-                current.concatenate(parseMatrixTransform(xml.getAttributeValue(null, "transform")));
-                transforms.push(current);
-                includeGeometry(xml, current, box);
-            } else if (event == XMLStreamConstants.END_ELEMENT && !transforms.isEmpty()) {
-                transforms.pop();
-                if (transforms.isEmpty()) {
-                    if (box.isEmpty()) {
-                        throw new IllegalArgumentException("无法从印版节点解析有效几何边界");
-                    }
-                    return box;
-                }
+                return box;
             }
         }
         throw new IllegalArgumentException("SVG 中未找到 data-forme=true 的印版节点");
     }
 
+    /** 从当前起始标签读取整个节点的几何边界，结束时停留在对应的结束标签。 */
+    protected BoundingBox readElementBounds(XMLStreamReader xml) throws XMLStreamException {
+        BoundingBox box = new BoundingBox();
+        Deque<AffineTransform> transforms = new ArrayDeque<>();
+        do {
+            if (xml.isStartElement()) {
+                AffineTransform current = transforms.isEmpty() ? new AffineTransform() : new AffineTransform(transforms.peek());
+                current.concatenate(svgTransform(xml));
+                transforms.push(current);
+                includeGeometry(xml, current, box);
+            } else if (xml.isEndElement()) {
+                transforms.pop();
+                if (transforms.isEmpty()) {
+                    return box;
+                }
+            }
+            xml.next();
+        } while (xml.hasNext());
+        throw new XMLStreamException("SVG 节点未闭合");
+    }
+
     private void includeGeometry(XMLStreamReader xml, AffineTransform transform, BoundingBox box) {
         String tag = xml.getLocalName();
-        if ("rect".equalsIgnoreCase(tag)) {
-            double x = parseDouble(xml.getAttributeValue(null, "x"), 0D);
-            double y = parseDouble(xml.getAttributeValue(null, "y"), 0D);
-            double width = parseDouble(xml.getAttributeValue(null, "width"), 0D);
-            double height = parseDouble(xml.getAttributeValue(null, "height"), 0D);
-            box.includeRect(x, y, width, height, transform);
-        } else if ("path".equalsIgnoreCase(tag)) {
-            includePathBounds(xml.getAttributeValue(null, "d"), transform, box);
-        }
-    }
-
-    private void includePathBounds(String d, AffineTransform transform, BoundingBox box) {
-        if (StringUtils.isBlank(d)) {
-            return;
-        }
-        Matcher matcher = NUMBER_PATTERN.matcher(d);
-        boolean isX = true;
-        Double x = null;
-        while (matcher.find()) {
-            double value = Double.parseDouble(matcher.group());
-            if (isX) {
-                x = value;
-            } else if (x != null) {
-                box.include(x, value, transform);
+        if (StringUtils.equalsAnyIgnoreCase(tag, "rect", "image", "svg")) {
+            double x = svgNumber(xml, "x", 0);
+            double y = svgNumber(xml, "y", 0);
+            double width = svgNumber(xml, "width", 0);
+            double height = svgNumber(xml, "height", 0);
+            if (height > 0) {
+                box.includeRect(x, y, width, height, transform);
             }
-            isX = !isX;
+            if ("svg".equalsIgnoreCase(tag)) {
+                transform.translate(x, y);
+            }
+        } else if ("path".equalsIgnoreCase(tag)) {
+            String d = xml.getAttributeValue(null, "d");
+            if (StringUtils.isBlank(d)) {
+                return;
+            }
+            // 兼容相对路径及 H/V 等单参数指令。
+            AWTPathProducer producer = new AWTPathProducer();
+            PathParser parser = new PathParser();
+            parser.setPathHandler(producer);
+            parser.parse(d);
+            Rectangle2D bounds = transform.createTransformedShape(producer.getShape()).getBounds2D();
+            box.include(bounds.getMinX(), bounds.getMinY());
+            box.include(bounds.getMaxX(), bounds.getMaxY());
         }
     }
 
-    private AffineTransform parseMatrixTransform(String transformText) {
-        if (StringUtils.isBlank(transformText)) {
-            return new AffineTransform();
-        }
-        Matcher matrixMatcher = MATRIX_PATTERN.matcher(transformText);
-        if (!matrixMatcher.find()) {
-            return new AffineTransform();
-        }
-        Matcher numberMatcher = NUMBER_PATTERN.matcher(matrixMatcher.group(1));
-        double[] values = new double[6];
-        int idx = 0;
-        while (numberMatcher.find() && idx < 6) {
-            values[idx++] = Double.parseDouble(numberMatcher.group());
-        }
-        if (idx < 6) {
-            return new AffineTransform();
-        }
-        return new AffineTransform(values[0], values[1], values[2], values[3], values[4], values[5]);
+    protected AffineTransform svgTransform(XMLStreamReader xml) {
+        String transform = xml.getAttributeValue(null, "transform");
+        return StringUtils.isBlank(transform) ? new AffineTransform() : AWTTransformProducer.createAffineTransform(transform);
     }
 
-    private double parseDouble(String value, double defaultValue) {
+    protected double svgNumber(XMLStreamReader xml, String attribute, double fallback) {
+        String value = xml.getAttributeValue(null, attribute);
         if (StringUtils.isBlank(value)) {
-            return defaultValue;
+            return fallback;
         }
-        return Double.parseDouble(value);
+        try {
+            double number = Double.parseDouble(StringUtils.removeEndIgnoreCase(value.trim(), "mm"));
+            return Double.isFinite(number) ? number : fallback;
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 }

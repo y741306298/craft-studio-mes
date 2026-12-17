@@ -1,20 +1,28 @@
 package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
+import com.mes.application.command.graphics.SvgResourceReader;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import javax.xml.stream.XMLStreamReader;
+import java.awt.geom.Point2D;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 @Service
 public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
@@ -61,19 +69,17 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
         margin.setBottom(0);
         result.setMargin(margin);
 
+        TypesettingInfo typesettingInfo = context.getTypesettingInfo();
+        Set<Double> referenceYs = collectReferenceYs(typesettingInfo);
         String businessId = context.getBusinessId();
         String subDir = buildTagUploadSubDir(context);
         String elementA = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_A_WIDTH_MM, pngHeight), subDir);
         String blackBlock = ossTagUploadService.uploadTagPng(businessId, createBlackPng(BLOCK_SIZE_MM, BLOCK_SIZE_MM), subDir);
         String elementD = ossTagUploadService.uploadTagPng(businessId, createBlackPng(ELEMENT_D_WIDTH_MM, pngHeight), subDir);
 
-        TypesettingInfo typesettingInfo = context.getTypesettingInfo();
         Set<Integer> elementBYs = new LinkedHashSet<>();
         Set<Integer> elementCYs = new LinkedHashSet<>();
-        for (Double y : collectReferenceYs(typesettingInfo, bottomY)) {
-            if (y == null || !Double.isFinite(y)) {
-                continue;
-            }
+        for (double y : referenceYs) {
             addBlockY(elementCYs, y - ELEMENT_C_OFFSET_UP_MM, bottomY);
             addBlockY(elementBYs, y + ELEMENT_B_FIRST_OFFSET_Y_MM, bottomY);
             addBlockY(elementBYs, y + ELEMENT_B_SECOND_OFFSET_Y_MM, bottomY);
@@ -109,16 +115,70 @@ public class LiuduLayoutBuildService extends CaifuLayoutBuildService {
         return result;
     }
 
-    private Set<Double> collectReferenceYs(TypesettingInfo typesettingInfo, double bottomY) {
-        Set<Double> ys = new LinkedHashSet<>();
-        ys.add((double) TOP_REFERENCE_Y_MM);
-        TypesettingElement element = typesettingInfo == null ? null : typesettingInfo.getElement();
-        if (element != null && element.getGridLines() != null && element.getGridLines().getYs() != null) {
-            // 网格线的 y 原值与顶部、底部参考线一起用于计算标记偏移。
-            ys.addAll(element.getGridLines().getYs());
+    private Set<Double> collectReferenceYs(TypesettingInfo info) {
+        TypesettingElement element = info == null ? null : info.getElement();
+        if (element == null || StringUtils.isBlank(element.getNestedSvg())) {
+            return Set.of((double) TOP_REFERENCE_Y_MM);
         }
-        ys.add(bottomY);
+        return SvgResourceReader.scanXml(URI.create(element.getNestedSvg()), this::readReferenceYs);
+    }
+
+    /** 与 A30H 覆膜一样只读取顶层排版节点，六渡按全部 ID 的实际出现位置取中线。 */
+    Set<Double> readReferenceYs(XMLStreamReader xml) throws XMLStreamException {
+        Set<Double> ys = new TreeSet<>();
+        ys.add((double) TOP_REFERENCE_Y_MM);
+        int depth = 0;
+        while (xml.hasNext()) {
+            int event = xml.next();
+            if (event == XMLStreamConstants.END_ELEMENT) {
+                depth--;
+            } else if (event == XMLStreamConstants.START_ELEMENT) {
+                depth++;
+                if (depth != 2 || !StringUtils.equalsAnyIgnoreCase(xml.getLocalName(), "g", "svg")) {
+                    continue;
+                }
+                String id = xml.getAttributeValue(null, "id");
+                if (StringUtils.isBlank(id) || "forme-base".equals(id)) {
+                    continue;
+                }
+                double center = cellCenterY(xml);
+                if (!Double.isFinite(center)) {
+                    // 缺少单元格尺寸时读取轮廓，该操作会消费当前节点的结束标签。
+                    center = readElementBounds(xml).centerY();
+                    depth--;
+                }
+                if (Double.isFinite(center)) {
+                    ys.add(center + EXPAND_TOP_MM);
+                }
+            }
+        }
         return ys;
+    }
+
+    private double cellCenterY(XMLStreamReader xml) {
+        double top = svgNumber(xml, "data-cell-y", Double.NaN);
+        double height = svgNumber(xml, "data-cell-height", Double.NaN);
+        if ("svg".equalsIgnoreCase(xml.getLocalName()) && !Double.isFinite(top) && !Double.isFinite(height)) {
+            // 子 SVG 的可视区域先变换到原版坐标系，内部图形不参与计算。
+            double h = svgNumber(xml, "height", Double.NaN);
+            if (h > 0) {
+                double x = svgNumber(xml, "x", 0) + svgNumber(xml, "width", 0) / 2;
+                double y = svgNumber(xml, "y", 0) + h / 2;
+                return svgTransform(xml).transform(new Point2D.Double(x, y), null).getY();
+            }
+            return Double.NaN;
+        }
+        // data-cell-y 已经是原版坐标，不再叠加 transform。
+        if (!Double.isFinite(top) && StringUtils.isNotBlank(xml.getAttributeValue(null, "transform"))) {
+            top = svgTransform(xml).getTranslateY();
+        }
+        if (!Double.isFinite(top)) {
+            top = svgNumber(xml, "y", Double.NaN);
+        }
+        if (!Double.isFinite(height)) {
+            height = svgNumber(xml, "height", Double.NaN);
+        }
+        return height > 0 ? top + height / 2 : Double.NaN;
     }
 
     private void addBlockY(Set<Integer> positions, double y, double bottomY) {
