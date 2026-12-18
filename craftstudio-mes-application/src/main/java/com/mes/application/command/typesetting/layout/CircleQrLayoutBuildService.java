@@ -1,27 +1,22 @@
 package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
+import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.typesetting.enums.FormeGenerationElementType;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
-import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.manufacturer.procedureFlow.util.ProcedureFlowNodeMatcher;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
-import io.micrometer.common.util.StringUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -63,11 +58,11 @@ public class CircleQrLayoutBuildService extends AbstractLayoutModeBuildService {
     }
 
     /**
-     * 保留给不关心重做标记的旧调用方；Spring 运行时使用三参数构造器。
+     * 兼容手动构造的旧调用方，仅检查当前印版的工件快照。
      */
     public CircleQrLayoutBuildService(OssTagUploadService ossTagUploadService,
                                        QrLayoutOrderIdResolver qrLayoutOrderIdResolver) {
-        this(ossTagUploadService, qrLayoutOrderIdResolver, null);
+        this(ossTagUploadService, qrLayoutOrderIdResolver, QrLayoutRedoResolver.SNAPSHOTS_ONLY);
     }
     /**
      * 圆形二维码排版模式构建器：
@@ -106,7 +101,7 @@ public class CircleQrLayoutBuildService extends AbstractLayoutModeBuildService {
 
         // 2) 构建 A/B/C/F：A=typesetting引用标识，B=队列plt名，C=二维码，F=标签条
         String elementA = context.getElementAResolver().apply(context.getTypesettingInfo());
-        List<String> elementAExtInfos = buildElementAExtInfos(context.getTypesettingInfo());
+        TagExtras elementAExtInfos = TagExtras.forQr(context.getTypesettingInfo());
         String commonOrderId = qrLayoutOrderIdResolver.resolveCommonOrderId(context.getTypesettingInfo());
         log.info("Circle QR tag text resolved, elementA={}, elementAExtInfos={}, commonOrderId={}", elementA, elementAExtInfos, commonOrderId);
         String elementB = context.getPlateNameSupplier().get();
@@ -117,8 +112,7 @@ public class CircleQrLayoutBuildService extends AbstractLayoutModeBuildService {
         String elementCC = context.getQrDataUriGenerator().apply(elementBB);
         String manufacturerMetaId = context.getTypesettingInfo() == null ? null : context.getTypesettingInfo().getManufacturerMetaId();
         String typesettingId = context.getTypesettingInfo() == null ? null : context.getTypesettingInfo().getTypesettingId();
-        boolean hasRedoProductionPiece = qrLayoutRedoResolver != null
-                && qrLayoutRedoResolver.hasRedoProductionPiece(context.getTypesettingInfo());
+        boolean hasRedoProductionPiece = qrLayoutRedoResolver.hasRedoProductionPiece(context.getTypesettingInfo());
         BigDecimal tagContentMaxWidth = context.getNestedWidth().add(BigDecimal.valueOf(marginRight));
         String elementF = buildTagStripDataUri(context.getBusinessId(), manufacturerMetaId, typesettingId, elementA, elementAExtInfos, commonOrderId, elementB, elementC, context.getNestedWidth(), tagContentMaxWidth, marginHeight, false, hasRedoProductionPiece);
         String elementFRotated = buildTagStripDataUri(context.getBusinessId(), manufacturerMetaId, typesettingId, elementA, elementAExtInfos, commonOrderId, elementBB, elementCC, context.getNestedWidth(), tagContentMaxWidth, marginHeight, true, hasRedoProductionPiece);
@@ -238,104 +232,11 @@ public class CircleQrLayoutBuildService extends AbstractLayoutModeBuildService {
                 && ProcedureFlowNodeMatcher.hasDoubleSideMountingNode(info.getProcedureFlow());
     }
 
-    private List<String> buildElementAExtInfos(TypesettingInfo info) {
-        List<String> extInfos = new ArrayList<>();
-        if (info == null) {
-            return extInfos;
-        }
-        String plateSize = formatPlateSize(info);
-        if (StringUtils.isNotBlank(plateSize)) {
-            extInfos.add(plateSize);
-        }
-        if (StringUtils.isNotBlank(info.getTemplateCode()) && !"1/1".equals(info.getTemplateCode())) {
-            extInfos.add(info.getTemplateCode());
-        }
-        extInfos.addAll(extractAccessoryLabels(info));
-        return extInfos;
-    }
-
-    private String formatPlateSize(TypesettingInfo info) {
-        if (info == null || info.getElement() == null
-                || info.getElement().getWidth() == null || info.getElement().getHeight() == null) {
-            return null;
-        }
-        return formatTwoDecimal(info.getElement().getWidth()) + "*" + formatTwoDecimal(info.getElement().getHeight());
-    }
-
-    private String formatTwoDecimal(BigDecimal value) {
-        return value.setScale(2, RoundingMode.HALF_UP).toPlainString();
-    }
-
-    private List<String> extractAccessoryLabels(TypesettingInfo info) {
-        if (info.getProcedureFlow() == null || info.getProcedureFlow().getNodes() == null) {
-            return new ArrayList<>();
-        }
-        List<ProcedureFlowNode> nodes = info.getProcedureFlow().getNodes().stream()
-                .filter(Objects::nonNull)
-                .filter(node -> shouldExtractAccessoryLabel(node.getNodeName()))
-                .collect(Collectors.toList());
-        List<String> labels = new ArrayList<>();
-        for (int i = 0; i < nodes.size(); i++) {
-            labels.add(extractAccessoryLabelFromNode(nodes.get(i), i == 0 ? resolveFirstNodeLabel(info) : null));
-        }
-        return labels.stream()
-                .filter(StringUtils::isNotBlank)
-                .distinct()
-                .collect(Collectors.toList());
-    }
-
-    private boolean shouldExtractAccessoryLabel(String nodeName) {
-        if (StringUtils.isBlank(nodeName)) {
-            return false;
-        }
-        return !"预处理".equals(nodeName)
-                && !"待排版".equals(nodeName)
-                && !"排版中".equals(nodeName)
-                && !"打印中".equals(nodeName)
-                && !"待打包".equals(nodeName)
-                && !"已打包".equals(nodeName);
-    }
-
-    private String extractAccessoryLabelFromNode(ProcedureFlowNode node, String overrideNodeName) {
-        String displayName = StringUtils.isNotBlank(overrideNodeName) ? overrideNodeName : node.getNodeName();
-        if (node.getParamConfigs() == null) {
-            return displayName == null ? "" : displayName;
-        }
-        for (Object config : node.getParamConfigs()) {
-            Object param = invokeGetter(config, "getParam");
-            Object accessorySnapshot = param instanceof Map ? ((Map<?, ?>) param).get("accessorySnapshot") : invokeGetter(param, "getAccessorySnapshot");
-            Object name = accessorySnapshot instanceof Map ? ((Map<?, ?>) accessorySnapshot).get("name") : invokeGetter(accessorySnapshot, "getName");
-            if (name != null && StringUtils.isNotBlank(name.toString())) {
-                return displayName + "：<font color='red'>" + name + "</font>";
-            }
-        }
-        return displayName == null ? "" : displayName;
-    }
-
-    private String resolveFirstNodeLabel(TypesettingInfo info) {
-        if (info.getMaterialConfig() == null || info.getMaterialConfig().getMaterialSnapshot() == null) {
-            return null;
-        }
-        String materialName = info.getMaterialConfig().getMaterialSnapshot().getName();
-        return StringUtils.isBlank(materialName) ? null : "<font color='red'>" + materialName + "</font>";
-    }
-
-    private Object invokeGetter(Object target, String methodName) {
-        if (target == null) {
-            return null;
-        }
-        try {
-            return target.getClass().getMethod(methodName).invoke(target);
-        } catch (Exception ignore) {
-            return null;
-        }
-    }
-
     private String buildTagStripDataUri(String businessId,
                                         String manufacturerMetaId,
                                         String typesettingId,
                                         String elementA,
-                                        List<String> elementAExtInfos,
+                                        TagExtras elementAExtInfos,
                                         String commonOrderId,
                                         String elementB,
                                         String qrDataUri,
@@ -344,6 +245,12 @@ public class CircleQrLayoutBuildService extends AbstractLayoutModeBuildService {
                                         BigDecimal stripHeight,
                                         boolean rotate180,
                                         boolean hasRedoProductionPiece) {
-        return com.mes.application.command.graphics.RemoteGraphics.png("CIRCLE_TAG", com.mes.application.command.graphics.RemoteGraphics.params("businessId", businessId, "manufacturerMetaId", manufacturerMetaId, "typesettingId", typesettingId, "elementA", elementA, "elementAExtInfos", elementAExtInfos, "commonOrderId", commonOrderId, "elementB", elementB, "qrDataUri", qrDataUri, "stripWidth", stripWidth, "tagContentMaxWidth", tagContentMaxWidth, "stripHeight", stripHeight, "rotate180", rotate180, "hasRedoProductionPiece", hasRedoProductionPiece)).url();
+        return RemoteGraphics.png("CIRCLE_TAG", RemoteGraphics.params(
+                "businessId", businessId, "manufacturerMetaId", manufacturerMetaId, "typesettingId", typesettingId,
+                "elementA", elementA, "elementAExtInfos", elementAExtInfos.texts(),
+                "elementAExtRedRanges", elementAExtInfos.redRanges(), "commonOrderId", commonOrderId,
+                "elementB", elementB, "qrDataUri", qrDataUri, "tagContentMaxWidth", tagContentMaxWidth,
+                "stripWidth", stripWidth, "stripHeight", stripHeight,
+                "rotate180", rotate180, "hasRedoProductionPiece", hasRedoProductionPiece)).url();
     }
 }

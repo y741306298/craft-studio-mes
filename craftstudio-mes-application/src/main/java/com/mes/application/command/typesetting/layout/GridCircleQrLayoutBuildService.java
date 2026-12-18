@@ -2,13 +2,21 @@ package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.typesetting.support.OssTagUploadService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
 public class GridCircleQrLayoutBuildService extends CircleQrLayoutBuildService {
 
+    @Autowired
     public GridCircleQrLayoutBuildService(OssTagUploadService ossTagUploadService,
-                                            QrLayoutOrderIdResolver qrLayoutOrderIdResolver) {
+                                          QrLayoutOrderIdResolver qrLayoutOrderIdResolver,
+                                          QrLayoutRedoResolver qrLayoutRedoResolver) {
+        super(ossTagUploadService, qrLayoutOrderIdResolver, qrLayoutRedoResolver);
+    }
+
+    public GridCircleQrLayoutBuildService(OssTagUploadService ossTagUploadService,
+                                          QrLayoutOrderIdResolver qrLayoutOrderIdResolver) {
         super(ossTagUploadService, qrLayoutOrderIdResolver);
     }
 

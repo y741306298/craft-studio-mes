@@ -18,6 +18,8 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /** 规范化印版左侧标签条及算法输出配置。 */
 @Component
@@ -25,8 +27,11 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
     public static final int LABEL_WIDTH_MM = 20;
     private final PackagingBoxService packagingBoxService;
     private final TypesettingResultService results;
+    private final QrLayoutRedoResolver redoResolver;
 
-    public NormalizedFormeLayoutBuildService(PackagingBoxService packagingBoxService, TypesettingResultService results) {
+    public NormalizedFormeLayoutBuildService(PackagingBoxService packagingBoxService, TypesettingResultService results,
+                                             QrLayoutRedoResolver redoResolver) {
+        this.redoResolver = redoResolver;
         this.packagingBoxService = packagingBoxService;
         this.results = results;
     }
@@ -51,11 +56,16 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark mark = renderLabel(context,
                 labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),
                         boxLabel(parcel, position, resultInfo.getManufacturerMetaId(), new HashMap<>())),
-                context.getNestedHeight(), 0, multipleBoards ? context.getQrDataUriGenerator().apply(normalPlt) : null);
+                context.getNestedHeight(), 0, multipleBoards ? context.getQrDataUriGenerator().apply(normalPlt) : null,
+                redoResolver.hasRedoProductionPiece(resultInfo));
         return buildLayout(context, normalPlt, reversePlt, List.of(mark));
     }
 
-    public FormeLayoutBuildResult buildGanged(FormeBuildContext context, List<GangedFormeSection> sections) {
+    public FormeLayoutBuildResult buildGanged(FormeBuildContext context, List<GangedFormeSection> sections,
+                                              List<TypesettingResultInfo> sources) {
+        // 合版中各来源的标签独立判断，避免把正常残版也标为重做。
+        Set<String> redoIds = sources.stream().filter(redoResolver::hasRedoProductionPiece)
+                .map(TypesettingResultInfo::getId).collect(Collectors.toSet());
         String normalPlt = context.getPlateNameSupplier().get();
         String reversePlt = context.getPlateNameBBSupplier().get();
         GangedFormeSection top = sections.stream().min(Comparator.comparing(GangedFormeSection::topMm)).orElseThrow();
@@ -79,7 +89,8 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                     String text = labelText(section.parcelNumber(), section.orderId(), section.templateCode(),
                             boxLabel(parcel, position, manufacturerId, names));
                     return renderLabel(context, text, section.heightMm(),
-                            section.topMm().setScale(0, RoundingMode.HALF_UP).intValueExact(), section == top ? qrData : null);
+                            section.topMm().setScale(0, RoundingMode.HALF_UP).intValueExact(), section == top ? qrData : null,
+                            redoIds.contains(section.sourceResultId()));
                 })
                 .toList();
         return buildLayout(context, normalPlt, reversePlt, marks);
@@ -114,7 +125,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
     }
 
     private FormeGenerationRequest.Mark renderLabel(FormeBuildContext context, String text, BigDecimal height,
-                                                     int topMm, String qrData) {
+                                                     int topMm, String qrData, boolean redo) {
         var resultInfo = context.getTypesettingInfo();
         BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
         // 圆码渲染器先把每段文字倒转。整条翻转后文字恢复横向，二维码位于文字之后。
@@ -123,7 +134,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                 "typesettingId", resultInfo.getTypesettingId(), "elementA", text,
                 "qrDataUri", qrData,
                 "stripWidth", height, "tagContentMaxWidth", height, "stripHeight", labelWidth,
-                "rotate180", true));
+                "rotate180", true, "hasRedoProductionPiece", redo));
 
         FormeGenerationRequest.Mark label = new FormeGenerationRequest.Mark();
         label.setImg(RemoteGraphics.transform(horizontal, -90, 0).url());

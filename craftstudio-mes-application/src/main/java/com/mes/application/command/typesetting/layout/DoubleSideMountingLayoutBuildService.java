@@ -1,20 +1,19 @@
 package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
+import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
-import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import io.micrometer.common.util.StringUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.util.*;
 import java.util.List;
-import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -34,18 +33,22 @@ public class DoubleSideMountingLayoutBuildService extends AbstractLayoutModeBuil
 
     private final OssTagUploadService ossTagUploadService;
     private final QrLayoutOrderIdResolver qrLayoutOrderIdResolver;
+    private final QrLayoutRedoResolver qrLayoutRedoResolver;
+
+    @Autowired
+    public DoubleSideMountingLayoutBuildService(OssTagUploadService ossTagUploadService,
+                                                QrLayoutOrderIdResolver qrLayoutOrderIdResolver,
+                                                QrLayoutRedoResolver qrLayoutRedoResolver) {
+        this.ossTagUploadService = ossTagUploadService;
+        this.qrLayoutOrderIdResolver = qrLayoutOrderIdResolver;
+        this.qrLayoutRedoResolver = qrLayoutRedoResolver;
+    }
 
     public DoubleSideMountingLayoutBuildService(OssTagUploadService ossTagUploadService,
                                                 QrLayoutOrderIdResolver qrLayoutOrderIdResolver) {
-        this.ossTagUploadService = ossTagUploadService;
-        this.qrLayoutOrderIdResolver = qrLayoutOrderIdResolver;
+        this(ossTagUploadService, qrLayoutOrderIdResolver, QrLayoutRedoResolver.SNAPSHOTS_ONLY);
     }
-    /**
-     * 圆形二维码排版模式构建器：
-     * - 上下 margin 固定 30mm；
-     * - marks 使用 C+B+A 拼接生成的标签条；
-     * - 定位点使用 basetag/basetag-circle.svg。
-     */
+
     @Override
     public TypesettingLayoutMode supportMode() {
         return TypesettingLayoutMode.DOUBLE_SIDE_MOUNTING_LAYOUT;
@@ -74,7 +77,7 @@ public class DoubleSideMountingLayoutBuildService extends AbstractLayoutModeBuil
 
         // 2) 构建 A/B/C/F：A=typesetting引用标识，B=队列plt名，C=二维码，F=标签条
         String elementA = context.getElementAResolver().apply(context.getTypesettingInfo());
-        List<String> elementAExtInfos = buildElementAExtInfos(context.getTypesettingInfo());
+        TagExtras elementAExtInfos = TagExtras.forDoubleSide(context.getTypesettingInfo());
         String commonOrderId = qrLayoutOrderIdResolver.resolveCommonOrderId(context.getTypesettingInfo());
         log.info("Circle QR tag text resolved, elementA={}, elementAExtInfos={}, commonOrderId={}", elementA, elementAExtInfos, commonOrderId);
         String elementB = context.getPlateNameSupplier().get();
@@ -83,8 +86,9 @@ public class DoubleSideMountingLayoutBuildService extends AbstractLayoutModeBuil
         // The fixed arrow is a separate forme mark, not QR bitmap input for the label.
         String manufacturerMetaId = context.getTypesettingInfo() == null ? null : context.getTypesettingInfo().getManufacturerMetaId();
         String typesettingId = normalizeMirrorTypesettingId(context.getTypesettingInfo() == null ? null : context.getTypesettingInfo().getTypesettingId());
-        String elementF = buildTagStripDataUri(context.getBusinessId(), manufacturerMetaId, typesettingId, elementA, elementAExtInfos, commonOrderId, elementB, context.getNestedWidth(), marginHeight, false);
-        String elementFRotated = buildTagStripDataUri(context.getBusinessId(), manufacturerMetaId, typesettingId, elementA, elementAExtInfos, commonOrderId, elementBB, context.getNestedWidth(), marginHeight, true);
+        boolean hasRedoProductionPiece = qrLayoutRedoResolver.hasRedoProductionPiece(context.getTypesettingInfo());
+        String elementF = buildTagStripDataUri(context.getBusinessId(), manufacturerMetaId, typesettingId, elementA, elementAExtInfos, commonOrderId, elementB, context.getNestedWidth(), marginHeight, false, hasRedoProductionPiece);
+        String elementFRotated = buildTagStripDataUri(context.getBusinessId(), manufacturerMetaId, typesettingId, elementA, elementAExtInfos, commonOrderId, elementBB, context.getNestedWidth(), marginHeight, true, hasRedoProductionPiece);
         if (context.getTypesettingInfo() != null) {
             LinkedHashMap<String, String> marks = new LinkedHashMap<>();
             marks.put("elementF", elementF);
@@ -150,95 +154,22 @@ public class DoubleSideMountingLayoutBuildService extends AbstractLayoutModeBuil
                 .allMatch(cell -> cell != null && TypesettingSourceType.PART.getCode().equals(cell.getSourceType()));
     }
 
-    private List<String> buildElementAExtInfos(TypesettingInfo info) {
-        List<String> extInfos = new ArrayList<>();
-        if (info == null) {
-            return extInfos;
-        }
-        String plateArea = formatPlateArea(info);
-        if (StringUtils.isNotBlank(plateArea)) {
-            extInfos.add(plateArea);
-        }
-        if (StringUtils.isNotBlank(info.getTemplateCode()) && !"1/1".equals(info.getTemplateCode())) {
-            extInfos.add(info.getTemplateCode());
-        }
-        extInfos.addAll(extractAccessoryLabels(info));
-        return extInfos;
-    }
-
-    private String formatPlateArea(TypesettingInfo info) {
-        if (info == null || info.getElement() == null
-                || info.getElement().getWidth() == null || info.getElement().getHeight() == null) {
-            return null;
-        }
-        return formatTwoDecimal(info.getElement().getWidth().multiply(info.getElement().getHeight()));
-    }
-
-    private String formatTwoDecimal(BigDecimal value) {
-        return value.setScale(2, RoundingMode.HALF_UP).toPlainString();
-    }
-
-    private List<String> extractAccessoryLabels(TypesettingInfo info) {
-        if (info.getProcedureFlow() == null || info.getProcedureFlow().getNodes() == null) {
-            return new ArrayList<>();
-        }
-        return info.getProcedureFlow().getNodes().stream()
-                .filter(Objects::nonNull)
-                .filter(node -> shouldExtractAccessoryLabel(node.getNodeName()))
-                .map(this::extractAccessoryLabelFromNode)
-                .filter(StringUtils::isNotBlank)
-                .distinct()
-                .collect(Collectors.toList());
-    }
-
-    private boolean shouldExtractAccessoryLabel(String nodeName) {
-        if (StringUtils.isBlank(nodeName)) {
-            return false;
-        }
-        return !"预处理".equals(nodeName)
-                && !"待排版".equals(nodeName)
-                && !"排版中".equals(nodeName)
-                && !"打印中".equals(nodeName)
-                && !"待打包".equals(nodeName)
-                && !"已打包".equals(nodeName);
-    }
-
-    private String extractAccessoryLabelFromNode(ProcedureFlowNode node) {
-        if (node.getParamConfigs() == null) {
-            return "";
-        }
-        for (Object config : node.getParamConfigs()) {
-            Object param = invokeGetter(config, "getParam");
-            Object accessorySnapshot = param instanceof Map ? ((Map<?, ?>) param).get("accessorySnapshot") : invokeGetter(param, "getAccessorySnapshot");
-            Object name = accessorySnapshot instanceof Map ? ((Map<?, ?>) accessorySnapshot).get("name") : invokeGetter(accessorySnapshot, "getName");
-            if (name != null && StringUtils.isNotBlank(name.toString())) {
-                return node.getNodeName() + "：<font color='red'>" + name + "</font>";
-            }
-        }
-        return node.getNodeName() == null ? "" : node.getNodeName();
-    }
-
-    private Object invokeGetter(Object target, String methodName) {
-        if (target == null) {
-            return null;
-        }
-        try {
-            return target.getClass().getMethod(methodName).invoke(target);
-        } catch (Exception ignore) {
-            return null;
-        }
-    }
-
     private String buildTagStripDataUri(String businessId,
                                         String manufacturerMetaId,
                                         String typesettingId,
                                         String elementA,
-                                        List<String> elementAExtInfos,
+                                        TagExtras elementAExtInfos,
                                         String commonOrderId,
                                         String elementB,
                                         BigDecimal stripWidth,
                                         BigDecimal stripHeight,
-                                        boolean rotate180) {
-        return com.mes.application.command.graphics.RemoteGraphics.png("DOUBLE_TAG", com.mes.application.command.graphics.RemoteGraphics.params("businessId", businessId, "manufacturerMetaId", manufacturerMetaId, "typesettingId", typesettingId, "elementA", elementA, "elementAExtInfos", elementAExtInfos, "commonOrderId", commonOrderId, "elementB", elementB, "stripWidth", stripWidth, "stripHeight", stripHeight, "rotate180", rotate180)).url();
+                                        boolean rotate180,
+                                        boolean hasRedoProductionPiece) {
+        return RemoteGraphics.png("DOUBLE_TAG", RemoteGraphics.params(
+                "businessId", businessId, "manufacturerMetaId", manufacturerMetaId, "typesettingId", typesettingId,
+                "elementA", elementA, "elementAExtInfos", elementAExtInfos.texts(),
+                "elementAExtRedRanges", elementAExtInfos.redRanges(), "commonOrderId", commonOrderId,
+                "elementB", elementB, "stripWidth", stripWidth, "stripHeight", stripHeight,
+                "rotate180", rotate180, "hasRedoProductionPiece", hasRedoProductionPiece)).url();
     }
 }

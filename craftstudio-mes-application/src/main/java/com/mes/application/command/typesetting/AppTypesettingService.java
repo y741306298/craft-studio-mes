@@ -3969,9 +3969,10 @@ public class AppTypesettingService {
         String knife;
         List<FormeGenerationRequest.MachiningItem> machiningItems;
         var globalMachining = normalizedFormeProperties.getGlobalMachining();
+        List<TypesettingResultInfo> sources = List.of();
         if (ganged) {
             List<String> sourceIds = result.getGangedSections().stream().map(GangedFormeSection::sourceResultId).toList();
-            List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
+            sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
             knife = resolveGangedFormeKnife(sources);
             List<TypesettingSourceCell> sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
                     .filter(Objects::nonNull).flatMap(Collection::stream).toList();
@@ -3998,7 +3999,7 @@ public class AppTypesettingService {
         context.setPlateNameBBSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
         FormeLayoutBuildResult layout = ganged
-                ? normalizedFormeLayoutBuildService.buildGanged(context, result.getGangedSections())
+                ? normalizedFormeLayoutBuildService.buildGanged(context, result.getGangedSections(), sources)
                 : normalizedFormeLayoutBuildService.build(context);
 
         NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();

@@ -7,6 +7,7 @@ import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -53,10 +54,20 @@ public class CaifuOpenBackA30HFilmLayoutBuildService extends CaifuLayoutBuildSer
     private static final int ELEMENT_D_OFFSET_RIGHT_TWO_TENTH_MM = 303;
 
     private final TypesettingService typesettingService;
+    private final QrLayoutRedoResolver qrLayoutRedoResolver;
+
+    @Autowired
     public CaifuOpenBackA30HFilmLayoutBuildService(OssTagUploadService ossTagUploadService,
-                                                   TypesettingService typesettingService) {
+                                                   TypesettingService typesettingService,
+                                                   QrLayoutRedoResolver qrLayoutRedoResolver) {
         super(ossTagUploadService);
         this.typesettingService = typesettingService;
+        this.qrLayoutRedoResolver = qrLayoutRedoResolver;
+    }
+
+    public CaifuOpenBackA30HFilmLayoutBuildService(OssTagUploadService ossTagUploadService,
+                                                   TypesettingService typesettingService) {
+        this(ossTagUploadService, typesettingService, QrLayoutRedoResolver.SNAPSHOTS_ONLY);
     }
 
     @Override
@@ -86,8 +97,9 @@ public class CaifuOpenBackA30HFilmLayoutBuildService extends CaifuLayoutBuildSer
         String elementA = ossTagUploadService.uploadTagPng(context.getBusinessId(), createBlackPng(ELEMENT_A_WIDTH_MM, expandedHeight), tagUploadSubDir);
         String elementB = ossTagUploadService.uploadTagPng(context.getBusinessId(), createBlackPng(ELEMENT_B_WIDTH_MM, ELEMENT_B_HEIGHT_MM), tagUploadSubDir);
         String elementD = ossTagUploadService.uploadTagPng(context.getBusinessId(), createBlackPng(ELEMENT_D_WIDTH_TENTH_MM / 10.0, ELEMENT_D_HEIGHT_MM), tagUploadSubDir);
-        String elementF = buildOpenBackTagStrip(context, originalWidth, false);
-        String elementFRotated = buildOpenBackTagStrip(context, originalWidth, true);
+        boolean redo = qrLayoutRedoResolver.hasRedoProductionPiece(context.getTypesettingInfo());
+        String elementF = buildOpenBackTagStrip(context, originalWidth, false, redo);
+        String elementFRotated = buildOpenBackTagStrip(context, originalWidth, true, redo);
 
         Map<Integer, String> elementEByHeight = new HashMap<>();
         List<FormeGenerationRequest.Mark> marks = new ArrayList<>();

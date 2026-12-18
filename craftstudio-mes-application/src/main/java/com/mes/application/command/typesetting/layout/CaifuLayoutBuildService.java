@@ -1,6 +1,7 @@
 package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
+import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
@@ -146,9 +147,11 @@ public class CaifuLayoutBuildService extends AbstractLayoutModeBuildService {
         return mark;
     }
 
-    protected String buildOpenBackTagStrip(FormeBuildContext context, int stripWidth, boolean rotate180) {
+    protected String buildOpenBackTagStrip(FormeBuildContext context, int stripWidth, boolean rotate180, boolean redo) {
         String elementA = context.getElementAResolver() == null || context.getTypesettingInfo() == null ? "" : context.getElementAResolver().apply(context.getTypesettingInfo());
-        return com.mes.application.command.graphics.RemoteGraphics.png("CAIFU_TAG", com.mes.application.command.graphics.RemoteGraphics.params("elementA", elementA, "stripWidth", stripWidth, "rotate180", rotate180)).url();
+        return RemoteGraphics.png("CAIFU_TAG", RemoteGraphics.params(
+                "elementA", elementA, "stripWidth", stripWidth, "rotate180", rotate180,
+                "hasRedoProductionPiece", redo)).url();
     }
 
 
@@ -158,6 +161,6 @@ public class CaifuLayoutBuildService extends AbstractLayoutModeBuildService {
 
 
     protected com.mes.application.command.graphics.RemotePng createBlackPng(int width, int height) {
-        return com.mes.application.command.graphics.RemoteGraphics.png("BLACK", com.mes.application.command.graphics.RemoteGraphics.params("width", width, "height", height));
+        return RemoteGraphics.png("BLACK", RemoteGraphics.params("width", width, "height", height));
     }
 }
