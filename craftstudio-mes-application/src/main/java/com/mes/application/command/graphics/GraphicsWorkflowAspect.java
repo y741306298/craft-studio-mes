@@ -37,7 +37,9 @@ public class GraphicsWorkflowAspect {
             if(args[0]==null)return null;
             for(Object value:(List<?>)args[0]){
                 OrderItem item=(OrderItem)value;if(item==null)continue;
-                workflows.submit("PREPROCESS",RemoteGraphics.params("orderItemId",item.getOrderItemId(),"preprocessRequestId",item.getPreprocessRequestId()),"preprocess:"+item.getOrderItemId()+":"+item.getPreprocessRequestId());
+                var job = workflows.submit("PREPROCESS",RemoteGraphics.params("orderItemId",item.getOrderItemId(),"preprocessRequestId",item.getPreprocessRequestId()),"preprocess:"+item.getOrderItemId()+":"+item.getPreprocessRequestId());
+                log.info("订单预处理工作流已受理: orderItemId={}, preprocessRequestId={}, graphicsTaskId={}, workflowStatus={}",
+                        item.getOrderItemId(), item.getPreprocessRequestId(), job.id(), job.status());
             }
             return null;
         }

@@ -90,7 +90,12 @@ public class OrderPreprocessTaskQueue {
         }
         List<OrderItem> newOrderItems = orderItems.stream()
                 .filter(item -> item != null && item.getOrderItemId() != null)
-                .filter(item -> queuedOrderItemIds.add(item.getOrderItemId()))
+                .filter(item -> {
+                    if (queuedOrderItemIds.add(item.getOrderItemId())) return true;
+                    log.warn("订单预处理重复提交，未再次入队: orderItemId={}, preprocessRequestId={}",
+                            item.getOrderItemId(), item.getPreprocessRequestId());
+                    return false;
+                })
                 .toList();
         int effectiveBatchSize = Math.max(1, batchSize);
         for (int fromIndex = 0; fromIndex < newOrderItems.size(); fromIndex += effectiveBatchSize) {
@@ -210,6 +215,7 @@ public class OrderPreprocessTaskQueue {
             List<OrderItem> conversionReady = new ArrayList<>();
             List<String> failedIds = new ArrayList<>();
             List<String> failures = new ArrayList<>();
+            int waitingConversionItems = 0;
             for (int index = 0; index < task.getOrderItems().size(); index++) {
                 OrderItem queuedItem = task.getOrderItems().get(index);
                 if (appOrderPreprocessingService.isOrderItemCancelled(queuedItem.getOrderItemId())) {
@@ -230,6 +236,8 @@ public class OrderPreprocessTaskQueue {
                     if (appOrderPreprocessingService.convertColorWhiteColorIfNecessary(item)
                             && appOrderPreprocessingService.generateRectBloodIfNecessary(item)) {
                         conversionReady.add(item);
+                    } else {
+                        waitingConversionItems++;
                     }
                 } catch (Exception failure) {
                     log.error("订单预处理前置算法检查失败: orderItemId={}, preprocessRequestId={}",
@@ -249,7 +257,9 @@ public class OrderPreprocessTaskQueue {
             if (!failedIds.isEmpty()) {
                 throw new OrderPreprocessBatchException(failedIds, failures);
             }
-            log.info("订单预处理任务处理完成: itemCount={}", readyOrderItems == null ? 0 : readyOrderItems.size());
+            log.info("订单预处理本地队列已交接: submittedItems={}, waitingConversionItems={}, skippedItems={}",
+                    readyOrderItems.size(), waitingConversionItems,
+                    task.getOrderItems().size() - conversionReady.size() - waitingConversionItems);
             return true;
         } catch (Exception ex) {
             List<OrderItem> failedOrderItems = failedOrderItems(task, ex);

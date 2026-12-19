@@ -236,6 +236,8 @@ public class AppOrderPreprocessingService {
             return;
         }
         int generatedPieceCount = 0;
+        int waitingMaskItems = 0;
+        int cancelledItems = 0;
         List<ProductionPiece> piecesToAdd = new ArrayList<>();
         List<OrderItem> directlyGeneratedOrderItems = new ArrayList<>();
         List<String> failedOrderItems = new ArrayList<>();
@@ -245,17 +247,18 @@ public class AppOrderPreprocessingService {
         for (OrderItem orderItem : orderItems) {
             try {
                 if (orderItem == null || isReturnedOrderItem(orderItem) || isOrderItemCancelled(orderItem.getOrderItemId())) {
+                    cancelledItems++;
                     log.info("订单项预处理已取消，跳过: orderItemId={}", orderItem == null ? null : orderItem.getOrderItemId());
                     continue;
                 }
                 log.info("订单项预处理开始: orderItemId={}", orderItem == null ? null : orderItem.getOrderItemId());
                 //转化成生产零件，同时判断是否需要调用抠图算法
                 List<ProductionPiece> pieces = processSingleOrderItem(orderItem);
-                if (pieces != null && !pieces.isEmpty()) {
+                if (pieces != null) {
                     piecesToAdd.addAll(pieces);
                     directlyGeneratedOrderItems.add(orderItem);
                 } else {
-                    // 异步蒙版策略没有立即生成零件，保持原有状态推进逻辑。
+                    waitingMaskItems++;
                     if (!isOrderItemCancelled(orderItem.getOrderItemId()) && !isReturnedOrder(orderItem.getOrderId())) {
                         orderItemService.markInProductionIfCurrent(orderItem);
                     }
@@ -280,7 +283,8 @@ public class AppOrderPreprocessingService {
             log.error("订单预处理存在失败项: {}", String.join("; ", failedOrderItems));
             throw new OrderPreprocessBatchException(failedOrderItemIds, failedOrderItems);
         }
-        log.info("订单预处理结束: itemCount={}, generatedPieceCount={}, failedCount={}", orderItems.size(), generatedPieceCount, failedOrderItems.size());
+        log.info("订单预处理结束: itemCount={}, savedPieces={}, waitingMaskItems={}, cancelledItems={}",
+                orderItems.size(), generatedPieceCount, waitingMaskItems, cancelledItems);
     }
 
     /**
@@ -301,13 +305,17 @@ public class AppOrderPreprocessingService {
         log.info("订单项预处理策略匹配: orderItemId={}, strategies={}", orderItem.getOrderItemId(),
                 matchedStrategies.stream().map(OrderItemProcessingStrategy::getStrategyType).toList());
         if (matchedStrategies.isEmpty()) {
-            return new ArrayList<>();
+            throw new IllegalStateException("未匹配到订单项预处理策略: " + orderItem.getOrderItemId());
         }
 
         List<ProductionPiece> finalResult = null;
         for (OrderItemProcessingStrategy strategy : matchedStrategies) {
             List<ProductionPiece> current = strategy.process(orderItem, procedureFlow, this);
             if (current != null) {
+                // 异步蒙版策略返回 null，空集合表示同步策略未产出零件。
+                if (current.isEmpty()) {
+                    throw new IllegalStateException("预处理策略未生成零件: " + strategy.getStrategyType());
+                }
                 if (finalResult == null) {
                     finalResult = new ArrayList<>();
                 }
