@@ -16,9 +16,12 @@ import java.time.Duration;
 @Repository
 public class GraphicsWorkflowRepository {
     private static final String COLLECTION="graphics_workflow";
+    private static final String GANGING_SOURCES = "pendingGangingSourceIds";
     private final MongoTemplate mongo;
     public GraphicsWorkflowRepository(MongoTemplate mongo){this.mongo=mongo;}
     @PostConstruct public void indexes(){
+        mongo.indexOps(COLLECTION).ensureIndex(new Index().on(GANGING_SOURCES, Sort.Direction.ASC).unique().sparse()
+                .named("uk_pending_ganging_source"));
         mongo.indexOps(COLLECTION).ensureIndex(new Index().on("dedupKey",Sort.Direction.ASC).unique());
         mongo.indexOps(COLLECTION).ensureIndex(new Index().on("status",Sort.Direction.ASC).on("createdAt",Sort.Direction.ASC));
         mongo.indexOps(COLLECTION).ensureIndex(new Index().on("expireAt",Sort.Direction.ASC).expire(Duration.ZERO));
@@ -39,8 +42,31 @@ public class GraphicsWorkflowRepository {
         Document doc = new Document("_id", id).append("manufacturerMetaId", tenant).append("kind", kind)
                 .append("businessId", business).append("status", status).append("payload", payload)
                 .append("dedupKey", dedup).append("createdAt", now).append("updatedAt", now);
+        // 从工作流入队到拼版结果落库之前，也不能让另一个批次占用同一来源残版。
+        if ("NORMALIZED_FORME".equals(kind)) {
+            Document ganging = Document.parse(payload).get("ganging", Document.class);
+            if (ganging != null) {
+                doc.put(GANGING_SOURCES, ganging.getList("sections", Document.class).stream()
+                        .map(section -> section.getString("sourceResultId")).toList());
+            }
+        }
         try { mongo.insert(doc, COLLECTION); return view(doc); }
-        catch (DuplicateKeyException e) { return findByDedupKey(dedup); }
+        catch (DuplicateKeyException e) {
+            GraphicsWorkflow existing = findByDedupKey(dedup);
+            if (existing != null) {
+                return existing;
+            }
+            if (doc.containsKey(GANGING_SOURCES)) {
+                throw new IllegalStateException("来源残版已有待处理的拼版任务", e);
+            }
+            throw e;
+        }
+    }
+
+    public static Set<String> pendingGangingSources(MongoTemplate mongo, Collection<String> sourceIds) {
+        Query query = Query.query(Criteria.where(GANGING_SOURCES).in(sourceIds))
+                .withReadPreference(ReadPreference.primary());
+        return new HashSet<>(mongo.findDistinct(query, GANGING_SOURCES, COLLECTION, String.class));
     }
 
     public GraphicsWorkflow publishConfirmation(String id) {
@@ -93,7 +119,7 @@ public class GraphicsWorkflowRepository {
     public void finish(String id,String owner,String result,String error){
         Query query=Query.query(Criteria.where("_id").is(id).and("status").is("RUNNING").and("owner").is(owner));
         Date now=new Date();
-        mongo.updateFirst(query,new Update().set("status",error==null?"SUCCEEDED":"FAILED").set("result",result).set("error",error).set("updatedAt",now).set("expireAt",new Date(now.getTime()+Duration.ofDays(7).toMillis())).unset("leaseUntil"),COLLECTION);
+        mongo.updateFirst(query,new Update().set("status",error==null?"SUCCEEDED":"FAILED").set("result",result).set("error",error).set("updatedAt",now).set("expireAt",new Date(now.getTime()+Duration.ofDays(7).toMillis())).unset("leaseUntil").unset(GANGING_SOURCES),COLLECTION);
     }
     public void heartbeat(String owner,Collection<String> ids){if(!ids.isEmpty())mongo.updateMulti(Query.query(Criteria.where("_id").in(ids).and("owner").is(owner).and("status").is("RUNNING")),new Update().set("leaseUntil",new Date(System.currentTimeMillis()+120000)),COLLECTION);}
     public void failAbandoned(){
@@ -101,7 +127,7 @@ public class GraphicsWorkflowRepository {
         // Do not replay a possibly committed production write automatically after a process crash.
         mongo.updateMulti(Query.query(Criteria.where("status").is("RUNNING").and("leaseUntil").lt(now)),
                 new Update().set("status", "RECOVERY_REQUIRED")
-                        .set("restoreUnsubmitted", true)
+                        .set("restoreUnsubmitted", true).unset(GANGING_SOURCES)
                         .set("error", "执行进程失联；请核对业务结果后重试，避免重复生产片或制版提交")
                         .set("updatedAt", now).set("expireAt", new Date(now.getTime() + Duration.ofDays(7).toMillis())),
                 COLLECTION);

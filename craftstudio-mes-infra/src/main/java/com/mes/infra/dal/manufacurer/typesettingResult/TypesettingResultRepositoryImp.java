@@ -7,6 +7,7 @@ import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStat
 import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
 import com.mes.infra.base.BasePO;
 import com.mes.infra.base.BaseRepositoryImp;
+import com.mes.infra.dal.graphics.GraphicsWorkflowRepository;
 import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
 import com.mes.infra.db.mongodb.SoftDeleteQuery;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -14,6 +15,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Repository;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
 import java.util.HashMap;
@@ -55,6 +57,42 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
+    public List<String> findPendingRemainderManufacturers() {
+        Query query = new SoftDeleteQuery(Criteria.where("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
+                .and("boardType").is(TypesettingResult.REMAINDER_BOARD)).withReadPreference(ReadPreference.primary());
+        return mongoTemplate.findDistinct(query, "manufacturerMetaId", poClass(), String.class).stream()
+                .filter(id -> id != null && !id.isBlank()).toList();
+    }
+
+    @Override
+    public List<TypesettingResult> findPendingRemainders(String manufacturerMetaId, Date start, Date end) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
+                .and("boardType").is(TypesettingResult.REMAINDER_BOARD)
+                .and("createTime").gte(start).lte(end)).withReadPreference(ReadPreference.primary());
+        // 来源残版拼好后仍保留原状态。先分批排除已占用的来源，避免每十分钟加载所有历史 SVG 和工艺快照。
+        query.fields().include("_id");
+        List<String> ids = mongoTemplate.find(query, poClass()).stream().map(BasePO::getId).toList();
+        List<TypesettingResult> boards = new ArrayList<>();
+        for (int offset = 0; offset < ids.size(); offset += 1000) {
+            List<String> batch = ids.subList(offset, Math.min(offset + 1000, ids.size()));
+            Set<String> used = findActiveGangedSourceIds(batch);
+            List<String> available = batch.stream().filter(id -> !used.contains(id)).toList();
+            if (available.isEmpty()) {
+                continue;
+            }
+            Query details = new SoftDeleteQuery(Criteria.where("_id").in(available)
+                    .and("manufacturerMetaId").is(manufacturerMetaId)
+                    .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
+                    .and("boardType").is(TypesettingResult.REMAINDER_BOARD)).withReadPreference(ReadPreference.primary());
+            details.fields().include("orderId", "createTime", "singleBoard", "materialConfig.materialId",
+                    "materialConfig.materialType", "oriMaterialType", "element.width", "element.height", "element.nestedSvg");
+            mongoTemplate.find(details, poClass()).stream().map(TypesettingResultPo::toDO).forEach(boards::add);
+        }
+        return boards;
+    }
+
+    @Override
     public Set<String> findActiveGangedSourceIds(Collection<String> sourceIds) {
         if (sourceIds.isEmpty()) {
             return Set.of();
@@ -62,7 +100,10 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
         String sourceField = "gangedSections.sourceResultId";
         Query query = new SoftDeleteQuery(Criteria.where(sourceField).in(sourceIds))
                 .withReadPreference(ReadPreference.primary());
-        return Set.copyOf(mongoTemplate.findDistinct(query, sourceField, poClass(), String.class));
+        // 先查尚未写出拼版结果的工作流，再查已落库的结果，覆盖两者交接的时间窗口。
+        Set<String> used = GraphicsWorkflowRepository.pendingGangingSources(mongoTemplate, sourceIds);
+        used.addAll(mongoTemplate.findDistinct(query, sourceField, poClass(), String.class));
+        return used;
     }
 
     @Override

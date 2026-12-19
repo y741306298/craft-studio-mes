@@ -83,7 +83,8 @@ class AppOrderPreprocessingSpliceTest {
         response.setPairs(List.of(part(1), part(2)));
         service.handleGenerateMaskFilesCallback(response, "item");
 
-        InOrder steps = inOrder(spliceProcessService, liubaiProcessService, buckleProcessService, productionPieceService);
+        InOrder steps = inOrder(spliceProcessService, liubaiProcessService, buckleProcessService, productionPieceService,
+                orderItemService, productionPieceGenerationTaskService);
         for (ProductionPiece piece : List.of(first, last)) {
             steps.verify(spliceProcessService).process(same(orderItem), any(ProcedureFlow.class), same(piece), eq(piece.getBlood()));
             steps.verify(liubaiProcessService).process(argThat(context -> context.isSkipBloodEdges()
@@ -93,6 +94,8 @@ class AppOrderPreprocessingSpliceTest {
             assertEquals(0, piece.getBlood().getY().intValue());
         }
         steps.verify(productionPieceService).batchAddProductionPieces(List.of(first, last));
+        steps.verify(orderItemService).updateOrderItem(orderItem);
+        steps.verify(productionPieceGenerationTaskService).markGenerated("order", "item", "manufacturer");
         assertEquals(0, SpliceProcessStrategies.findLastStrategy(flow).orElseThrow().bloodMm());
     }
 

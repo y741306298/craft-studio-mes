@@ -1141,7 +1141,7 @@ public class AppOrderPreprocessingService {
         Set<String> savedItemIds = saved.stream().map(ProductionPiece::getOrderItemId).collect(Collectors.toSet());
         for (OrderItem item : active) {
             if (savedItemIds.contains(item.getOrderItemId())) {
-                productionPieceGenerationTaskService.markGenerated(item.getOrderId(), item.getOrderItemId());
+                productionPieceGenerationTaskService.markGenerated(item.getOrderId(), item.getOrderItemId(), item.getManufacturerId());
             }
         }
         saved.forEach(this::indexProductionPieceImage);

@@ -23,7 +23,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.IntSupplier;
 import java.util.stream.Collectors;
 
@@ -39,18 +38,12 @@ public class TypesettingResultService {
         return resultRepository.filterList(1, Integer.MAX_VALUE, batchFilters(manufacturerMetaId, typesettingId));
     }
 
+    public List<String> findPendingRemainderManufacturers() {
+        return resultRepository.findPendingRemainderManufacturers();
+    }
+
     public List<TypesettingResult> findPendingRemainderBoards(String manufacturerMetaId, Date startTime, Date endTime) {
-        List<TypesettingResult> pending = resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
-                "manufacturerMetaId", manufacturerMetaId,
-                "status", TypesettingResultStatus.PENDING_GANGING.getCode(),
-                "boardType", TypesettingResult.REMAINDER_BOARD,
-                "createTime_gte", startTime,
-                "createTime_lte", endTime));
-        if (pending.isEmpty()) {
-            return pending;
-        }
-        Set<String> used = resultRepository.findActiveGangedSourceIds(pending.stream().map(TypesettingResult::getId).toList());
-        return pending.stream().filter(board -> !used.contains(board.getId())).toList();
+        return resultRepository.findPendingRemainders(manufacturerMetaId, startTime, endTime);
     }
 
     public List<TypesettingResultInfo> findGangingSourceInfos(String manufacturerMetaId, List<String> sourceIds) {

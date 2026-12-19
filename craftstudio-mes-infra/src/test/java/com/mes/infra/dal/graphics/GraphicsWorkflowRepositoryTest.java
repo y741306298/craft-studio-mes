@@ -29,6 +29,20 @@ class GraphicsWorkflowRepositoryTest {
             var job=repository.claim("worker-one");assertNotNull(job);assertNull(repository.claim("worker-two"));
         }
     }
+    @Test void queuedGangingReservesSourcesUntilTheWorkflowFinishes() {
+        String payload = """
+                {"ganging":{"sections":[{"sourceResultId":"A"},{"sourceResultId":"B"}]}}
+                """;
+        repository.insert("job", "factory", "NORMALIZED_FORME", "layout", payload, "first");
+        assertEquals(Set.of("A", "B"), GraphicsWorkflowRepository.pendingGangingSources(mongo, List.of("A","B","C")));
+        assertThrows(IllegalStateException.class, () -> repository.insert(
+                "other", "factory", "NORMALIZED_FORME", "layout", payload, "second"));
+        repository.claim("worker");
+        repository.finish("job", "worker", null, "失败");
+        assertTrue(GraphicsWorkflowRepository.pendingGangingSources(mongo, List.of("A", "B")).isEmpty());
+        assertEquals("retry", repository.insert("retry", "factory", "NORMALIZED_FORME", "layout", payload, "retry").id());
+    }
+
     @Test void abandonedWorkIsNotBlindlyReplayedAndResultsSurviveRepositoryRestart(){
         var inserted=repository.insert("job","factory","CONFIRM_LAYOUT","layout","{}","key");
         assertNull(repository.find(inserted.id(),"other-factory"));assertNotNull(repository.claim("old-instance"));

@@ -339,6 +339,9 @@ public class GraphicsWorkflowService {
         return null;
     }
     private String business(String kind,JSONObject p){
+        if ("RESULT_TO_LAYOUT".equals(kind) && p.getString("orderId") != null) {
+            return p.getString("orderId");
+        }
         if("MASK_CALLBACK".equals(kind))return p.getString("callbackId").split("#",2)[0];
         for(String field:List.of("orderItemId","id","productionPieceId"))if(p.getString(field)!=null)return p.getString(field);
         return "batch";

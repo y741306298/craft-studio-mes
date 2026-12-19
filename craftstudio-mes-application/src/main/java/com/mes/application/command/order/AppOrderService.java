@@ -798,6 +798,11 @@ public class AppOrderService {
         orderInfo.setOrgInfo(podvOrgInfoHelper.normalize(orderInfo.getPlatformCode(), orderInfo.getOrgInfo()));
         List<OrderItem> orderItems = request.toOrderItems();
         String manufacturerMetaId = resolveManufacturerMetaId(orderInfo, orderItems);
+        // 上游可仅在各订单项指定工厂。整单归属明确时，主表也要能按工厂找到该订单。
+        if (StringUtils.isBlank(orderInfo.getManufacturerId()) && StringUtils.isNotBlank(manufacturerMetaId)
+                && orderItems.stream().allMatch(item -> manufacturerMetaId.equals(item.getManufacturerId()))) {
+            orderInfo.setManufacturerId(manufacturerMetaId);
+        }
         OrderInfo existingOrder = domainOrderInfoService.findByOrderIdAndManufacturerId(
                 orderInfo.getOrderId(), manufacturerMetaId);
         if (existingOrder != null && existingOrder.getStatus() != OrderStatus.RETURNED) {
@@ -809,10 +814,7 @@ public class AppOrderService {
         applyCurrentBeijingTimestamps(orderInfo, orderItems);
         //先入库
         List<OrderItem> orderItemsResult = domainOrderInfoService.addOrderWithItems(orderInfo, orderItems);
-        productionPieceGenerationTaskService.create(orderInfo.getOrderId(), orderItemsResult.stream()
-                .map(OrderItem::getOrderItemId)
-                .filter(Objects::nonNull)
-                .toList());
+        productionPieceGenerationTaskService.createForItems(orderInfo.getOrderId(), orderItemsResult);
         saveOrderDailyStatistics(orderInfo, orderItemsResult);
         preOrderLabelTaskService.createFromOrderInfo(orderInfo);
         // 后台队列先处理“弱溶剂彩白彩正喷 / 弱溶剂白彩正喷 / 弱溶剂彩白正喷”，再处理矩形旗缝套筒出血，等待各自回调后再继续灰度图转 SVG、抠图等预处理。
@@ -1467,6 +1469,7 @@ public class AppOrderService {
             ));
         }
         orderTransferRecordService.batchAdd(transferRecords);
+        productionPieceGenerationTaskService.createForItems(targetOrderId, targetItemsToPreprocess);
         orderPreprocessTaskQueue.submit(targetItemsToPreprocess);
         List<OrderItem> sourceItemsAfterTransfer = domainOrderItemService.findByOrderId(
                 request.getOrderId(), request.getManufacturerMetaId(), 1, 100);
@@ -1505,7 +1508,7 @@ public class AppOrderService {
             domainOrderItemService.deleteOrderItem(sourceOrderItem.getId());
             // 全量转出后旧回调不会再完成，必须同步移除源订单的待生成记录。
             productionPieceGenerationTaskService.markGenerated(
-                    sourceOrderItem.getOrderId(), sourceOrderItem.getOrderItemId());
+                    sourceOrderItem.getOrderId(), sourceOrderItem.getOrderItemId(), sourceOrderItem.getManufacturerId());
             return;
         }
 

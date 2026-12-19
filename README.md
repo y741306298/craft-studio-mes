@@ -2,6 +2,8 @@
 
 ## 文档目录
 
+- [规范化排版与残版拼版](docs/normalized-layout.md)
+
 - [印版分组、分页查询与打印状态接口](docs/printing-plate-api.md)
 
 - [图形服务异步接入、任务查询及接口变更](docs/imgutil-async-api.md)

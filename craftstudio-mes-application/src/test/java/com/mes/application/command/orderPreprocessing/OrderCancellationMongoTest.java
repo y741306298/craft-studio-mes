@@ -131,7 +131,7 @@ class OrderCancellationMongoTest {
         processing.preprocessOrder(List.of(other, old));
 
         verify(pausedOrders, times(2)).findByOrderId("order");
-        verify(tasks).markGenerated("other", "keep");
+        verify(tasks).markGenerated("other", "keep", null);
         verifyNoMoreInteractions(tasks);
         assertEquals(1, pieces.findByOrderItemIds(List.of("keep")).size());
         assertFalse(items.markInProductionIfCurrent(old));

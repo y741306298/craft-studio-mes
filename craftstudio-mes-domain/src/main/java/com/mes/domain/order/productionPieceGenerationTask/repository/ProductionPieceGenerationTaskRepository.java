@@ -9,5 +9,9 @@ import java.util.List;
 public interface ProductionPieceGenerationTaskRepository extends BaseRepository<ProductionPieceGenerationTask> {
     List<ProductionPieceGenerationTask> findByOrderIds(Collection<String> orderIds);
 
-    void removeOrderItem(String orderId, String orderItemId);
+    boolean removeOrderItem(String orderId, String orderItemId, String manufacturerMetaId);
+
+    List<ProductionPieceGenerationTask> findReadyLayouts(String orderId);
+
+    void finishAutoLayout(Collection<String> taskIds, String layoutId);
 }

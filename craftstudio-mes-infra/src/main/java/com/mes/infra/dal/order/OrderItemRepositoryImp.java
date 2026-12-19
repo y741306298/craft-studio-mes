@@ -153,6 +153,14 @@ public class OrderItemRepositoryImp extends BaseRepositoryImp<OrderItem, OrderIt
     }
 
     @Override
+    public List<OrderItem> findLayoutItems(String manufacturerMetaId, Collection<String> orderIds) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerId").is(manufacturerMetaId)
+                .and("orderId").in(orderIds));
+        query.fields().include("orderId", "status", "procedureFlow.nodes.nodeName");
+        return mongoTemplate.find(query, poClass()).stream().map(OrderItemPo::toDO).toList();
+    }
+
+    @Override
     public List<OrderItem> findAllByOrderId(String orderId) {
         return mongoTemplate.find(
                 new SoftDeleteQuery(Criteria.where("orderId").is(orderId))

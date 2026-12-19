@@ -3,9 +3,9 @@ package com.mes.domain.order.orderInfo.service;
 import com.mes.domain.base.repository.ApiResponse;
 import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
+import com.mes.domain.order.productionPieceGenerationTask.service.ProductionPieceGenerationTaskService;
 import com.mes.domain.order.orderInfo.repository.OrderItemRepository;
 import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowException;
-import com.mes.domain.shared.utils.IdGenerator;
 import io.micrometer.common.util.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -21,6 +21,10 @@ public class OrderItemService {
 
     @Autowired
     private OrderItemRepository orderItemRepository;
+    @Autowired
+    private ProductionPieceGenerationTaskService generationTasks;
+    @Autowired
+    private OrderPreprocessingService orderPreprocessingService;
 
     public List<String> findItemIdsByOrderNames(String manufacturerId, String customerName, String orgName) {
         if (StringUtils.isBlank(manufacturerId)) {
@@ -189,13 +193,15 @@ public class OrderItemService {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "订单 ID 不能为空");
         }
 
-        // 如果没有设置 orderItemId，则生成一个
-        if (StringUtils.isBlank(orderItem.getOrderItemId())) {
-            String orderItemId = IdGenerator.generateOrderItemId();
-            orderItem.setOrderItemId(orderItemId);
+        if (orderItem.getProcedureFlow() == null && orderItem.getMtoProduct() != null) {
+            orderItem.setProcedureFlow(orderPreprocessingService.convertProcessFlowToProcedureFlow(orderItem.getMtoProduct()));
         }
 
-        return orderItemRepository.add(orderItem);
+        OrderItem saved = orderItemRepository.add(orderItem);
+        if (saved.hasFlatbedIndoorPhotoProcess()) {
+            generationTasks.createForItems(saved.getOrderId(), List.of(saved));
+        }
+        return saved;
     }
 
     /**

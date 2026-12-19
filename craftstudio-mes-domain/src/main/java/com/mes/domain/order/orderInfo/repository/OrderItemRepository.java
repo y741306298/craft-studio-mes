@@ -32,6 +32,9 @@ public interface OrderItemRepository extends BaseRepository<OrderItem> {
 
     List<OrderItem> findByOrderIds(Collection<String> orderIds);
 
+    /** 批量核对残版所属订单的工艺与状态，无需加载完整的订单项快照。 */
+    List<OrderItem> findLayoutItems(String manufacturerMetaId, Collection<String> orderIds);
+
     /** 按创建时间正序查询指定订单的全部有效订单项。 */
     List<OrderItem> findAllByOrderId(String orderId);
 

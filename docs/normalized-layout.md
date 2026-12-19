@@ -1,0 +1,35 @@
+# 规范化排版与残版拼版
+
+## 自动触发条件
+
+新增订单时，系统在工艺流转换后检查每个订单项。整单必须属于同一工厂，每项的工艺节点中都要有名称完全等于“平板户内写真”的节点。空订单、缺少工艺流或混合工艺的订单不会触发。新增单项和转入订单也会登记零件生成任务。
+
+同步预处理和异步蒙版回调都在零件入库后更新生成任务。最后一个订单项完成时，系统重新读取整单，核对订单有效、所有订单项均为生产中、所有有效订单项的零件已经生成且每项都有待排版数量，然后按订单提交一次 `RESULT_TO_LAYOUT` 工作流。旧任务没有自动排版标记，不会因升级而自动重排。
+
+按订单提交仍使用原 `autoLayout` 的规格、材料、工艺校验及算法回调。整单入队时按工厂、订单和排序后的零件 ID 去重。入队后可在 `productionPieceGenerationTask.autoLayoutId` 查看排版批次号。
+
+## 每十分钟处理一次
+
+北京时间每小时的 00、10、20、30、40、50 分触发。先补扫零件已生成、排版尚未成功入队的任务，再按工厂查询截至本轮开始时的全部待拼残版。之前没有匹配的板可以与新板拼版。符合整单条件的历史待拼残版也会参与。已入队或已生成拼版结果的来源板不再重复选择。
+
+满版在排版回调后提交制版。残版沿用原拼版规则，至少两张同材料类型、同材料 ID、同宽且总高度不超过可用板高的板才能组合。单板残版只能作为搭配板。例如只有两张单板残版时，即使尺寸相合也需要等到有可发起组合的残版。当前没有超时后单独制版的规则。
+
+制版成功回调保存印版后，系统继续[自动分组并创建打印和切割任务](printing-plate-api.md)。一个订单同时有满版和残版时，满版生成印版后可能仍在等待残版。
+
+## 手动补提
+
+以下接口使用制造商端鉴权，参数通过查询字符串传入。调用会提交正式生产任务。原测试接口和回调地址保持可用。
+
+| POST 路径 | 必填参数 | 成功响应中的 data |
+| --- | --- | --- |
+| `/api/manufacturerSide/normalizedLayout/autoLayout` | `orderId` | `layoutId`、`manufacturerMetaId`、`graphicsTaskId` |
+| `/api/manufacturerSide/normalizedLayout/gangUpRemainderBoards` | `manufacturerMetaId`、`startTime`、`endTime` | `manifestUrl`、`svgUrls`、`formeTasks` |
+
+时间按北京时间解析，格式为 `yyyy-MM-dd HH:mm:ss`，包含起止时刻。没有可拼组合时，返回空任务列表且不上传清单。正式拼版产物保存在 OSS 的 `normalized-layout/remainder-ganging/` 下。
+
+## 部署和排查
+
+- 通过 `mes.compbus.python` 指定已安装 `craftstudio-compbus` 的 Python 解释器。未配置时，定时任务会记录警告并跳过拼版，手动拼版返回 HTTP 503。
+- 核对 Redis、MongoDB、OSS、图形服务、算法回调、[包装箱规格](forme-generation-request-format.md)和设备配置。工艺符合条件仍可能因材料、刀线、尺寸、箱规或回调失败而停留在中间步骤。
+- 在 `GET /api/manufacturerSide/graphics/workflows` 传入 `manufacturerMetaId` 及 `businessId=订单号`，可查按订单提交的排版工作流。任务已受理或算法已接收请求时，印版可能尚未生成。
+- 补扫只处理尚未入队的排版和仍可匹配的残版。已入队的工作流失败或进入 `RECOVERY_REQUIRED` 时，先核对实际生产状态，再通过[工作流查询与重试接口](imgutil-async-api.md)处理。

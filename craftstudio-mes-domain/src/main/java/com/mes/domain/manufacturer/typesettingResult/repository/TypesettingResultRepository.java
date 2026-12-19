@@ -4,6 +4,7 @@ import com.mes.domain.base.repository.BaseRepository;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 
 import java.util.Collection;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -13,6 +14,10 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
     Map<String, TypesettingResult> findForPlateList(String manufacturerMetaId, Collection<String> plateIds);
 
     List<TypesettingResult> findByProductionPieceSourceIds(Collection<String> sourceIds);
+
+    List<String> findPendingRemainderManufacturers();
+
+    List<TypesettingResult> findPendingRemainders(String manufacturerMetaId, Date start, Date end);
 
     Set<String> findActiveGangedSourceIds(Collection<String> sourceIds);
 

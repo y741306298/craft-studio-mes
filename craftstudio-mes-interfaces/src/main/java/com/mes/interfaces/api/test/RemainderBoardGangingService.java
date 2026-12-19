@@ -7,7 +7,10 @@ import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
+import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.entity.OrderInfo;
+import com.mes.domain.order.orderInfo.entity.OrderItem;
+import com.mes.domain.order.orderInfo.repository.OrderItemRepository;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.interfaces.api.test.RemainderBoardGangingPlanner.Board;
 import com.mes.interfaces.api.test.RemainderBoardGangingPlanner.Combination;
@@ -41,13 +44,45 @@ public class RemainderBoardGangingService {
     private final JsonMapper jsonMapper;
     private final OssTagUploadService ossUploads;
     private final AppTypesettingService appTypesettingService;
+    private final OrderItemRepository orderItems;
+
+    /** 正式入口只拼整单工艺匹配的残版。保留未匹配的来源板供后续批次重试。 */
+    public UploadResult gangUpEligible(String factory, Date start, Date end, CompbusGangingService compbus)
+            throws InterruptedException {
+        List<TypesettingResult> pending = results.findPendingRemainderBoards(factory, start, end);
+        Set<String> ids = pending.stream().map(TypesettingResult::getOrderId)
+                .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
+        if (ids.isEmpty()) {
+            return new UploadResult(null, List.of(), List.of());
+        }
+        var itemsByOrder = orderItems.findLayoutItems(factory, ids).stream()
+                .collect(Collectors.groupingBy(OrderItem::getOrderId));
+        List<TypesettingResult> eligible = pending.stream().filter(board -> {
+            List<OrderItem> items = itemsByOrder.get(board.getOrderId());
+            return items != null && items.stream().allMatch(item -> item.getStatus() == OrderStatus.IN_PRODUCTION
+                    && item.hasFlatbedIndoorPhotoProcess());
+        }).toList();
+        Preview preview = prepare(factory, eligible, true);
+        log.info("规范化残版拼版，manufacturerMetaId={}, pending={}, combinations={}, unmatched={}",
+                factory, pending.size(), preview.combinations().size(), preview.unmatched().size());
+        if (preview.combinations().isEmpty()) {
+            return new UploadResult(null, List.of(), List.of());
+        }
+        return upload(preview, compbus, "normalized-layout/remainder-ganging/");
+    }
 
     Preview prepare(String manufacturerMetaId, Date startTime, Date endTime) {
-        List<TypesettingResult> pending = results.findPendingRemainderBoards(manufacturerMetaId, startTime, endTime);
-        Map<String, Date> orderTimes = loadOrderTimes(manufacturerMetaId, pending);
+        return prepare(manufacturerMetaId, results.findPendingRemainderBoards(manufacturerMetaId, startTime, endTime), false);
+    }
+
+    private Preview prepare(String manufacturerMetaId, List<TypesettingResult> pending, boolean requireActiveOrder) {
+        Map<String, Date> orderTimes = loadOrderTimes(manufacturerMetaId, pending, requireActiveOrder);
         List<Board> boards = new ArrayList<>();
         List<UnmatchedBoard> unmatched = new ArrayList<>();
         for (TypesettingResult result : pending) {
+            if (requireActiveOrder && !orderTimes.containsKey(result.getOrderId())) {
+                continue;
+            }
             String materialId = result.getMaterialConfig() == null ? null : result.getMaterialConfig().getMaterialId();
             TypesettingResultElement element = result.getElement();
             if (StringUtils.isBlank(materialId) || element == null || StringUtils.isBlank(element.getNestedSvg())
@@ -55,7 +90,10 @@ public class RemainderBoardGangingService {
                 unmatched.add(new UnmatchedBoard(result.getId(), result.getOrderId(), "缺少材料、SVG 或有效尺寸"));
                 continue;
             }
-            Date orderTime = orderTimes.getOrDefault(result.getOrderId(), result.getCreateTime());
+            Date orderTime = orderTimes.get(result.getOrderId());
+            if (orderTime == null) {
+                orderTime = result.getCreateTime();
+            }
             boards.add(new Board(result.getId(), result.getOrderId(), orderTime, result.getCreateTime(),
                     Boolean.TRUE.equals(result.getSingleBoard()), materialType(result), materialId.trim(),
                     element.getWidth(), element.getHeight(), element.getNestedSvg()));
@@ -74,8 +112,12 @@ public class RemainderBoardGangingService {
     }
 
     UploadResult uploadPreview(Preview preview, CompbusGangingService compbus) throws InterruptedException {
+        return upload(preview, compbus, "test/remainder-ganging/");
+    }
+
+    private UploadResult upload(Preview preview, CompbusGangingService compbus, String root) throws InterruptedException {
         String batchId = UUID.randomUUID().toString();
-        String prefix = "test/remainder-ganging/" + batchId + "/";
+        String prefix = root + batchId + "/";
         List<GangedBoard> groups = new ArrayList<>();
         List<FailedGroup> failures = new ArrayList<>();
         for (int index = 0; index < preview.combinations().size(); index++) {
@@ -122,7 +164,8 @@ public class RemainderBoardGangingService {
     public record UploadResult(String manifestUrl, List<String> svgUrls, List<GangedFormeTask> formeTasks) {
     }
 
-    private Map<String, Date> loadOrderTimes(String manufacturerMetaId, List<TypesettingResult> pending) {
+    private Map<String, Date> loadOrderTimes(String manufacturerMetaId, List<TypesettingResult> pending,
+                                              boolean requireActiveOrder) {
         Set<String> ids = pending.stream().map(TypesettingResult::getOrderId)
                 .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
         Map<String, Date> times = new HashMap<>();
@@ -132,8 +175,14 @@ public class RemainderBoardGangingService {
         for (OrderInfo order : orders.findByOrderIds(ids)) {
             String factory = order.getManufacturerInfo() == null ? order.getManufacturerId()
                     : StringUtils.defaultIfBlank(order.getManufacturerInfo().getId(), order.getManufacturerId());
+            if (requireActiveOrder && (!manufacturerMetaId.equals(factory) || order.getStatus() == OrderStatus.RETURNED
+                    || order.getStatus() == OrderStatus.PACKAGED || order.getStatus() == OrderStatus.FAILED)) {
+                continue;
+            }
             if (order.getCreateTime() != null && (StringUtils.isBlank(factory) || manufacturerMetaId.equals(factory))) {
                 times.merge(order.getOrderId(), order.getCreateTime(), BinaryOperator.minBy(Date::compareTo));
+            } else if (requireActiveOrder) {
+                times.putIfAbsent(order.getOrderId(), null);
             }
         }
         return times;

@@ -36,6 +36,13 @@ public class MongoIndexConfig {
                 .on("deleteAt", Sort.Direction.ASC).named("idx_order_info_business_id_active"));
         mongoTemplate.indexOps(PackagingBoxPo.class).ensureIndex(new Index().on("code", Sort.Direction.ASC)
                 .unique().named("uk_packaging_box_code"));
+        var generationTasks = mongoTemplate.indexOps("productionPieceGenerationTask");
+        generationTasks.ensureIndex(new Index().on("orderId", Sort.Direction.ASC)
+                .on("manufacturerMetaId", Sort.Direction.ASC).named("idx_generation_order_factory"));
+        generationTasks.ensureIndex(new Index().on("autoLayoutPending", Sort.Direction.ASC)
+                .on("orderId", Sort.Direction.ASC)
+                .partial(PartialIndexFilter.of(Criteria.where("autoLayoutPending").is(true)))
+                .named("idx_generation_auto_layout"));
         ensureOrderItemIndexes();
         ensureProductionPieceIndexes();
         ensureTypesettingIndexes();
@@ -132,6 +139,9 @@ public class MongoIndexConfig {
 
     private void ensureTypesettingIndexes() {
         var results = mongoTemplate.indexOps("typesettingResult");
+        results.ensureIndex(new Index().on("status", Sort.Direction.ASC).on("boardType", Sort.Direction.ASC)
+                .on("deleteAt", Sort.Direction.ASC).on("manufacturerMetaId", Sort.Direction.ASC)
+                .on("createTime", Sort.Direction.ASC).named("idx_pending_remainder_factory"));
         // 一个来源残版只能被一条有效的拼版结果占用，即使不同请求同时选中它。
         results.ensureIndex(new Index()
                 .on("gangedSections.sourceResultId", Sort.Direction.ASC).unique()

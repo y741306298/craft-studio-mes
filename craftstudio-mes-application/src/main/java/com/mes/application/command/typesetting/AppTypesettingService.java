@@ -1336,7 +1336,28 @@ public class AppTypesettingService {
         if (StringUtils.isBlank(orderId)) {
             throw new IllegalArgumentException("订单 ID 不能为空");
         }
-        List<String> orderItemIds = layoutOrderItemIds(orderItemService.findAllByOrderId(orderId.trim()));
+        return prepareNormalizedLayout(orderId.trim(), authenticatedManufacturerMetaId,
+                orderItemService.findAllByOrderId(orderId.trim()));
+    }
+
+    /** 自动触发必须覆盖整单。原按订单手动排版、预览仍允许只选择剩余的待排版零件。 */
+    LayoutConfirmRequest completedOrderLayoutRequest(String orderId, String factory, List<OrderItem> items) {
+        NormalizedLayoutInput input = prepareNormalizedLayout(orderId, factory, items);
+        Set<String> covered = input.pieces().stream().map(ProductionPiece::getOrderItemId)
+                .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
+        for (OrderItem item : items) {
+            if (!covered.contains(item.getOrderItemId()) && !covered.contains(item.getId())) {
+                throw new IllegalArgumentException("订单项缺少待排版零件：" + item.getOrderItemId());
+            }
+        }
+        // 保持工作流重投时的参数顺序一致。
+        input.request().getTypesettingCells().sort(Comparator.comparing(TypesettingProductionPieceVO::getSourceId));
+        return input.request();
+    }
+
+    private NormalizedLayoutInput prepareNormalizedLayout(String orderId, String authenticatedManufacturerMetaId,
+                                                         List<OrderItem> items) {
+        List<String> orderItemIds = layoutOrderItemIds(items);
         if (orderItemIds.isEmpty()) {
             throw new IllegalArgumentException("订单下没有订单项");
         }

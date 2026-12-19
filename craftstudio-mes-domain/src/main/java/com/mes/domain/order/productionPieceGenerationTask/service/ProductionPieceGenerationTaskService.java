@@ -1,33 +1,49 @@
 package com.mes.domain.order.productionPieceGenerationTask.service;
 
+import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.productionPieceGenerationTask.entity.ProductionPieceGenerationTask;
 import com.mes.domain.order.productionPieceGenerationTask.repository.ProductionPieceGenerationTaskRepository;
-import org.springframework.beans.factory.annotation.Autowired;
+import lombok.RequiredArgsConstructor;
+import org.apache.commons.lang3.StringUtils;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 
 @Service
+@RequiredArgsConstructor
 public class ProductionPieceGenerationTaskService {
-    @Autowired
-    private ProductionPieceGenerationTaskRepository repository;
+    private final ProductionPieceGenerationTaskRepository repository;
+    private final ApplicationEventPublisher events;
 
-    public ProductionPieceGenerationTask create(String orderId, Collection<String> orderItemIds) {
+    /** 在提交预处理之前保存整批待生成项。旧任务没有自动排版标记，不会被补扫。 */
+    public void createForItems(String orderId, List<OrderItem> items) {
+        if (items.isEmpty()) {
+            return;
+        }
         ProductionPieceGenerationTask task = new ProductionPieceGenerationTask();
         task.setOrderId(orderId);
-        task.setOrderItemIdList(orderItemIds == null ? Collections.emptyList() : orderItemIds.stream().distinct().toList());
-        return repository.add(task);
+        task.setOrderItemIdList(items.stream().map(OrderItem::getOrderItemId)
+                .filter(StringUtils::isNotBlank).distinct().toList());
+        String factory = items.getFirst().getManufacturerId();
+        if (StringUtils.isNotBlank(factory) && items.stream().allMatch(item -> factory.equals(item.getManufacturerId()))) {
+            task.setManufacturerMetaId(factory);
+            task.setAutoLayoutPending(task.getOrderItemIdList().size() == items.size()
+                    && items.stream().allMatch(OrderItem::hasFlatbedIndoorPhotoProcess));
+        }
+        repository.add(task);
     }
 
-    public void markGenerated(String orderId, String orderItemId) {
-        if (orderId != null && orderItemId != null) {
-            repository.removeOrderItem(orderId, orderItemId);
+    public void markGenerated(String orderId, String orderItemId, String manufacturerMetaId) {
+        if (orderId != null && orderItemId != null && repository.removeOrderItem(orderId, orderItemId, manufacturerMetaId)) {
+            events.publishEvent(new PieceGenerationProgress(orderId));
         }
     }
 
+    public record PieceGenerationProgress(String orderId) {}
+
     public List<ProductionPieceGenerationTask> findByOrderIds(Collection<String> orderIds) {
-        return orderIds == null || orderIds.isEmpty() ? Collections.emptyList() : repository.findByOrderIds(orderIds);
+        return orderIds == null || orderIds.isEmpty() ? List.of() : repository.findByOrderIds(orderIds);
     }
 }

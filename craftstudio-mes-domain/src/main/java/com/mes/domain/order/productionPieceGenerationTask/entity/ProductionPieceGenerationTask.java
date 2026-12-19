@@ -12,5 +12,8 @@ import java.util.List;
 @EqualsAndHashCode(callSuper = true)
 public class ProductionPieceGenerationTask extends BaseEntity {
     private String orderId;
+    private String manufacturerMetaId;
+    private boolean autoLayoutPending;
+    private String autoLayoutId;
     private List<String> orderItemIdList = new ArrayList<>();
 }

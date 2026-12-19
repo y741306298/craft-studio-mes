@@ -10,7 +10,12 @@ import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
+import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.entity.OrderInfo;
+import com.mes.domain.order.orderInfo.entity.OrderItem;
+import com.mes.domain.order.orderInfo.repository.OrderItemRepository;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
 import com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController;
@@ -52,8 +57,11 @@ class TestControllerTest {
     private final TypesettingResultService results = mock(TypesettingResultService.class);
     private final OssTagUploadService uploads = mock(OssTagUploadService.class);
     private final OrderInfoService orders = mock(OrderInfoService.class);
+    private final OrderItemRepository items = mock(OrderItemRepository.class);
     private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
     private final JsonMapper jsonMapper = JsonMapper.builder().build();
+    private final RemainderBoardGangingService ganging =
+            new RemainderBoardGangingService(results, orders, jsonMapper, uploads, typesettingService, items);
 
     @Test
     void normalizedPreviewWaitsForTheDedicatedCallback() throws Exception {
@@ -232,6 +240,57 @@ class TestControllerTest {
         verifyNoInteractions(results, orders);
     }
 
+    @Test
+    void automaticGangingKeepsUnmatchedBoardsForTheNextRoundAndSkipsMixedOrders() throws Exception {
+        CompbusGangingService compbus = mock(CompbusGangingService.class);
+        var anchor = remainder("old", 5, "700");
+        var partner = remainder("new", 15, "900");
+        var mixed = remainder("mixed", 1, "900");
+        when(results.findPendingRemainderBoards("factory", new Date(0), new Date(10)))
+                .thenReturn(List.of(anchor, mixed));
+        when(results.findPendingRemainderBoards("factory", new Date(0), new Date(20)))
+                .thenReturn(List.of(anchor, mixed, partner));
+        when(items.findLayoutItems(eq("factory"), any())).thenReturn(List.of(
+                item("mixed-order", "平板户内写真"), item("mixed-order", "其他工艺"),
+                item("old-order", "平板户内写真"), item("new-order", "平板户内写真")));
+        when(orders.findByOrderIds(any())).thenReturn(List.of(order("mixed-order", 1),
+                order("old-order", 5), order("new-order", 15)));
+
+        assertTrue(ganging.gangUpEligible("factory", new Date(0), new Date(10), compbus).formeTasks().isEmpty());
+        verifyNoInteractions(compbus, uploads, typesettingService);
+
+        when(compbus.gangUpVertically(List.of("https://files.test/old.svg", "https://files.test/new.svg"), 1600))
+                .thenReturn("""
+                        <svg width="1200" height="1600">
+                          <g id="a" data-ganging-top-mm="0" data-ganging-height-mm="700"/>
+                          <g id="b" data-ganging-top-mm="700" data-ganging-height-mm="900"/>
+                        </svg>
+                        """.getBytes(StandardCharsets.UTF_8));
+        when(uploads.uploadFile(anyString(), anyString(), any(), anyString()))
+                .thenAnswer(call -> "https://files.test/" + call.getArgument(1));
+        when(typesettingService.submitGangedForme(eq("factory"), any()))
+                .thenReturn(new GangedFormeTask("result", "layout", "job", "svg"));
+        var uploaded = ganging.gangUpEligible("factory", new Date(0), new Date(20), compbus);
+        assertEquals(1, uploaded.formeTasks().size());
+        assertTrue(uploaded.manifestUrl().contains("/normalized-layout/remainder-ganging/"));
+        var input = ArgumentCaptor.forClass(GangedFormeInput.class);
+        verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
+        assertEquals(List.of("old", "new"), input.getValue().getSections().stream()
+                .map(GangedFormeInput.Section::getSourceResultId).toList());
+    }
+
+    private static OrderItem item(String orderId, String name) {
+        var node = new ProcedureFlowNode();
+        node.setNodeName(name);
+        var flow = new ProcedureFlow();
+        flow.setNodes(List.of(node));
+        var item = new OrderItem();
+        item.setOrderId(orderId);
+        item.setProcedureFlow(flow);
+        item.setStatus(OrderStatus.IN_PRODUCTION);
+        return item;
+    }
+
     private static TypesettingResult remainder(String id, long resultTime, String height) {
         TypesettingResult result = new TypesettingResult();
         result.setId(id);
@@ -252,12 +311,13 @@ class TestControllerTest {
     private static OrderInfo order(String id, long orderTime) {
         OrderInfo order = new OrderInfo();
         order.setOrderId(id);
+        order.setManufacturerId("factory");
         order.setCreateTime(new Date(orderTime));
         return order;
     }
 
     private TestController controller() {
         return new TestController(typesettingService, resultController, beans.getBeanProvider(CompbusGangingService.class),
-                new RemainderBoardGangingService(results, orders, jsonMapper, uploads, typesettingService), jsonMapper);
+                ganging, jsonMapper);
     }
 }
