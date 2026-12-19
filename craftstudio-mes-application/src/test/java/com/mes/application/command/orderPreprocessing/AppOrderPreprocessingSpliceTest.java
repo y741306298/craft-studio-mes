@@ -93,8 +93,8 @@ class AppOrderPreprocessingSpliceTest {
             assertEquals(0, piece.getBlood().getX().intValue());
             assertEquals(0, piece.getBlood().getY().intValue());
         }
+        steps.verify(orderItemService).markInProductionIfCurrent(orderItem);
         steps.verify(productionPieceService).batchAddProductionPieces(List.of(first, last));
-        steps.verify(orderItemService).updateOrderItem(orderItem);
         steps.verify(productionPieceGenerationTaskService).markGenerated("order", "item", "manufacturer");
         assertEquals(0, SpliceProcessStrategies.findLastStrategy(flow).orElseThrow().bloodMm());
     }
