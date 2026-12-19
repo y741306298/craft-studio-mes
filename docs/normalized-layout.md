@@ -2,11 +2,19 @@
 
 ## 自动触发条件
 
-新增订单时，系统在工艺流转换后检查每个订单项。整单必须属于同一工厂，每项的工艺节点中都要有名称完全等于“平板户内写真”的节点。空订单、缺少工艺流或混合工艺的订单不会触发。新增单项和转入订单也会登记零件生成任务。
+新增订单时，系统在工艺流转换后检查每个订单项。整单必须属于同一工厂，每项的工艺节点中都要有名称完全等于“平板户内写真”的节点。空订单、缺少工艺流或存在未包含该节点的订单项时不会触发。新增单项和转入订单也会登记零件生成任务。
 
 同步预处理和异步蒙版回调都在零件入库后更新生成任务。最后一个订单项完成时，系统重新读取整单，核对订单有效、所有订单项均为生产中、所有有效订单项的零件已经生成且每项都有待排版数量，然后按订单提交一次 `RESULT_TO_LAYOUT` 工作流。旧任务没有自动排版标记，不会因升级而自动重排。
 
 按订单提交仍使用原 `autoLayout` 的规格、材料、工艺校验及算法回调。整单入队时按工厂、订单和排序后的零件 ID 去重。入队后可在 `productionPieceGenerationTask.autoLayoutId` 查看排版批次号。
+
+## 单双面混排
+
+规范化排版允许单面和双面零件共用一张版，保留材料、覆膜、覆板、尺寸等校验。每个双面零件需要有效的 `mirrorConfigs[0].img`，算法请求只给有反面图片的零件设置 `mirrorConfig`。排版回调按每张版的实际来源核对反面文件，可识别 `nestedMirrorSvg` 和 `mirrorNestedSvg`。需要反面却缺少文件时，系统会记录失败，避免漏印。
+
+满版和拼好的残版在同一个规范化制版工作流中分别提交正面、反面。反面印版主键和排版批次号均在正面对应值后加 `-Mirror`。两面独立生成文件、接收回调，重试只提交仍为待制版的一面。两面共用箱内序号，工件数量只由正面划转。
+
+拼版以正面选板一次。反面取来源的 `element.nestedMirrorSvg`，也兼容同厂同订单、同版序的独立 `-Mirror` 批次残版。只要一张有反面，就按原顺序拼反面，单面位置用原宽高的透明矩形占位。占位段不生成标签和开背线。正反画布尺寸或分段起点不一致时，整组不提交制版，原因记录在清单的 `failedGroups` 中。
 
 ## 每十分钟处理一次
 
@@ -25,7 +33,7 @@
 | `/api/manufacturerSide/normalizedLayout/autoLayout` | `orderId` | `layoutId`、`manufacturerMetaId`、`graphicsTaskId` |
 | `/api/manufacturerSide/normalizedLayout/gangUpRemainderBoards` | `manufacturerMetaId`、`startTime`、`endTime` | `manifestUrl`、`svgUrls`、`formeTasks` |
 
-时间按北京时间解析，格式为 `yyyy-MM-dd HH:mm:ss`，包含起止时刻。没有可拼组合时，返回空任务列表且不上传清单。正式拼版产物保存在 OSS 的 `normalized-layout/remainder-ganging/` 下。
+时间按北京时间解析，格式为 `yyyy-MM-dd HH:mm:ss`，包含起止时刻。双面拼版的 `svgUrls` 依次列出正面和反面，`formeTasks` 每个组合对应一个工作流。没有可拼组合时，返回空任务列表且不上传清单。正式拼版产物保存在 OSS 的 `normalized-layout/remainder-ganging/` 下。
 
 ## 部署和排查
 

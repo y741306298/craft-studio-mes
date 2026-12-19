@@ -17,6 +17,11 @@ public interface NestingManifestPolicy {
 
     boolean matches(List<ProductionPiece> productionPieces, List<TypesettingInfo> typesettingInfos);
 
+    default boolean matches(NestingRequest.NestManifest manifest, List<ProductionPiece> pieces,
+                            List<TypesettingInfo> layouts) {
+        return matches(pieces, layouts);
+    }
+
     void apply(NestingRequest.NestManifest nestManifest,
                List<ProductionPiece> productionPieces,
                List<TypesettingInfo> typesettingInfos);

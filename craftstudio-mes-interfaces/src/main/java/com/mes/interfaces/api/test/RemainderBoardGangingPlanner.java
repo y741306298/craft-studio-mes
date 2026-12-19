@@ -97,7 +97,17 @@ final class RemainderBoardGangingPlanner {
     }
 
     record Board(String id, String orderId, Date orderTime, Date resultTime, boolean singleBoard,
-                 String materialType, String materialId, BigDecimal widthMm, BigDecimal heightMm, String svgPath) {
+                 String materialType, String materialId, BigDecimal widthMm, BigDecimal heightMm, String svgPath,
+                 String mirrorSvgPath) {
+        Board(String id, String orderId, Date orderTime, Date resultTime, boolean singleBoard, String materialType,
+              String materialId, BigDecimal widthMm, BigDecimal heightMm, String svgPath) {
+            this(id, orderId, orderTime, resultTime, singleBoard, materialType, materialId, widthMm, heightMm, svgPath, null);
+        }
+
+        boolean hasMirror() {
+            return mirrorSvgPath != null && !mirrorSvgPath.isBlank();
+        }
+
         private MaterialWidth materialWidth() {
             return new MaterialWidth(materialType, materialId, widthMm.stripTrailingZeros());
         }

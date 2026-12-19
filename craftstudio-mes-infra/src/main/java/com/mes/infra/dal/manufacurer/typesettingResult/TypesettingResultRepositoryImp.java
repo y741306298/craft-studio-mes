@@ -40,7 +40,7 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
                 .and("_id").in(plateIds));
         query.fields().include("_id", "materialConfig", "materialConfigs", "processingFlow", "procedureFlow",
-                "typesettingCells", "maskSvg", "element");
+                "typesettingCells", "maskSvg", "element", "layoutMode");
         Map<String, TypesettingResult> layouts = new HashMap<>();
         for (TypesettingResultPo result : mongoTemplate.find(query, poClass())) {
             layouts.put(result.getId(), result.toDO());
@@ -85,8 +85,8 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
                     .and("manufacturerMetaId").is(manufacturerMetaId)
                     .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
                     .and("boardType").is(TypesettingResult.REMAINDER_BOARD)).withReadPreference(ReadPreference.primary());
-            details.fields().include("orderId", "createTime", "singleBoard", "materialConfig.materialId",
-                    "materialConfig.materialType", "oriMaterialType", "element.width", "element.height", "element.nestedSvg");
+            details.fields().include("orderId", "typesettingId", "templateCode", "createTime", "singleBoard", "materialConfig.materialId",
+                    "materialConfig.materialType", "oriMaterialType", "element.width", "element.height", "element.nestedSvg", "element.nestedMirrorSvg");
             mongoTemplate.find(details, poClass()).stream().map(TypesettingResultPo::toDO).forEach(boards::add);
         }
         return boards;
@@ -107,22 +107,31 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
+    public boolean allCompleted(String manufacturerMetaId, Collection<String> ids) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("_id").in(ids).and("status").is(TypesettingResultStatus.COMPLETED.getCode()))
+                .withReadPreference(ReadPreference.primary());
+        return mongoTemplate.count(query, poClass()) == ids.size();
+    }
+
+    @Override
     public List<TypesettingResult> findCompletedGangingForOrder(String manufacturerMetaId, String orderId) {
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
                 .and("gangedSections.orderId").is(orderId).and("status").is(TypesettingResultStatus.COMPLETED.getCode()))
                 .withReadPreference(ReadPreference.primary());
-        query.fields().include("gangedSections");
+        query.fields().include("gangedSections", "element.nestedMirrorSvg");
         return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
     }
 
     @Override
     public List<TypesettingResult> findNormalizedFullBoardsForOrders(String manufacturerMetaId, Collection<String> orderIds) {
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("typesettingId").not().regex("-Mirror$")
                 .and("orderId").in(orderIds).and("boardType").is(TypesettingResult.FULL_BOARD)
                 .and("layoutMode").is(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
                 .and("gangedSections.sourceResultId").exists(false))
                 .withReadPreference(ReadPreference.primary());
-        query.fields().include("orderId").include("status");
+        query.fields().include("orderId", "status", "element.nestedMirrorSvg");
         return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
     }
 
@@ -130,6 +139,7 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     public List<TypesettingResult> findParcelMembers(String manufacturerMetaId, Collection<String> orderIds,
                                                      Collection<Integer> parcelNumbers) {
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("typesettingId").not().regex("-Mirror$")
                 .and("orderId").in(orderIds).and("parcelNumber").in(parcelNumbers)
                 .and("boardType").in(TypesettingResult.FULL_BOARD, TypesettingResult.REMAINDER_BOARD)
                 .and("boardParcel.boxIndex").exists(true)

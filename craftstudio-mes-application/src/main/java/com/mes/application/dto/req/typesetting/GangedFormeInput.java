@@ -16,6 +16,12 @@ public class GangedFormeInput {
     private BigDecimal widthMm;
     private BigDecimal heightMm;
     private List<Section> sections;
+    private String mirrorSvgUrl;
+    private List<Section> mirrorSections;
+
+    public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections) {
+        this(svgUrl, widthMm, heightMm, sections, null, null);
+    }
 
     @Data
     @NoArgsConstructor

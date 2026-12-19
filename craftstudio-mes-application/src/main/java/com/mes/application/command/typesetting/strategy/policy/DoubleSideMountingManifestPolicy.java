@@ -27,6 +27,12 @@ public class DoubleSideMountingManifestPolicy implements NestingManifestPolicy {
     }
 
     @Override
+    public boolean matches(NestingRequest.NestManifest manifest, List<ProductionPiece> pieces,
+                           List<TypesettingInfo> layouts) {
+        return Boolean.TRUE.equals(manifest.getNorm()) || matches(pieces, layouts);
+    }
+
+    @Override
     public void apply(NestingRequest.NestManifest nestManifest,
                       List<ProductionPiece> productionPieces,
                       List<TypesettingInfo> typesettingInfos) {

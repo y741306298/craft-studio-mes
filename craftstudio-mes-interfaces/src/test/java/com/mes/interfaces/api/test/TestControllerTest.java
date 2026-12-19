@@ -36,6 +36,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -277,6 +278,42 @@ class TestControllerTest {
         verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
         assertEquals(List.of("old", "new"), input.getValue().getSections().stream()
                 .map(GangedFormeInput.Section::getSourceResultId).toList());
+    }
+
+    @Test
+    void mixedGangingUsesTheSamePlanAndNeverQueuesAnUnalignedPair() throws Exception {
+        var compbus = mock(CompbusGangingService.class);
+        var first = remainder("a", 1, "700.1");
+        var second = remainder("b", 2, "899.9");
+        second.getElement().setNestedMirrorSvg("back.svg");
+        when(results.findPendingRemainderBoards("factory", new Date(0), new Date(10))).thenReturn(List.of(second, first));
+        var preview = ganging.prepare("factory", new Date(0), new Date(10));
+        var boards = preview.combinations().getFirst().boards();
+        assertEquals("a", boards.getFirst().id());
+        assertFalse(boards.getFirst().hasMirror());
+        assertEquals("back.svg", boards.getLast().mirrorSvgPath());
+        String blank = CompbusGangingService.blankRectangle(boards.getFirst().widthMm(), boards.getFirst().heightMm());
+        assertTrue(blank.contains("<rect width=\"1200\" height=\"700.1\" fill=\"none\""));
+        String front = """
+                <svg width="1200" height="1600">
+                  <g id="a" data-ganging-top-mm="0" data-ganging-height-mm="680"/>
+                  <g id="b" data-ganging-top-mm="700.1" data-ganging-height-mm="890"/>
+                </svg>
+                """;
+        String back = front.replace("680", "700.1").replace("id=\"b\"", "id=\"mirror-b\"");
+        when(compbus.gangUpVertically(any(), eq(1600))).thenReturn(front.getBytes(StandardCharsets.UTF_8));
+        when(compbus.gangUpMirrorVertically(boards, 1600)).thenReturn(
+                back.replace("700.1", "699").getBytes(StandardCharsets.UTF_8), back.getBytes(StandardCharsets.UTF_8));
+        when(uploads.uploadFile(anyString(), anyString(), any(), anyString())).thenAnswer(call -> call.getArgument(1));
+        assertTrue(ganging.uploadPreview(preview, compbus).formeTasks().isEmpty());
+        verifyNoInteractions(typesettingService);
+        var urls = ganging.uploadPreview(preview, compbus).svgUrls();
+        assertEquals(2, urls.size());
+        assertTrue(urls.getLast().endsWith("-Mirror.svg"));
+        var input = ArgumentCaptor.forClass(GangedFormeInput.class);
+        verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
+        assertEquals(urls.getLast(), input.getValue().getMirrorSvgUrl());
+        assertEquals("mirror-b", input.getValue().getMirrorSections().getLast().getSvgGroupId());
     }
 
     private static OrderItem item(String orderId, String name) {

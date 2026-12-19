@@ -96,7 +96,7 @@ public class RemainderBoardGangingService {
             }
             boards.add(new Board(result.getId(), result.getOrderId(), orderTime, result.getCreateTime(),
                     Boolean.TRUE.equals(result.getSingleBoard()), materialType(result), materialId.trim(),
-                    element.getWidth(), element.getHeight(), element.getNestedSvg()));
+                    element.getWidth(), element.getHeight(), element.getNestedSvg(), element.getNestedMirrorSvg()));
         }
 
         List<Combination> combinations = RemainderBoardGangingPlanner.plan(boards, NORMALIZED_BOARD_HEIGHTS_MM);
@@ -128,11 +128,23 @@ public class RemainderBoardGangingService {
                     .toList();
             String file = prefix + "gang-up-" + (index + 1) + ".svg";
             String svgUrl;
+            String mirrorUrl = null;
+            GangedSvgGeometry mirrorGeometry = null;
             GangedSvgGeometry geometry;
             try {
                 byte[] svg = compbus.gangUpVertically(boards.stream().map(Board::svgPath).toList(),
                         combination.sourceHeightMm());
                 geometry = GangedSvgGeometry.read(svg, boards.stream().map(Board::id).toList());
+                if (boards.stream().anyMatch(Board::hasMirror)) {
+                    byte[] mirror = compbus.gangUpMirrorVertically(boards, combination.sourceHeightMm());
+                    mirrorGeometry = GangedSvgGeometry.read(mirror, boards.stream().map(Board::id).toList());
+                    geometry.requireAligned(mirrorGeometry);
+                    mirrorUrl = ossUploads.uploadFile(batchId, prefix + "gang-up-" + (index + 1) + "-Mirror.svg",
+                            mirror, "image/svg+xml");
+                    if (StringUtils.isBlank(mirrorUrl)) {
+                        throw new IllegalStateException("反面拼版 SVG 上传失败");
+                    }
+                }
                 svgUrl = ossUploads.uploadFile(batchId, file, svg, "image/svg+xml");
             } catch (IOException | IllegalArgumentException | IllegalStateException ex) {
                 log.warn("残版拼版预览生成或上传失败，manufacturerMetaId={}, sources={}",
@@ -143,21 +155,24 @@ public class RemainderBoardGangingService {
             GangedFormeTask formeTask = null;
             try {
                 formeTask = appTypesettingService.submitGangedForme(preview.manufacturerMetaId(),
-                        new GangedFormeInput(svgUrl, geometry.widthMm(), geometry.heightMm(), geometry.sections()));
+                        new GangedFormeInput(svgUrl, geometry.widthMm(), geometry.heightMm(), geometry.sections(),
+                                mirrorUrl, mirrorGeometry == null ? null : mirrorGeometry.sections()));
             } catch (RuntimeException ex) {
                 log.warn("拼版 SVG 已上传，印版任务入队失败，manufacturerMetaId={}, sources={}",
                         preview.manufacturerMetaId(), sources, ex);
                 failures.add(new FailedGroup(sources, combination.sourceHeightMm(), "印版任务入队失败：" + ex.getMessage()));
             }
             Board anchor = boards.getFirst();
-            groups.add(new GangedBoard(svgUrl, anchor.materialType(), anchor.materialId(), geometry.widthMm(),
+            groups.add(new GangedBoard(svgUrl, mirrorUrl, anchor.materialType(), anchor.materialId(), geometry.widthMm(),
                     combination.sourceHeightMm(), geometry.heightMm(),
                     BigDecimal.valueOf(combination.sourceHeightMm()).subtract(geometry.heightMm()), sources, formeTask));
         }
         byte[] manifest = jsonMapper.writeValueAsBytes(new Manifest(preview.manufacturerMetaId(), BigDecimal.ZERO,
                 groups, preview.unmatched(), failures));
         String manifestUrl = ossUploads.uploadFile(batchId, prefix + "manifest.json", manifest, "application/json");
-        return new UploadResult(manifestUrl, groups.stream().map(GangedBoard::svgUrl).toList(),
+        return new UploadResult(manifestUrl, groups.stream()
+                .flatMap(group -> java.util.stream.Stream.of(group.svgUrl(), group.mirrorSvgUrl()))
+                .filter(Objects::nonNull).toList(),
                 groups.stream().map(GangedBoard::formeTask).filter(Objects::nonNull).toList());
     }
 
@@ -206,7 +221,7 @@ public class RemainderBoardGangingService {
     private record SourceBoard(String resultId, String orderId, boolean singleBoard, BigDecimal heightMm) {
     }
 
-    private record GangedBoard(String svgUrl, String materialType, String materialId, BigDecimal widthMm,
+    private record GangedBoard(String svgUrl, String mirrorSvgUrl, String materialType, String materialId, BigDecimal widthMm,
                                int sourceHeightMm, BigDecimal combinedHeightMm, BigDecimal remainingHeightMm,
                                List<SourceBoard> sources, GangedFormeTask formeTask) {
     }

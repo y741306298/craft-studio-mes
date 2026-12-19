@@ -30,7 +30,7 @@ public class NestingManifestStrategy {
             if (policy == null) {
                 continue;
             }
-            if (policy.matches(productionPieces, typesettingInfos)) {
+            if (policy.matches(nestManifest, productionPieces, typesettingInfos)) {
                 policy.apply(nestManifest, productionPieces, typesettingInfos);
             }
         }

@@ -3,6 +3,7 @@ package com.mes.domain.manufacturer.typesettingResult.service;
 import com.mes.domain.manufacturer.printingPlate.entity.PrintingPlate;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateElement;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
@@ -43,20 +44,58 @@ public class TypesettingResultService {
     }
 
     public List<TypesettingResult> findPendingRemainderBoards(String manufacturerMetaId, Date startTime, Date endTime) {
-        return resultRepository.findPendingRemainders(manufacturerMetaId, startTime, endTime);
+        List<TypesettingResult> fronts = resultRepository.findPendingRemainders(manufacturerMetaId, startTime, endTime)
+                .stream().filter(board -> !PrintSource.isMirror(board.getId(), board.getTypesettingId())).toList();
+        attachRemainderMirrors(manufacturerMetaId, fronts);
+        return fronts;
+    }
+
+    /** 独立保存的反面按原排版批次和版序匹配，不占第二个拼版位置，时间范围以正面为准。 */
+    private void attachRemainderMirrors(String factory, Collection<TypesettingResult> fronts) {
+        record Template(String batch, String code, String order) {}
+        Map<Template, TypesettingResult> missing = new HashMap<>();
+        for (TypesettingResult board : fronts) {
+            if (board.getElement() != null && StringUtils.isBlank(board.getElement().getNestedMirrorSvg())
+                    && StringUtils.isNotBlank(board.getTypesettingId())) {
+                missing.put(new Template(PrintSource.mirrorId(board.getTypesettingId()), board.getTemplateCode(),
+                        board.getOrderId()), board);
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        List<String> batches = missing.keySet().stream().map(Template::batch).distinct().toList();
+        var mirrors = resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
+                "manufacturerMetaId", factory, "typesettingId_in", batches,
+                "status", TypesettingResultStatus.PENDING_GANGING.getCode(), "boardType", TypesettingResult.REMAINDER_BOARD));
+        for (TypesettingResult mirror : mirrors) {
+            TypesettingResult front = missing.get(new Template(mirror.getTypesettingId(), mirror.getTemplateCode(),
+                    mirror.getOrderId()));
+            if (front == null) {
+                continue;
+            }
+            var back = mirror.getElement();
+            if (back == null || StringUtils.isBlank(back.getNestedSvg()) || StringUtils.isNotBlank(front.getElement().getNestedMirrorSvg())) {
+                throw new IllegalStateException("反面残版文件缺失或重复：" + mirror.getId());
+            }
+            front.getElement().setNestedMirrorSvg(back.getNestedSvg());
+        }
     }
 
     public List<TypesettingResultInfo> findGangingSourceInfos(String manufacturerMetaId, List<String> sourceIds) {
         Map<String, TypesettingResult> byId = resultRepository.findByIds(sourceIds);
-        return sourceIds.stream().map(id -> {
+        List<TypesettingResult> fronts = sourceIds.stream().map(id -> {
             TypesettingResult board = byId.get(id);
-            if (board == null || !Objects.equals(manufacturerMetaId, board.getManufacturerMetaId())
+            if (board == null || PrintSource.isMirror(board.getId(), board.getTypesettingId())
+                    || !Objects.equals(manufacturerMetaId, board.getManufacturerMetaId())
                     || board.getStatus() != TypesettingResultStatus.PENDING_GANGING
                     || !TypesettingResult.REMAINDER_BOARD.equals(board.getBoardType())) {
                 throw new IllegalArgumentException("来源残版不存在或已不在待拼版状态：" + id);
             }
-            return toInfo(board, null);
+            return board;
         }).toList();
+        attachRemainderMirrors(manufacturerMetaId, fronts);
+        return fronts.stream().map(board -> toInfo(board, null)).toList();
     }
 
     /** 与自动打印分组一致，同箱满版按印版主键升序，拼版中的残版随后按来源主键编号。 */

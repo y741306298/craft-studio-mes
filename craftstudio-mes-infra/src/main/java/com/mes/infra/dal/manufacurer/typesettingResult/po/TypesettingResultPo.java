@@ -32,6 +32,8 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private Integer parcelNumber;
     private BoardParcel boardParcel;
     private List<GangedFormeSection> gangedSections;
+    // 反面只记录有画面的分段。来源残版唯一索引只由正面的 gangedSections 占用。
+    private List<GangedFormeSection> mirrorSections;
     private Element element;
     private MaterialConfig materialConfig;
     private String oriName;

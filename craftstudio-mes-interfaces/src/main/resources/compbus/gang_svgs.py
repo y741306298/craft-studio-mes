@@ -2,6 +2,7 @@ import sys
 import xml.etree.ElementTree as ET
 from decimal import Decimal
 from uuid import uuid4
+from pathlib import Path
 
 from compbus.component.bus import ComponentBus, GangingStepDirection
 from compbus.component.component import ComponentGroup
@@ -65,8 +66,14 @@ def gang_svgs(output, direction_name, max_height, *sources):
     # 与 Java 选板的 BigDecimal 保持一致，避免恰好满版时因浮点累加误判超高。
     bus = ComponentBus("", Decimal(0), Decimal(0), [])
     parser = SvgComponentParser()
-    for source in sources:
+    blanks = []
+    for index, source in enumerate(sources):
         added = prepare_canvas(source)
+        # 本地空白矩形仅占用画布，不将轮廓交给组件解析器生成刀线。
+        if max_height and Path(source).name.startswith("blank-"):
+            blanks.append((index, bus.size().height, added))
+            bus.expand_size(max(0, added.width - bus.size().width), added.height)
+            continue
         comp = parse_component(parser, source)
 
         size = bus.size()
@@ -93,7 +100,24 @@ def gang_svgs(output, direction_name, max_height, *sources):
 
     unique_component_ids(bus.components, set())
     BusSvgParser().parse_to_svg_file(bus, output)
-    if ET.parse(output).getroot().tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
+    tree = ET.parse(output)
+    root = tree.getroot()
+    if blanks:
+        namespace = root.tag.removesuffix("svg")
+        for index, top, size in blanks:
+            group = ET.Element(namespace + "g", {
+                "id": "blank-" + uuid4().hex, "data-ganging-top-mm": str(top),
+                "data-ganging-height-mm": str(size.height),
+            })
+            ET.SubElement(group, namespace + "rect", {
+                "x": "0", "y": str(top), "width": str(size.width), "height": str(size.height),
+                "fill": "none", "stroke": "none",
+            })
+            root.insert(index, group)
+        if namespace:
+            ET.register_namespace("", namespace[1:-1])
+        tree.write(output, encoding="utf-8")
+    if root.tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
         raise ValueError("Expected an SVG document")
 
 

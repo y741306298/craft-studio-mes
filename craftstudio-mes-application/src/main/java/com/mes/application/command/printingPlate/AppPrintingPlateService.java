@@ -13,6 +13,7 @@ import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskType;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.repository.TypesettingPrintTaskRepository;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
@@ -99,6 +100,33 @@ public class AppPrintingPlateService {
     public PrintingPlateGroup group(PrintingPlateGroupRequest request, String authenticatedManufacturerId) {
         String manufacturerId = manufacturer(request.manufacturerMetaId(), authenticatedManufacturerId);
         PrintingPlateGroup group = PrintingPlateGroup.create(request.plateIds());
+        // 手工分组也不能绕过正反面配对。保留用户指定的正面顺序。
+        var selected = layouts.findForPlateList(manufacturerId, group.plateIds());
+        Set<String> ids = new HashSet<>(group.plateIds());
+        List<String> ordered = new ArrayList<>();
+        for (String id : group.plateIds()) {
+            TypesettingResult board = selected.get(id);
+            if (board == null || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(board.getLayoutMode())) {
+                ordered.add(id);
+            } else if (PrintSource.isMirror(id, null)) {
+                if (!ids.contains(PrintSource.frontId(id)) || !hasMirror(selected.get(PrintSource.frontId(id)))) {
+                    throw new IllegalArgumentException("反面印版必须和正面一起分组：" + id);
+                }
+            } else {
+                if (hasMirror(board) && !ids.contains(PrintSource.mirrorId(id))) {
+                    throw new IllegalArgumentException("双面印版必须同时选择正反面：" + id);
+                }
+                ordered.addAll(sideIds(id, hasMirror(board)));
+            }
+        }
+        if (ordered.size() != ids.size() || !new HashSet<>(ordered).equals(ids)) {
+            throw new IllegalArgumentException("正反面印版配对不完整");
+        }
+        List<String> pairs = pairedSides(ordered);
+        if (!pairs.isEmpty() && !layouts.allCompleted(manufacturerId, pairs)) {
+            throw new IllegalArgumentException("正反两面制版完成后才能分组");
+        }
+        group = new PrintingPlateGroup(group.groupId(), List.copyOf(ordered));
         if (!plates.assignGroup(manufacturerId, group)) {
             throw new IllegalArgumentException("只能选择本厂未分组的待分组、已生成或待打印印版，请刷新后重试");
         }
@@ -171,52 +199,88 @@ public class AppPrintingPlateService {
     /** 拼版制版回调和晚到的满版回调均可触发同一组。 */
     public void groupAfterNormalizedForme(TypesettingResultInfo finished) {
         String factory = finished.getManufacturerMetaId();
-        if (finished.getGangedSections() != null && !finished.getGangedSections().isEmpty()) {
-            groupGangedPlates(factory, finished.getId(), finished.getGangedSections());
-        } else if (TypesettingResult.FULL_BOARD.equals(finished.getBoardType())) {
-            if (Boolean.TRUE.equals(finished.getSingleBoard())) {
-                groupForPrinting(factory, "normalized-single:" + finished.getId(), List.of(finished.getId()), finished.getId());
+        if (PrintSource.isMirror(finished.getId(), null)) {
+            TypesettingResult front = layouts.findById(PrintSource.frontId(finished.getId()));
+            if (!hasMirror(front) || !factory.equals(front.getManufacturerMetaId())
+                    || front.getStatus() != TypesettingResultStatus.COMPLETED) {
                 return;
             }
-            String orderId = finished.getOrderId();
+            groupFront(factory, front.getId(), front.getOrderId(), front.getBoardType(), front.getSingleBoard(),
+                    front.getGangedSections(), true);
+            return;
+        }
+        groupFront(factory, finished.getId(), finished.getOrderId(), finished.getBoardType(), finished.getSingleBoard(),
+                finished.getGangedSections(), finished.getElement() != null
+                        && StringUtils.isNotBlank(finished.getElement().getNestedMirrorSvg()));
+    }
+
+    private static boolean hasMirror(TypesettingResult front) {
+        return front != null && front.getElement() != null && StringUtils.isNotBlank(front.getElement().getNestedMirrorSvg());
+    }
+
+    private static List<String> sideIds(String id, boolean mirrored) {
+        return mirrored ? List.of(id, PrintSource.mirrorId(id)) : List.of(id);
+    }
+
+    private static List<String> pairedSides(List<String> ids) {
+        List<String> pairs = new ArrayList<>();
+        for (int i = 1; i < ids.size(); i++) {
+            if (PrintSource.mirrorId(ids.get(i - 1)).equals(ids.get(i))) {
+                pairs.add(ids.get(i - 1));
+                pairs.add(ids.get(i));
+            }
+        }
+        return pairs;
+    }
+
+    private void groupFront(String factory, String id, String orderId, String boardType, Boolean singleBoard,
+                            List<GangedFormeSection> sections, boolean mirrored) {
+        if (sections != null && !sections.isEmpty()) {
+            groupGangedPlates(factory, id, sections, mirrored);
+        } else if (TypesettingResult.FULL_BOARD.equals(boardType)) {
+            if (Boolean.TRUE.equals(singleBoard)) {
+                groupForPrinting(factory, "normalized-single:" + id, sideIds(id, mirrored), id);
+                return;
+            }
             if (StringUtils.isBlank(orderId)) {
                 return;
             }
             List<TypesettingResult> gangedBoards = layouts.findCompletedGangingForOrder(factory, orderId);
             for (TypesettingResult ganged : gangedBoards) {
-                groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections());
+                groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections(), hasMirror(ganged));
             }
             if (gangedBoards.isEmpty() && !layouts.existsPendingGanging(factory, orderId)) {
-                groupOrderPlates(factory, Set.of(orderId), null,
-                        "normalized-order:" + factory + ":" + orderId);
+                groupOrderPlates(factory, Set.of(orderId), List.of(), "normalized-order:" + factory + ":" + orderId);
             }
         }
     }
 
-    private void groupGangedPlates(String factory, String gangedPlateId, List<GangedFormeSection> sections) {
+    private void groupGangedPlates(String factory, String id, List<GangedFormeSection> sections, boolean mirrored) {
         Set<String> orders = sections.stream().map(GangedFormeSection::orderId)
                 .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
-        groupOrderPlates(factory, orders, gangedPlateId, "normalized-ganging:" + gangedPlateId);
+        groupOrderPlates(factory, orders, sideIds(id, mirrored), "normalized-ganging:" + id);
     }
 
-    private void groupOrderPlates(String factory, Set<String> orders, String gangedPlateId, String groupKey) {
+    private void groupOrderPlates(String factory, Set<String> orders, List<String> gangedIds, String groupKey) {
         List<TypesettingResult> fullBoards = layouts.findNormalizedFullBoardsForOrders(factory, orders);
         if (fullBoards.stream().anyMatch(board -> board.getStatus() == TypesettingResultStatus.PENDING_FORME
                 || board.getStatus() == TypesettingResultStatus.CONFIRM_IN_PROGRESS)) {
             return;
         }
-
-        List<String> ids = new ArrayList<>(fullBoards.stream()
-                .sorted(Comparator.comparing(TypesettingResult::getOrderId).thenComparing(TypesettingResult::getId))
-                .map(TypesettingResult::getId).toList());
-        if (gangedPlateId != null) {
-            ids.add(gangedPlateId);
-        }
-        groupForPrinting(factory, groupKey, ids, gangedPlateId);
+        List<String> ids = new ArrayList<>();
+        fullBoards.stream().sorted(Comparator.comparing(TypesettingResult::getOrderId).thenComparing(TypesettingResult::getId))
+                .forEach(board -> ids.addAll(sideIds(board.getId(), hasMirror(board))));
+        ids.addAll(gangedIds);
+        groupForPrinting(factory, groupKey, ids, gangedIds.isEmpty() ? null : gangedIds.getFirst());
     }
 
     private void groupForPrinting(String factory, String groupKey, List<String> ids, String requiredPlateId) {
         if (ids.isEmpty()) {
+            return;
+        }
+        // 两个集合之间存在印版已写入、排版记录尚未完成的窗口。必须等待双方回调全部提交。
+        List<String> pairs = pairedSides(ids);
+        if (!pairs.isEmpty() && !layouts.allCompleted(factory, pairs)) {
             return;
         }
         String groupId = UUID.nameUUIDFromBytes(groupKey.getBytes(StandardCharsets.UTF_8)).toString();
@@ -224,6 +288,14 @@ public class AppPrintingPlateService {
                 .collect(Collectors.toMap(PrintingPlate::getId, plate -> plate));
         if (requiredPlateId != null && !canJoinGangedGroup(byId.get(requiredPlateId), groupId)) {
             return;
+        }
+        for (int i = 0; i < pairs.size(); i += 2) {
+            PrintingPlate front = byId.get(pairs.get(i));
+            PrintingPlate back = byId.get(pairs.get(i + 1));
+            if (front == null || back == null
+                    || canJoinGangedGroup(front, groupId) != canJoinGangedGroup(back, groupId)) {
+                return;
+            }
         }
         List<PrintingPlate> members = ids.stream().map(byId::get).filter(plate -> canJoinGangedGroup(plate, groupId)).toList();
         List<PrintingPlate> pending = members.stream().filter(this::readyForGangedPrinting).toList();
@@ -326,7 +398,8 @@ public class AppPrintingPlateService {
             Set<String> next = new HashSet<>();
             for (PrintSource source : plates.findPrintSources(manufacturerId, pending)) {
                 sources.put(source.id(), source);
-                if (source.cells() == null || PrintSource.isMirror(source.id(), source.typesettingId())) {
+                if (source.cells() == null || (!plateId.equals(source.id())
+                        && PrintSource.isMirror(source.id(), source.typesettingId()))) {
                     continue;
                 }
                 for (TypesettingSourceCell cell : source.cells()) {
@@ -348,7 +421,8 @@ public class AppPrintingPlateService {
     private void accumulate(String id, int copies, Map<String, PrintSource> sources, Set<String> path,
                             Map<String, Integer> quantities) {
         PrintSource source = sources.get(id);
-        if (source.cells() == null || PrintSource.isMirror(id, source.typesettingId())) {
+        // 顶层反面按自己的来源收集下载资源，嵌套的反面不能重复计入正面数量。
+        if (source.cells() == null || (!path.isEmpty() && PrintSource.isMirror(id, source.typesettingId()))) {
             return;
         }
         if (!path.add(id)) {

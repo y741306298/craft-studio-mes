@@ -74,6 +74,22 @@ public class CompbusGangingService {
         return gangUp(sources, "VERTICAL", sourceHeightMm, Files::readAllBytes);
     }
 
+    byte[] gangUpMirrorVertically(List<RemainderBoardGangingPlanner.Board> boards, int sourceHeightMm)
+            throws IOException, InterruptedException {
+        List<SvgSource> sources = boards.stream().map(board -> board.hasMirror()
+                ? svgSource(completeStoredSvgPath(board.mirrorSvgPath()), "反面排版 SVG")
+                : new SvgSource(null, "单面占位", blankRectangle(board.widthMm(), board.heightMm()))).toList();
+        return gangUp(sources, "VERTICAL", sourceHeightMm, Files::readAllBytes);
+    }
+
+    static String blankRectangle(BigDecimal width, BigDecimal height) {
+        return """
+                <svg xmlns="http://www.w3.org/2000/svg" width="%1$s" height="%2$s">
+                  <rect width="%1$s" height="%2$s" fill="none" stroke="none"/>
+                </svg>
+                """.formatted(width.toPlainString(), height.toPlainString());
+    }
+
     private <T> T gangUp(List<SvgSource> sources, String direction, Integer maxHeight,
                          SvgOutput<T> readOutput) throws IOException, InterruptedException {
         if (!Files.isRegularFile(python) || !Files.isExecutable(python)) {
@@ -85,9 +101,14 @@ public class CompbusGangingService {
         List<Path> inputs = new ArrayList<>(sources.size());
         try {
             for (SvgSource source : sources) {
-                Path input = workDir.resolve("input-" + inputs.size() + ".svg");
+                boolean blank = source.placeholder() != null;
+                Path input = workDir.resolve((blank ? "blank-" : "input-") + inputs.size() + ".svg");
                 inputs.add(input);
-                downloadSvg(source.url(), input, source.field());
+                if (blank) {
+                    Files.writeString(input, source.placeholder());
+                } else {
+                    downloadSvg(source.url(), input, source.field());
+                }
             }
             runPython(inputs, output, processLog, direction, maxHeight);
             return readOutput.read(output);
@@ -130,7 +151,7 @@ public class CompbusGangingService {
                 && !host.equalsIgnoreCase(ossHost.replace("-internal.aliyuncs.com", ".aliyuncs.com"))) {
             throw new IllegalArgumentException(field + " 的域名不在 MES 配置的 OSS 域名内");
         }
-        return new SvgSource(uri, field);
+        return new SvgSource(uri, field, null);
     }
 
     void downloadSvg(URI url, Path target, String field) throws IOException, InterruptedException {
@@ -196,7 +217,7 @@ public class CompbusGangingService {
         }
     }
 
-    private record SvgSource(URI url, String field) {
+    private record SvgSource(URI url, String field, String placeholder) {
     }
 
     @FunctionalInterface

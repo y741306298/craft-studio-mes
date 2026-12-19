@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 @Repository
 public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate, PrintingPlatePo>
@@ -71,15 +72,11 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
         }
 
         Date now = new Date();
-        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
-        for (int i = 0; i < ids.size(); i++) {
-            bulk.updateOne(new SoftDeleteQuery(groupable(manufacturerMetaId).and("_id").is(ids.get(i))),
-                    new Update().set("groupId", group.groupId()).set("groupOrder", i + 1).set("updateTime", now));
-        }
         // 单机 MongoDB 无跨文档事务。只撤销本次分组写入，避免覆盖并发请求已分配的成员。
         boolean assigned = false;
         try {
-            if (bulk.execute().getMatchedCount() != ids.size()) {
+            if (!writeGroup(group, id -> groupable(manufacturerMetaId).and("_id").is(id),
+                    index -> new Update().set("groupId", group.groupId()).set("groupOrder", index).set("updateTime", now))) {
                 return false;
             }
             // 全组就绪后才开放下发。已下发的待打印印版保留状态和设备信息。
@@ -108,19 +105,34 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     @Override
     public boolean reserveGangedGroup(String manufacturerMetaId, PrintingPlateGroup group,
                                       String deviceCode, String deviceName) {
-        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
         Date now = new Date();
+        return writeGroup(group, id -> Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("_id").is(id)
+                        .orOperator(Criteria.where("groupId").is(group.groupId()).and("deviceCode").in(null, deviceCode),
+                                Criteria.where("groupId").is(null).and("status").in(GANGING_READY)),
+                index -> new Update().set("groupId", group.groupId()).set("groupOrder", index).set("updateTime", now)
+                        .set("deviceCode", deviceCode).set("deviceName", deviceName));
+    }
+
+    // 正面是配对的占用凭据。并发手工分组和自动分组中，只有成功占用正面的请求才可写入对应反面。
+    private boolean writeGroup(PrintingPlateGroup group, Function<String, Criteria> eligible,
+                               Function<Integer, Update> assignment) {
         List<String> ids = group.plateIds();
+        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
+        int batched = 0;
         for (int i = 0; i < ids.size(); i++) {
-            Criteria candidate = Criteria.where("manufacturerMetaId").is(manufacturerMetaId).and("_id").is(ids.get(i))
-                    .orOperator(Criteria.where("groupId").is(group.groupId()).and("deviceCode").in(null, deviceCode),
-                            Criteria.where("groupId").is(null).and("status").in(GANGING_READY));
-            bulk.updateOne(new SoftDeleteQuery(candidate),
-                    new Update().set("groupId", group.groupId()).set("groupOrder", i + 1).set("updateTime", now)
-                            .set("deviceCode", deviceCode).set("deviceName", deviceName));
+            String id = ids.get(i);
+            SoftDeleteQuery query = new SoftDeleteQuery(eligible.apply(id));
+            Update update = assignment.apply(i + 1);
+            if (i + 1 < ids.size() && PrintSource.mirrorId(id).equals(ids.get(i + 1))) {
+                if (mongoTemplate.updateFirst(query, update, poClass()).getMatchedCount() != 1) {
+                    return false;
+                }
+            } else {
+                bulk.updateOne(query, update);
+                batched++;
+            }
         }
-        // 部分写入可在回调重试时按同一个 groupId 继续，避免重复占用或划转工件。
-        return bulk.execute().getMatchedCount() == ids.size();
+        return batched == 0 || bulk.execute().getMatchedCount() == batched;
     }
 
     @Override

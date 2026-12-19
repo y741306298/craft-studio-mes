@@ -77,6 +77,7 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
@@ -1294,7 +1295,7 @@ public class AppTypesettingService {
         if (sublimationLayoutValidationEnabled) {
             requireSuccessfulLayoutValidation(validateSublimationLayout(pieces, sourcePlates, request.getLayoutMode()));
         }
-        requireSuccessfulLayoutValidation(validateDoubleSideMountingConsistency(pieces, sourcePlates));
+        validateNormalizedMirrorImages(pieces);
         requireSuccessfulLayoutValidation(validateFilmConsistency(pieces, sourcePlates));
         validateAndBuildCommonProcedureFlow(pieces, sourcePlates);
         requireSuccessfulLayoutValidation(validateMaterials(pieces));
@@ -1415,6 +1416,20 @@ public class AppTypesettingService {
                 .toList();
     }
 
+    // 规范化排版按零件发送反面图，允许同版的其他零件仅有正面。
+    static void validateNormalizedMirrorImages(List<ProductionPiece> pieces) {
+        for (ProductionPiece piece : pieces) {
+            List<MirrorConfig> configs = piece.getMirrorConfigs();
+            if (!ProcedureFlowNodeMatcher.hasDoubleSideMountingNode(piece.getProcedureFlow())
+                    && CollectionUtils.isEmpty(configs)) {
+                continue;
+            }
+            if (CollectionUtils.isEmpty(configs) || configs.getFirst() == null || StringUtils.isBlank(configs.getFirst().getImg())) {
+                throw new IllegalArgumentException("双面零件缺少反面图片：" + piece.getId());
+            }
+        }
+    }
+
     private void requireSuccessfulLayoutValidation(String result) {
         if (!"PASS".equals(result)) {
             throw new IllegalArgumentException(result);
@@ -1527,9 +1542,10 @@ public class AppTypesettingService {
             }
         }
 
-        String doubleSideConsistencyResult = validateDoubleSideMountingConsistency(productionPieces, typesettingInfos);
-        if (!doubleSideConsistencyResult.equals("PASS")) {
-            throw new IllegalArgumentException(doubleSideConsistencyResult);
+        if (TypesettingLayoutMode.fromCode(request.getLayoutMode()) == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING) {
+            validateNormalizedMirrorImages(productionPieces);
+        } else {
+            requireSuccessfulLayoutValidation(validateDoubleSideMountingConsistency(productionPieces, typesettingInfos));
         }
 
         for (ProductionPiece productionPiece : productionPieces) {
@@ -1644,6 +1660,13 @@ public class AppTypesettingService {
                 typesettingInfo.setCreateTime(saved.getCreateTime());
             }, () -> buildNestingRequest(request, cacheKey, typesettingInfo));
 
+            if (layoutMode == TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING) {
+                Set<String> mirrored = nestingRequest.getNestManifest().getElements().stream()
+                        .filter(e -> !CollectionUtils.isEmpty(e.getMirrorConfig()))
+                        .map(e -> StringUtils.removeStart(e.getId(), MARKED_NESTING_PREFIX))
+                        .collect(Collectors.toSet());
+                sourceCells.forEach(cell -> cell.setMirrorRequired(mirrored.contains(cell.getSourceId())));
+            }
             LinkedHashMap<String, String> mergedMarks = new LinkedHashMap<>();
             mergeSourceProductionPieceMarks(prepared.pieces(), mergedMarks);
             mergeSourceTypesettingMarks(prepared.layouts(), mergedMarks);
@@ -3893,6 +3916,7 @@ public class AppTypesettingService {
 
         TypesettingElement element = new TypesettingElement();
         element.setNestedSvg(input.getSvgUrl());
+        element.setNestedMirrorSvg(input.getMirrorSvgUrl());
         element.setWidth(input.getWidthMm());
         element.setHeight(input.getHeightMm());
         result.setElement(element);
@@ -3914,12 +3938,48 @@ public class AppTypesettingService {
             cells.add(cell);
         }
         result.setGangedSections(sections);
+        result.setMirrorSections(mirrorSections(input, sources, sections));
         result.setTypesettingCells(cells);
         try {
             typesettingResultService.add(result);
         } catch (DuplicateKeyException ex) {
             throw new IllegalStateException("来源残版已被其他拼版结果占用", ex);
         }
+    }
+
+    static List<GangedFormeSection> mirrorSections(GangedFormeInput input, List<TypesettingResultInfo> sources,
+                                                   List<GangedFormeSection> front) {
+        boolean required = sources.stream().anyMatch(AppTypesettingService::hasMirrorSvg);
+        if (!required && StringUtils.isBlank(input.getMirrorSvgUrl())) {
+            return null;
+        }
+        if (!required || StringUtils.isBlank(input.getMirrorSvgUrl()) || input.getMirrorSections() == null
+                || input.getMirrorSections().size() != front.size()) {
+            throw new IllegalArgumentException("拼版反面 SVG 或来源分段不完整");
+        }
+        List<GangedFormeSection> back = new ArrayList<>();
+        for (int i = 0; i < front.size(); i++) {
+            var section = front.get(i);
+            var mirror = input.getMirrorSections().get(i);
+            if (!section.sourceResultId().equals(mirror.getSourceResultId())) {
+                throw new IllegalArgumentException("正反拼版来源顺序不一致");
+            }
+            // 单面占位只保留在 SVG 中，不为它下发工件、开背线或标签。
+            if (hasMirrorSvg(sources.get(i))) {
+                back.add(new GangedFormeSection(section.sourceResultId(), mirror.getSvgGroupId(), mirror.getTopMm(),
+                        mirror.getHeightMm(), section.orderId(), section.parcelNumber(), section.templateCode(),
+                        section.boardParcel()));
+            }
+        }
+        return back;
+    }
+
+    private static boolean hasMirrorSvg(TypesettingResultInfo board) {
+        return board.getElement() != null && StringUtils.isNotBlank(board.getElement().getNestedMirrorSvg());
+    }
+
+    private static List<GangedFormeSection> formeSections(TypesettingResultInfo board) {
+        return PrintSource.isMirror(board.getId(), null) ? board.getMirrorSections() : board.getGangedSections();
     }
 
     private String resolveGangedFormeKnife(List<TypesettingResultInfo> sources) {
@@ -3941,45 +4001,92 @@ public class AppTypesettingService {
                     || (!ganged && (!FULL_BOARD.equals(result.getBoardType()) || StringUtils.isBlank(result.getOrderId())))) {
                 throw new IllegalArgumentException("找不到可制版的规范化排版结果：" + recordId);
             }
-            if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
-                log.info("跳过已提交或已处理的规范化制版任务，resultId={}, status={}", recordId, result.getStatus());
-                return;
+            if (PrintSource.isMirror(recordId, null)) {
+                throw new IllegalArgumentException("规范化反面由正面任务统一提交");
             }
-            String workflowId = currentConfirmationWorkflowId();
-            beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
-            try {
-                NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
-                Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
-                List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
-                if (ganged) {
-                    for (int i = 0; i < generated.size(); i++) {
-                        marks.put("ganging:" + result.getGangedSections().get(i).svgGroupId(), generated.get(i).getImg());
-                    }
-                } else {
-                    marks.put("elementF", generated.getFirst().getImg());
+            // 先创建配对记录再提交，回调可能在另一面提交前到达。重试只补待制版的一面。
+            TypesettingResultInfo mirror = null;
+            if (hasMirrorSvg(result)) {
+                mirror = typesettingResultService.findResultInfoById(PrintSource.mirrorId(recordId));
+                if (mirror == null) {
+                    mirror = typesettingResultService.add(newNormalizedMirror(result));
                 }
-                result.setMarks(marks);
-                result.setRemark(NORMALIZED_FORME_OPERATION);
-                domainTypesettingService.updateTypesetting(result);
-                FormeGenerationResponse admission = algorithmCoreApiService.generateNormalizedFormeAsync(request);
-                if (admission != null && ("error".equalsIgnoreCase(admission.getStatus())
-                        || "failed".equalsIgnoreCase(admission.getStatus()))) {
-                    throw new IllegalStateException(StringUtils.defaultIfBlank(admission.getError(), "规范化制版算法拒绝任务"));
-                }
-                log.info("规范化制版任务已提交，typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}",
-                        result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId);
-            } catch (RuntimeException e) {
-                restoreConfirmationAfterFailure(result, workflowId, resolveExceptionMessage(e));
-                throw e;
+            }
+            submitNormalizedSide(result);
+            if (mirror != null) {
+                submitNormalizedSide(mirror);
             }
         } finally {
             releaseOperationLocks(lockKeys, lockToken);
         }
     }
 
+    static TypesettingResultInfo newNormalizedMirror(TypesettingResultInfo front) {
+        TypesettingResultInfo mirror = new TypesettingResultInfo();
+        BeanUtils.copyProperties(front, mirror, "element", "marks", "gangedSections", "confirmationWorkflowId",
+                "confirmationPreviousStatus", "remark", "createTime", "updateTime");
+        mirror.setId(PrintSource.mirrorId(front.getId()));
+        mirror.setTypesettingId(PrintSource.mirrorId(front.getTypesettingId()));
+        mirror.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
+        TypesettingElement element = new TypesettingElement();
+        BeanUtils.copyProperties(front.getElement(), element, "nestedMirrorSvg", "json", "formeSvg", "plt");
+        element.setNestedSvg(front.getElement().getNestedMirrorSvg());
+        mirror.setElement(element);
+        if (!CollectionUtils.isEmpty(front.getGangedSections())) {
+            if (CollectionUtils.isEmpty(front.getMirrorSections())) {
+                throw new IllegalArgumentException("反面拼版缺少有效分段");
+            }
+            Set<String> sources = front.getMirrorSections().stream()
+                    .map(GangedFormeSection::sourceResultId).collect(Collectors.toSet());
+            mirror.setTypesettingCells(front.getTypesettingCells().stream()
+                    .filter(cell -> sources.contains(cell.getSourceId())).toList());
+        } else if (!CollectionUtils.isEmpty(front.getTypesettingCells())) {
+            mirror.setTypesettingCells(front.getTypesettingCells().stream()
+                    .filter(cell -> !Boolean.FALSE.equals(cell.getMirrorRequired())).toList());
+        }
+        return mirror;
+    }
+
+    private void submitNormalizedSide(TypesettingResultInfo result) {
+        String recordId = result.getId();
+        boolean ganged = !CollectionUtils.isEmpty(formeSections(result));
+        if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
+            log.info("跳过已提交或已处理的规范化制版任务，resultId={}, status={}", recordId, result.getStatus());
+            return;
+        }
+        String workflowId = currentConfirmationWorkflowId();
+        beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
+        try {
+            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
+            Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
+            List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
+            if (ganged) {
+                for (int i = 0; i < generated.size(); i++) {
+                    marks.put("ganging:" + formeSections(result).get(i).svgGroupId(), generated.get(i).getImg());
+                }
+            } else {
+                marks.put("elementF", generated.getFirst().getImg());
+            }
+            result.setMarks(marks);
+            result.setRemark(NORMALIZED_FORME_OPERATION);
+            domainTypesettingService.updateTypesetting(result);
+            FormeGenerationResponse admission = algorithmCoreApiService.generateNormalizedFormeAsync(request);
+            if (admission != null && ("error".equalsIgnoreCase(admission.getStatus())
+                    || "failed".equalsIgnoreCase(admission.getStatus()))) {
+                throw new IllegalStateException(StringUtils.defaultIfBlank(admission.getError(), "规范化制版算法拒绝任务"));
+            }
+            log.info("规范化制版任务已提交，typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}",
+                    result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId);
+        } catch (RuntimeException e) {
+            restoreConfirmationAfterFailure(result, workflowId, resolveExceptionMessage(e));
+            throw e;
+        }
+    }
+
     private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(TypesettingResultInfo result) {
         TypesettingElement element = result.getElement();
-        boolean ganged = !CollectionUtils.isEmpty(result.getGangedSections());
+        List<GangedFormeSection> sections = formeSections(result);
+        boolean ganged = !CollectionUtils.isEmpty(sections);
         if (element == null || StringUtils.isBlank(element.getNestedSvg()) || !isPositiveDimension(element.getWidth())
                 || !isPositiveDimension(element.getHeight()) || (!ganged && result.getParcelNumber() == null)
                 || StringUtils.isBlank(result.getTemplateCode())) {
@@ -3992,13 +4099,15 @@ public class AppTypesettingService {
         var globalMachining = normalizedFormeProperties.getGlobalMachining();
         List<TypesettingResultInfo> sources = List.of();
         if (ganged) {
-            List<String> sourceIds = result.getGangedSections().stream().map(GangedFormeSection::sourceResultId).toList();
+            List<String> sourceIds = sections.stream().map(GangedFormeSection::sourceResultId).toList();
             sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
             knife = resolveGangedFormeKnife(sources);
             List<TypesettingSourceCell> sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
-                    .filter(Objects::nonNull).flatMap(Collection::stream).toList();
+                    .filter(Objects::nonNull).flatMap(Collection::stream)
+                    .filter(cell -> !PrintSource.isMirror(result.getId(), null) || !Boolean.FALSE.equals(cell.getMirrorRequired()))
+                    .toList();
             machiningItems = buildMachiningItemsForCells(sourceCells);
-            globalMachining = NormalizedBackSlot.ganged(globalMachining, result.getGangedSections(), sources);
+            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources);
         } else {
             knife = resolveFormeKnife(result);
             machiningItems = buildMachiningItems(result);
@@ -4020,7 +4129,7 @@ public class AppTypesettingService {
         context.setPlateNameBBSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
         FormeLayoutBuildResult layout = ganged
-                ? normalizedFormeLayoutBuildService.buildGanged(context, result.getGangedSections(), sources)
+                ? normalizedFormeLayoutBuildService.buildGanged(context, sections, sources)
                 : normalizedFormeLayoutBuildService.build(context);
 
         NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();
@@ -4103,7 +4212,7 @@ public class AppTypesettingService {
                 log.warn("规范化制版失败，resultId={}, graphicsTaskId={}, reason={}", recordId, workflowId, reason);
                 return;
             }
-            PrintingPlateStatus status = CollectionUtils.isEmpty(result.getGangedSections())
+            PrintingPlateStatus status = CollectionUtils.isEmpty(formeSections(result))
                     && !Boolean.TRUE.equals(result.getSingleBoard()) && typesettingResultService.hasPendingGanging(
                     result.getManufacturerMetaId(), result.getOrderId())
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
@@ -5093,7 +5202,7 @@ public class AppTypesettingService {
     }
 
     /**
-     * 首次排版全部由生产工件组成时，双面对裱类工艺不能与普通工件混排。
+     * 非规范化首次排版全部由生产工件组成时，双面对裱类工艺不能与普通工件混排。
      *
      * <p>双面对裱类工艺的识别统一复用 {@link ProcedureFlowNodeMatcher}，包含“双面对裱”、
      * “覆双面”或“双面喷”（双面胶相关节点除外）。二次排版含印版来源时不执行此限制。</p>
@@ -5314,6 +5423,10 @@ public class AppTypesettingService {
                 List<NormalizedBoard> normalizedBoards = new ArrayList<>();
                 List<List<TypesettingSourceCell>> usedCellsByResult = new ArrayList<>(total);
                 LayoutConfirmRequest cachedRequest = getCachedLayoutConfirmRequest(typesettingId);
+                Set<String> mirrored = autoLayout && baseTypesettingInfo.getTypesettingCells() != null
+                        ? baseTypesettingInfo.getTypesettingCells().stream()
+                        .filter(cell -> Boolean.TRUE.equals(cell.getMirrorRequired()))
+                        .map(TypesettingSourceCell::getSourceId).collect(Collectors.toSet()) : Set.of();
                 boolean taskHaveBlood = false;
                 for (NestingResponse.Result callbackResult : results) {
                     // 单结果不会发生来源拆分，toLayout 初次落库的 cells 已经是最终关系。
@@ -5332,6 +5445,9 @@ public class AppTypesettingService {
                     if (Boolean.TRUE.equals(resolveCallbackResultHaveBlood(callbackResult, usedCells, cachedRequest))) {
                         taskHaveBlood = true;
                     }
+                }
+                if (!mirrored.isEmpty()) {
+                    validateMirrorResults(results, usedCellsByResult, mirrored);
                 }
                 for (int i = 0; i < total; i++) {
                     NestingResponse.Result callbackResult = results.get(i);
@@ -5435,6 +5551,31 @@ public class AppTypesettingService {
         }
         // 先让整批残版状态对制版回调可见，再逐个提交满版图形工作流。
         submitNormalizedFormeJobs(autoLayoutBoards);
+    }
+
+    static void validateMirrorResults(List<NestingResponse.Result> results, List<List<TypesettingSourceCell>> boards,
+                                      Set<String> mirrored) {
+        Set<String> missing = new HashSet<>(mirrored);
+        for (int i = 0; i < boards.size(); i++) {
+            List<TypesettingSourceCell> cells = boards.get(i);
+            if (CollectionUtils.isEmpty(cells)) {
+                throw new IllegalArgumentException("无法核对双面排版的来源零件，第 " + (i + 1) + " 版");
+            }
+            for (TypesettingSourceCell cell : cells) {
+                boolean required = mirrored.contains(cell.getSourceId());
+                cell.setMirrorRequired(required);
+                if (required) {
+                    missing.remove(cell.getSourceId());
+                    NestingResponse.Result board = results.get(i);
+                    if (StringUtils.isAllBlank(board.getNestedMirrorSvg(), board.getMirrorNestedSvg())) {
+                        throw new IllegalArgumentException("双面零件所在版缺少反面 SVG：" + cell.getSourceId());
+                    }
+                }
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new IllegalArgumentException("未找到双面零件的排版结果：" + missing);
+        }
     }
 
     private void persistAutoLayoutBoards(List<TypesettingInfo> existing, List<TypesettingResultInfo> boards) {

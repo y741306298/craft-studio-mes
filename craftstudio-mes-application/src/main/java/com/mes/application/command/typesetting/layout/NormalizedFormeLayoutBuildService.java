@@ -4,6 +4,7 @@ import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.graphics.RemoteImage;
 import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
@@ -51,7 +52,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         Integer position = 1;
         if (hasBox(parcel) && parcel.fullCount() > 1) {
             position = results.parcelBoardPositions(resultInfo.getManufacturerMetaId(), List.of(resultInfo.getOrderId()),
-                    List.of(resultInfo.getParcelNumber())).get(resultInfo.getId());
+                    List.of(resultInfo.getParcelNumber())).get(PrintSource.frontId(resultInfo.getId()));
         }
         FormeGenerationRequest.Mark mark = renderLabel(context,
                 labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),

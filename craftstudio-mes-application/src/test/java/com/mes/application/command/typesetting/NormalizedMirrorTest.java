@@ -1,0 +1,202 @@
+package com.mes.application.command.typesetting;
+
+import com.mes.application.command.api.AlgorithmCoreApiService;
+import com.mes.application.command.api.req.FormeGenerationRequest;
+import com.mes.application.command.api.req.NestingRequest;
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
+import com.mes.application.command.api.resp.FormeGenerationResponse;
+import com.mes.application.command.api.resp.NestingResponse;
+import com.mes.application.command.printingPlate.AppPrintingPlateService;
+import com.mes.application.command.typesetting.layout.FormeLayoutBuildResult;
+import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
+import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
+import com.mes.application.command.typesetting.strategy.policy.DoubleSideMountingManifestPolicy;
+import com.mes.application.dto.req.typesetting.GangedFormeInput;
+import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
+import com.mes.domain.manufacturer.productionPiece.entity.MirrorConfig;
+import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
+import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.data.redis.core.RedisTemplate;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.util.ReflectionTestUtils.setField;
+
+class NormalizedMirrorTest {
+    @Test
+    void mixedManifestOnlySendsMirrorForCorrespondingPieceAndChecksEachBoard() {
+        var a = new ProductionPiece();
+        a.setId("a");
+        var b = new ProductionPiece();
+        b.setId("b");
+        var flow = new ProcedureFlow();
+        var node = new ProcedureFlowNode();
+        node.setNodeName("双面喷");
+        flow.setNodes(List.of(node));
+        b.setProcedureFlow(flow);
+        var pieces = List.of(a, b);
+        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateNormalizedMirrorImages(pieces));
+        var config = new MirrorConfig();
+        config.setImg("back.png");
+        b.setMirrorConfigs(List.of(config));
+        AppTypesettingService.validateNormalizedMirrorImages(pieces);
+
+        var manifest = new NestingRequest.NestManifest();
+        manifest.setNorm(true);
+        var single = new NestingRequest.Element();
+        single.setId("a");
+        var both = new NestingRequest.Element();
+        both.setId("marked-nesting-b");
+        manifest.setElements(List.of(single, both));
+        var policy = new DoubleSideMountingManifestPolicy();
+        b.setProcedureFlow(null);
+        assertTrue(policy.matches(manifest, pieces, List.of()));
+        policy.apply(manifest, pieces, List.of());
+        assertNull(single.getMirrorConfig());
+        assertEquals("back.png", both.getMirrorConfig().get("b").getImg());
+
+        var first = new NestingResponse.Result();
+        var second = new NestingResponse.Result();
+        var boards = List.of(List.of(cell("a")), List.of(cell("a"), cell("b")));
+        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateMirrorResults(
+                List.of(first, second), boards, Set.of("b")));
+        second.setMirrorNestedSvg("mirror.svg");
+        AppTypesettingService.validateMirrorResults(List.of(first, second), boards, Set.of("b"));
+        assertFalse(boards.getLast().getFirst().getMirrorRequired());
+        assertTrue(boards.getLast().getLast().getMirrorRequired());
+    }
+
+    @Test
+    void mixedGangingKeepsOffsetsAndDoesNotClaimSourcesOrLabelBlankSectionsTwice() {
+        var single = board("single");
+        single.getElement().setNestedMirrorSvg(null);
+        var both = board("both");
+        var front = board("joined");
+        var sections = List.of(new GangedFormeSection("single", "s", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, "1/1"),
+                new GangedFormeSection("both", "b", BigDecimal.TEN, BigDecimal.TEN, "o2", 2, "1/1"));
+        var input = new GangedFormeInput();
+        input.setMirrorSvgUrl("back.svg");
+        input.setMirrorSections(List.of(new GangedFormeInput.Section("single", "blank", BigDecimal.ZERO, BigDecimal.TEN),
+                new GangedFormeInput.Section("both", "actual", BigDecimal.TEN, BigDecimal.ONE)));
+        front.setGangedSections(sections);
+        front.setMirrorSections(AppTypesettingService.mirrorSections(input, List.of(single, both), sections));
+        front.setTypesettingCells(List.of(cell("single"), cell("both")));
+        var mirror = AppTypesettingService.newNormalizedMirror(front);
+        assertNull(mirror.getGangedSections());
+        assertEquals(List.of(new GangedFormeSection("both", "actual", BigDecimal.TEN, BigDecimal.ONE, "o2", 2, "1/1")),
+                mirror.getMirrorSections());
+        assertEquals(List.of(cell("both")), mirror.getTypesettingCells());
+        assertEquals(sections, front.getGangedSections());
+        input.setMirrorSvgUrl(null);
+        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.mirrorSections(input, List.of(single, both), sections));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide() {
+        var service = new AppTypesettingService();
+        var results = mock(TypesettingResultService.class);
+        var layouts = mock(TypesettingService.class);
+        var api = mock(AlgorithmCoreApiService.class);
+        var builder = mock(NormalizedFormeLayoutBuildService.class);
+        RedisTemplate<String, Object> redis = mock(RedisTemplate.class, RETURNS_DEEP_STUBS);
+        when(redis.opsForValue().setIfAbsent(anyString(), any(), anyLong(), eq(TimeUnit.MINUTES))).thenReturn(true);
+        setField(service, "redisTemplate", redis);
+        setField(service, "typesettingResultService", results);
+        setField(service, "domainTypesettingService", layouts);
+        setField(service, "algorithmCoreApiService", api);
+        setField(service, "aliCloudAuthService", mock(AliCloudAuthService.class));
+        setField(service, "normalizedFormeLayoutBuildService", builder);
+        setField(service, "normalizedFormeProperties", new NormalizedFormeProperties());
+        setField(service, "generateNormalizedFormeCallbackUrl", "https://callback.test");
+        setField(service, "appPrintingPlateService", mock(AppPrintingPlateService.class));
+        var label = new FormeGenerationRequest.Mark();
+        label.setImg("label.png");
+        var generated = new FormeLayoutBuildResult();
+        generated.setMarks(List.of(label));
+        generated.setUploadPath("plate/");
+        when(builder.build(any())).thenReturn(generated);
+        when(layouts.reserveConfirmation(any(TypesettingResultInfo.class), anyString(), anyString(), anyString())).thenReturn(true);
+        var front = board("a");
+        when(results.findResultInfoById("a")).thenReturn(front);
+        when(results.add(any())).thenAnswer(call -> call.getArgument(0));
+        service.generateNormalizedForme("a");
+        var added = ArgumentCaptor.forClass(TypesettingResultInfo.class);
+        verify(results).add(added.capture());
+        var back = added.getValue();
+        assertEquals("batch-Mirror", back.getTypesettingId());
+        var requests = ArgumentCaptor.forClass(NormalizedFormeGenerationRequest.class);
+        verify(api, times(2)).generateNormalizedFormeAsync(requests.capture());
+        var first = requests.getAllValues().getFirst();
+        var last = requests.getValue();
+        assertEquals("front.svg", first.getForme().getSvgUrl());
+        assertEquals("back.svg", last.getForme().getSvgUrl());
+        assertNotEquals(first.getUploadConfig().getUploadPath(), last.getUploadConfig().getUploadPath());
+        assertTrue(last.getCallbackConfig().getCallbackCustomValue().getId().startsWith("a-Mirror#"));
+        when(results.findResultInfoById("a-Mirror")).thenReturn(back);
+        front.setStatus(TypesettingResultStatus.COMPLETED.getCode());
+        back.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
+        back.setConfirmationWorkflowId(null);
+        service.generateNormalizedForme("a");
+        verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
+        assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
+        var response = new FormeGenerationResponse();
+        response.setId(requests.getValue().getCallbackConfig().getCallbackCustomValue().getId());
+        response.setStatus("success");
+        var files = new FormeGenerationResponse.Result();
+        files.setJson("back.json");
+        files.setFormeSvg("plate.svg");
+        files.setPlt(new FormeGenerationResponse.PltObjectName("a.plt", "b.plt"));
+        response.setResult(files);
+        service.handleNormalizedFormeCallback(response);
+        verify(results).saveNormalizedPlate(same(back), eq(PrintingPlateStatus.PENDING_GROUPING), anyString());
+        assertNull(front.getElement().getJson());
+        assertEquals("back.json", back.getElement().getJson());
+    }
+
+    private TypesettingSourceCell cell(String id) {
+        var cell = new TypesettingSourceCell();
+        cell.setSourceId(id);
+        return cell;
+    }
+
+    private TypesettingResultInfo board(String id) {
+        var board = new TypesettingResultInfo();
+        board.setId(id);
+        board.setTypesettingId("batch");
+        board.setManufacturerMetaId("factory");
+        board.setOrderId("order");
+        board.setTemplateCode("1/1");
+        board.setBoardType(TypesettingResult.FULL_BOARD);
+        board.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
+        board.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
+        board.setBackFold(BackFold.NONE);
+        board.setParcelNumber(1);
+        var element = new TypesettingElement();
+        element.setHeight(BigDecimal.TEN);
+        element.setWidth(BigDecimal.TEN);
+        element.setNestedSvg("front.svg");
+        element.setNestedMirrorSvg("back.svg");
+        board.setElement(element);
+        return board;
+    }
+}

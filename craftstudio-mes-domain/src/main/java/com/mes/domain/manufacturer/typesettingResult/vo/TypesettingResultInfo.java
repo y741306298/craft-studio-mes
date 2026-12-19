@@ -30,4 +30,8 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private List<GangedFormeSection> gangedSections;
+    // 反面只记录有画面的分段。来源残版唯一索引只由正面的 gangedSections 占用。
+    @Getter
+    @Setter
+    private List<GangedFormeSection> mirrorSections;
 }

@@ -1,6 +1,10 @@
 package com.mes.infra.dal.manufacurer.typesettingResult;
 
 import com.mongodb.client.MongoClients;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
+import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import com.mes.infra.dal.manufacurer.printingPlate.PrintingPlateRepositoryImp;
 import de.bwaldvogel.mongo.MongoServer;
 import de.bwaldvogel.mongo.backend.memory.MemoryBackend;
 import org.bson.Document;
@@ -63,7 +67,7 @@ class PrintingPlateListRepositoryTest {
             ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
             ObjectId id = new ObjectId();
             mongo.getCollection("typesettingResult").insertMany(List.of(
-                    pending(id).append("element", new Document("nestedSvg", "old.svg"))
+                    pending(id).append("element", new Document("nestedSvg", "old.svg").append("nestedMirrorSvg", "back.svg"))
                             .append("materialConfig", new Document("materialId", "board")),
                     pending("reserved"), pending("used"), pending("late").append("createTime", new Date(200)),
                     pending("deleted").append("deleteAt", new Date()).append("manufacturerMetaId", "gone"),
@@ -74,8 +78,74 @@ class PrintingPlateListRepositoryTest {
             var boards = repository.findPendingRemainders("factory", new Date(0), new Date(100));
             assertEquals(1, boards.size());
             assertEquals(id.toHexString(), boards.getFirst().getId());
+            assertEquals("back.svg", boards.getFirst().getElement().getNestedMirrorSvg());
             assertEquals("old.svg", boards.getFirst().getElement().getNestedSvg());
             assertEquals("board", boards.getFirst().getMaterialConfig().getMaterialId());
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    @Test
+    void pairWaitsForBothCompletionsAndLosingGroupCannotClaimTheBack() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "mirror_group");
+            var repository = new TypesettingResultRepositoryImp();
+            var plates = new PrintingPlateRepositoryImp();
+            ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
+            ReflectionTestUtils.setField(plates, "mongoTemplate", mongo);
+            ObjectId id = new ObjectId();
+            String mirror = id.toHexString() + "-Mirror";
+            List<String> ids = List.of(id.toHexString(), mirror);
+            var results = mongo.getCollection("typesettingResult");
+            var mode = TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode();
+            results.insertMany(List.of(
+                    layout(id).append("status", "completed").append("typesettingId", "batch")
+                            .append("orderId", "order").append("boardType", "满版").append("layoutMode", mode)
+                            .append("element", new Document("nestedMirrorSvg", "back.svg")),
+                    layout(mirror).append("status", "pending_forme").append("typesettingId", "batch-Mirror")
+                            .append("orderId", "order").append("boardType", "满版").append("layoutMode", mode)));
+            var fronts = repository.findNormalizedFullBoardsForOrders("factory", List.of("order"));
+            assertEquals(1, fronts.size());
+            assertEquals("back.svg", fronts.getFirst().getElement().getNestedMirrorSvg());
+            assertFalse(repository.allCompleted("factory", ids));
+            results.updateOne(new Document("_id", mirror), new Document("$set", new Document("status", "completed")));
+            assertTrue(repository.allCompleted("factory", ids));
+
+            var collection = mongo.getCollection("printingPlate");
+            collection.insertMany(List.of(layout(id).append("groupId", "owner").append("status", "pending_grouping"),
+                    layout(mirror).append("status", "pending_grouping")));
+            assertFalse(plates.reserveGangedGroup("factory", new PrintingPlateGroup("other", ids), "d", "printer"));
+            assertTrue(plates.findGroupPlateIds("factory", "other").isEmpty());
+            assertTrue(plates.reserveGangedGroup("factory", new PrintingPlateGroup("owner", ids), "d", "printer"));
+            assertEquals(ids, plates.findGroupPlateIds("factory", "owner"));
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    @Test
+    void separateBackRemainderIsOnlyUsedWithItsMatchingFront() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "mirror_sources");
+            var repository = new TypesettingResultRepositoryImp();
+            ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
+            var service = new TypesettingResultService(repository, null);
+            mongo.getCollection("typesettingResult").insertMany(List.of(
+                    pending("front").append("typesettingId", "batch").append("templateCode", "1/2")
+                            .append("element", new Document("nestedSvg", "a.svg")),
+                    pending("wrong").append("typesettingId", "batch-Mirror").append("templateCode", "2/2")
+                            .append("element", new Document("nestedSvg", "other.svg")),
+                    pending("back").append("typesettingId", "batch-Mirror").append("templateCode", "1/2")
+                            .append("element", new Document("nestedSvg", "b.svg"))));
+            var plan = service.findPendingRemainderBoards("factory", new Date(0), new Date(10));
+            assertEquals(1, plan.size());
+            assertEquals("b.svg", plan.getFirst().getElement().getNestedMirrorSvg());
+            assertEquals("b.svg", service.findGangingSourceInfos("factory", List.of("front"))
+                    .getFirst().getElement().getNestedMirrorSvg());
+            assertThrows(IllegalArgumentException.class, () -> service.findGangingSourceInfos("factory", List.of("back")));
         } finally {
             server.shutdownNow();
         }

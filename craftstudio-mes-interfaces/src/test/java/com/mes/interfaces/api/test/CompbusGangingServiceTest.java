@@ -85,6 +85,24 @@ class CompbusGangingServiceTest {
     }
 
     @Test
+    void transparentBlanksPreserveTheMirrorSectionOffsetsAndDoNotGeneratePaths() throws Exception {
+        var a = new RemainderBoardGangingPlanner.Board("a", "o", null, null, false, "t", "m",
+                new BigDecimal("1200"), new BigDecimal("700.1"), "front-a.svg", null);
+        var b = new RemainderBoardGangingPlanner.Board("b", "o", null, null, false, "t", "m",
+                new BigDecimal("1200"), new BigDecimal("630.2"), "front-b.svg", "second.svg");
+        var c = new RemainderBoardGangingPlanner.Board("c", "o", null, null, false, "t", "m",
+                new BigDecimal("1200"), new BigDecimal("269.7"), "front-c.svg", null);
+        byte[] result = service.gangUpMirrorVertically(List.of(a, b, c), 1600);
+        Element svg = parse(result);
+        assertSize(svg, 1200, 1600);
+        assertEquals(2, svg.getElementsByTagName("rect").getLength());
+        assertEquals(2, svg.getElementsByTagName("path").getLength());
+        assertStart(svg, 0, 0, 700.1);
+        var geometry = GangedSvgGeometry.read(result, List.of("a", "b", "c"));
+        assertEquals(0, new BigDecimal("1330.3").compareTo(geometry.sections().getLast().getTopMm()));
+    }
+
+    @Test
     void remainderBoardsStillCheckTheActualSvgHeightAgainstTheSourceBoard() {
         IOException exception = assertThrows(IOException.class,
                 () -> service.gangUpVertically(List.of("first.svg", "second.svg", "third.svg"), 1599));

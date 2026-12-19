@@ -8,6 +8,7 @@ import com.mes.application.command.api.resp.*;
 import com.mes.application.dto.req.typesetting.*;
 import com.mes.application.dto.req.productionpiece.*;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
@@ -185,7 +186,14 @@ public class GraphicsWorkflowService {
             return false;
         }
         TypesettingInfo result = layouts.findById(payload.getString("id"));
-        return result != null && TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus());
+        if (result == null) {
+            return false;
+        }
+        if (TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
+            return true;
+        }
+        TypesettingInfo mirror = layouts.findById(PrintSource.mirrorId(payload.getString("id")));
+        return mirror != null && TypesettingResultStatus.PENDING_FORME.getCode().equals(mirror.getStatus());
     }
 
     @Scheduled(fixedDelayString="${graphics.workflow.poll-ms:500}") public void dispatch(){

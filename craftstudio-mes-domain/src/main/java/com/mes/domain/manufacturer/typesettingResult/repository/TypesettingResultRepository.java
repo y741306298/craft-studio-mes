@@ -21,6 +21,8 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
 
     Set<String> findActiveGangedSourceIds(Collection<String> sourceIds);
 
+    boolean allCompleted(String manufacturerMetaId, Collection<String> ids);
+
     List<TypesettingResult> findCompletedGangingForOrder(String manufacturerMetaId, String orderId);
 
     List<TypesettingResult> findNormalizedFullBoardsForOrders(String manufacturerMetaId, Collection<String> orderIds);

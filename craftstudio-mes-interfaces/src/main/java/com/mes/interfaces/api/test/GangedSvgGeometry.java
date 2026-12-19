@@ -60,6 +60,22 @@ record GangedSvgGeometry(BigDecimal widthMm, BigDecimal heightMm, List<Section> 
         return new GangedSvgGeometry(width, height, List.copyOf(sections));
     }
 
+    void requireAligned(GangedSvgGeometry mirror) {
+        if (widthMm.compareTo(mirror.widthMm) != 0 || heightMm.compareTo(mirror.heightMm) != 0
+                || sections.size() != mirror.sections.size()) {
+            throw new IllegalArgumentException("正反拼版画布或分段数量不一致");
+        }
+        for (int i = 0; i < sections.size(); i++) {
+            Section front = sections.get(i);
+            Section back = mirror.sections.get(i);
+            // 分组高度是实际图形边界，可因留白而不同，分段起点必须一致。
+            if (!front.getSourceResultId().equals(back.getSourceResultId())
+                    || front.getTopMm().subtract(back.getTopMm()).abs().compareTo(TOLERANCE_MM) > 0) {
+                throw new IllegalArgumentException("正反拼版位置不一致：" + front.getSourceResultId());
+            }
+        }
+    }
+
     private static BigDecimal number(XMLStreamReader xml, String attribute) {
         String value = xml.getAttributeValue(null, attribute);
         if (value == null) {

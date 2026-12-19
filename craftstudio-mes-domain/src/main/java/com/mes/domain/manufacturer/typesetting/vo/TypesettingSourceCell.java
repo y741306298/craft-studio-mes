@@ -24,4 +24,7 @@ public class TypesettingSourceCell {
      * 来源对象预览 URL：生产工件取产品图预览，印版取 nestedSvg。
      */
     private String previewUrl;
+
+    /** 规范化排版请求实际携带的反面配置，随分板结果保留。 */
+    private Boolean mirrorRequired;
 }

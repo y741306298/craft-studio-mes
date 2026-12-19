@@ -7,6 +7,14 @@ import java.util.Map;
 
 /** 自动下发和报备共用的排版来源，包含残版自己的标记。 */
 public record PrintSource(String id, String typesettingId, List<TypesettingSourceCell> cells, Map<String, String> marks) {
+    public static String mirrorId(String frontId) {
+        return frontId + "-Mirror";
+    }
+
+    public static String frontId(String id) {
+        return isMirror(id, null) ? id.substring(0, id.length() - "-Mirror".length()) : id;
+    }
+
     public static boolean isMirror(String id, String typesettingId) {
         return (id != null && id.endsWith("-Mirror")) || (typesettingId != null && typesettingId.endsWith("-Mirror"));
     }

@@ -27,6 +27,7 @@ class ParcelBoardPositionTest {
             ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
             var service = new TypesettingResultService(repository, null);
             mongo.getCollection("typesettingResult").insertMany(List.of(
+                    board("z-Mirror", FULL_BOARD, 1).append("typesettingId", "batch-Mirror"),
                     board("z", FULL_BOARD, 1), board("a", REMAINDER_BOARD, 1), board("b", FULL_BOARD, 1),
                     board("y", FULL_BOARD, 2), board("c", FULL_BOARD, 2), board("d", REMAINDER_BOARD, 2),
                     board("old", FULL_BOARD, 1).append("typesettingId", "older-batch"),
