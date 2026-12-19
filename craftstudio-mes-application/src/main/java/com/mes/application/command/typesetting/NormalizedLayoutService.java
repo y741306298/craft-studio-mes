@@ -90,7 +90,7 @@ public class NormalizedLayoutService {
                 log.info("订单已失效或工艺不满足规范化排版要求，orderId={}", id);
                 return null;
             }
-            throw new IllegalArgumentException("仅支持所有订单项均含平板户内写真的有效订单");
+            throw new IllegalArgumentException("仅支持所有订单项均含平板户内写真或写真板材直喷工艺的有效订单");
         }
         Set<String> itemIds = items.stream().map(OrderItem::getOrderItemId).collect(Collectors.toSet());
         boolean generating = generation.stream().anyMatch(task -> task.getOrderItemIdList() != null

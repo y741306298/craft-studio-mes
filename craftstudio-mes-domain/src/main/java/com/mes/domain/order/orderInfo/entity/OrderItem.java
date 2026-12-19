@@ -25,7 +25,10 @@ public class OrderItem extends BaseEntity {
     public boolean hasFlatbedIndoorPhotoProcess() {
         return procedureFlow != null && procedureFlow.getNodes() != null
                 && procedureFlow.getNodes().stream()
-                        .anyMatch(node -> node != null && "平板户内写真".equals(node.getNodeName()));
+                        .filter(node -> node != null)
+                        .map(node -> node.getNodeName())
+                        .anyMatch(name -> name != null && ("平板户内写真".equals(name)
+                                || name.contains("写真板材直喷")));
     }
 
     private String orderItemId;

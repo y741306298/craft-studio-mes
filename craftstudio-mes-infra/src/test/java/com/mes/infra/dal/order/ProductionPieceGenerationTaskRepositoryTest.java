@@ -17,6 +17,8 @@ import de.bwaldvogel.mongo.backend.memory.MemoryBackend;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -48,8 +50,9 @@ class ProductionPieceGenerationTaskRepositoryTest {
         server.shutdownNow();
     }
 
-    @Test
-    void addOrderItemConvertsTheProductFlowAndRegistersOnlyTheExactProcess() {
+    @ParameterizedTest
+    @ValueSource(strings = {"平板户内写真", "写真板材直喷", "写真板材直喷(水性)", "UV写真板材直喷"})
+    void addOrderItemConvertsTheProductFlowAndRegistersSupportedProcesses(String processName) {
         var orderItems = new OrderItemService();
         ReflectionTestUtils.setField(orderItems, "orderItemRepository", items);
         ReflectionTestUtils.setField(orderItems, "generationTasks", service);
@@ -58,8 +61,8 @@ class ProductionPieceGenerationTaskRepositoryTest {
         eligible.setProcedureFlow(null);
         eligible.setMtoProduct(JSON.parseObject("""
                 {"processFlow":{"rootProcess":{"processMetaId":"root","processMetaSnapshot":{"name":"制作"},
-                  "next":{"processMetaId":"print","processMetaSnapshot":{"name":"平板户内写真"}}}}}
-                """, MTOProductSpecDTO.class));
+                  "next":{"processMetaId":"print","processMetaSnapshot":{"name":"%s"}}}}}
+                """.formatted(processName), MTOProductSpecDTO.class));
         assertTrue(orderItems.addOrderItem(eligible).hasFlatbedIndoorPhotoProcess());
         orderItems.addOrderItem(item("b", "平板户内写真覆膜"));
 
