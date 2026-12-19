@@ -237,6 +237,26 @@ public class OrderItemService {
         orderItemRepository.update(orderItem);
     }
 
+    public boolean markInProductionIfCurrent(OrderItem item) {
+        return orderItemRepository.markInProductionIfCurrent(item);
+    }
+
+    public boolean changePreprocessRequestIdIfCurrent(OrderItem item, String nextRequestId) {
+        if (!orderItemRepository.changePreprocessRequestIdIfCurrent(item, nextRequestId)) {
+            return false;
+        }
+        item.setPreprocessRequestId(nextRequestId);
+        return true;
+    }
+
+    public boolean updateMaskIfCurrent(OrderItem item) {
+        return orderItemRepository.updateMaskIfCurrent(item);
+    }
+
+    public boolean updateProductionImagesIfCurrent(OrderItem item) {
+        return orderItemRepository.updateProductionImagesIfCurrent(item);
+    }
+
     public void batchUpdateOrderItems(List<OrderItem> orderItems) {
         if (orderItems == null || orderItems.isEmpty()) {
             return;
@@ -276,10 +296,12 @@ public class OrderItemService {
 
         OrderItem orderItem = findByOrderItemId(orderItemId);
         if (orderItem != null) {
-            orderItem.setStatus(OrderStatus.FAILED);
-            orderItem.setFailureReason(reason);
-            orderItemRepository.update(orderItem);
+            markFailedIfCurrent(orderItem, reason);
         }
+    }
+
+    public boolean markFailedIfCurrent(OrderItem item, String reason) {
+        return orderItemRepository.markFailedIfCurrent(item, reason);
     }
 
 

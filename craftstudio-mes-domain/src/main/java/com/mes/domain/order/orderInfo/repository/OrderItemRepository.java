@@ -12,6 +12,17 @@ public interface OrderItemRepository extends BaseRepository<OrderItem> {
     /** 在指定工厂的有效订单项中，关联有效订单按名称筛选，返回业务 ID 和历史主键引用。 */
     List<String> findItemIdsByOrderNames(String manufacturerId, String customerName, String orgName);
 
+    /** 预处理写入必须同时匹配原始订单项、可处理状态和任务开始时的请求 ID。 */
+    boolean markInProductionIfCurrent(OrderItem item);
+
+    boolean markFailedIfCurrent(OrderItem item, String reason);
+
+    boolean changePreprocessRequestIdIfCurrent(OrderItem item, String nextRequestId);
+
+    boolean updateMaskIfCurrent(OrderItem item);
+
+    boolean updateProductionImagesIfCurrent(OrderItem item);
+
     List<OrderItem> findByOrderItemIds(Collection<String> orderItemIds);
 
     /**

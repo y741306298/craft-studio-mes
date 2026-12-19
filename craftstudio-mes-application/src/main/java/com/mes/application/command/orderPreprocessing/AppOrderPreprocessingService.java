@@ -1,6 +1,7 @@
 package com.mes.application.command.orderPreprocessing;
 
 import com.alibaba.fastjson2.JSON;
+import com.mongodb.MongoException;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.api.req.GrayImgToSvgRequest;
 import com.mes.application.command.api.req.RectBloodRequest;
@@ -60,6 +61,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
@@ -131,6 +133,9 @@ public class AppOrderPreprocessingService {
 
     @Autowired
     private ProductionPieceService productionPieceService;
+
+    @Autowired
+    private PreprocessedPieceWriter pieceWriter;
 
     @Autowired
     private ProductionPieceGenerationTaskService productionPieceGenerationTaskService;
@@ -239,22 +244,21 @@ public class AppOrderPreprocessingService {
         // 2. 遍历每个订单项进行处理
         for (OrderItem orderItem : orderItems) {
             try {
-                if (orderItem == null || isOrderItemCancelled(orderItem.getOrderItemId())) {
+                if (orderItem == null || isReturnedOrderItem(orderItem) || isOrderItemCancelled(orderItem.getOrderItemId())) {
                     log.info("订单项预处理已取消，跳过: orderItemId={}", orderItem == null ? null : orderItem.getOrderItemId());
                     continue;
                 }
                 log.info("订单项预处理开始: orderItemId={}", orderItem == null ? null : orderItem.getOrderItemId());
                 //转化成生产零件，同时判断是否需要调用抠图算法
                 List<ProductionPiece> pieces = processSingleOrderItem(orderItem);
-                if (pieces != null) {
-                    generatedPieceCount += pieces.size();
-                }
                 if (pieces != null && !pieces.isEmpty()) {
                     piecesToAdd.addAll(pieces);
                     directlyGeneratedOrderItems.add(orderItem);
                 } else {
                     // 异步蒙版策略没有立即生成零件，保持原有状态推进逻辑。
-                    updateOrderItemStatusToInProduction(orderItem.getOrderItemId());
+                    if (!isOrderItemCancelled(orderItem.getOrderItemId()) && !isReturnedOrder(orderItem.getOrderId())) {
+                        orderItemService.markInProductionIfCurrent(orderItem);
+                    }
                 }
             } catch (Exception e) {
                 // 失败状态由队列在重试耗尽后统一写入，避免短暂故障被过早标记为永久失败。
@@ -268,34 +272,8 @@ public class AppOrderPreprocessingService {
             }
         }
 
-        // 与蒙版回调保持一致：先汇总本批次同步生成的零件，再一次性批量入库，
-        // 避免按订单项循环执行单条新增。
         if (!piecesToAdd.isEmpty()) {
-            Set<String> cancelledIds = directlyGeneratedOrderItems.stream()
-                    .filter(item -> isOrderItemCancelled(item.getOrderItemId())
-                            || !isCallbackStillActive(item.getOrderItemId(), item.getPreprocessRequestId()))
-                    .map(OrderItem::getOrderItemId)
-                    .collect(Collectors.toSet());
-            piecesToAdd.removeIf(piece -> cancelledIds.contains(piece.getOrderItemId()));
-            directlyGeneratedOrderItems.removeIf(item -> cancelledIds.contains(item.getOrderItemId()));
-        }
-        if (!piecesToAdd.isEmpty()) {
-            List<ProductionPiece> savedPieces = productionPieceService.batchAddProductionPieces(piecesToAdd);
-            // Remote rendering may finish on another MES instance after an order was cancelled/reprocessed.
-            Set<String> inactiveAfterWrite = directlyGeneratedOrderItems.stream()
-                    .filter(item -> !isCallbackStillActive(item.getOrderItemId(), item.getPreprocessRequestId()))
-                    .map(OrderItem::getOrderItemId).collect(Collectors.toSet());
-            for (ProductionPiece savedPiece : savedPieces) {
-                if (inactiveAfterWrite.contains(savedPiece.getOrderItemId())) productionPieceService.deleteProductionPiece(savedPiece.getId());
-            }
-            savedPieces = savedPieces.stream().filter(piece -> !inactiveAfterWrite.contains(piece.getOrderItemId())).toList();
-            directlyGeneratedOrderItems.removeIf(item -> inactiveAfterWrite.contains(item.getOrderItemId()));
-            savedPieces.forEach(this::indexProductionPieceImage);
-            for (OrderItem orderItem : directlyGeneratedOrderItems) {
-                updateOrderItemStatusToInProduction(orderItem.getOrderItemId());
-                productionPieceGenerationTaskService.markGenerated(
-                        orderItem.getOrderId(), orderItem.getOrderItemId());
-            }
+            generatedPieceCount = saveCurrentPieces(directlyGeneratedOrderItems, piecesToAdd).size();
         }
 
         if (!failedOrderItems.isEmpty()) {
@@ -363,7 +341,7 @@ public class AppOrderPreprocessingService {
 
     public void saveMaskToOrderItemForStrategy(OrderItem orderItem, String maskUrl) {
         populateOrderItemMaskImgFile(orderItem, maskUrl);
-        orderItemService.updateOrderItem(orderItem);
+        orderItemService.updateMaskIfCurrent(orderItem);
     }
 
     public void callMaskAsyncForStrategy(OrderItem orderItem, ProcedureFlow procedureFlow, String presetType, boolean hasSpecialShape, boolean hasSplicing, String mirrorUrl) {
@@ -385,6 +363,9 @@ public class AppOrderPreprocessingService {
         applyRectBloodMirror(orderItem, imageMaskRequest);
         // 步骤4：设置回调元信息（orderItemId/preprocessRequestId/presetType）。
         String preprocessRequestId = ensurePreprocessRequestId(orderItem);
+        if (preprocessRequestId == null) {
+            return;
+        }
         CallbackConfig callbackConfig = new CallbackConfig();
         callbackConfig.setCallbackUrl(generateMaskFilesApiUrl);
         CallbackCustomValue callbackCustomValue = new CallbackCustomValue();
@@ -429,7 +410,9 @@ public class AppOrderPreprocessingService {
             // 在任一面提交前保存反面来源；同画面时正面回调会覆盖生产图 rawFile。
             orderItem.setSublimationBackSourceUrl(plan.backImageUrl());
             orderItem.setSublimationBackDownloadUrl(null);
-            orderItemService.updateOrderItem(orderItem);
+            if (!orderItemService.updateProductionImagesIfCurrent(orderItem)) {
+                return false;
+            }
         }
         if (!frontReady) submitRectBlood(orderItem, request, plan == null ? null : SublimationProcessStrategy.FRONT_CALLBACK);
         if (backRequest != null) submitRectBlood(orderItem, backRequest, SublimationProcessStrategy.BACK_CALLBACK);
@@ -443,6 +426,9 @@ public class AppOrderPreprocessingService {
             throw new IllegalArgumentException("矩形缝套出血上传路径缺少工厂ID、订单项ID或数据库_id");
         }
         String requestId = ensurePreprocessRequestId(orderItem);
+        if (requestId == null) {
+            return;
+        }
         UploadConfig upload = new UploadConfig();
         upload.setOssConfig(aliCloudAuthService.getObjectStorageTempAuthConfig(orderItem.getOrderItemId()));
         upload.setUploadPath("orderItem/rectBlood/" + orderItem.getManufacturerId() + "/"
@@ -614,7 +600,9 @@ public class AppOrderPreprocessingService {
                 item.setMirrorFlagUrl(plan == null ? response.getData().getMirrorFlagUrl()
                         : plan.doubleSided() && hasSublimationBackResult(item, plan) ? item.getSublimationBackDownloadUrl() : null);
             }
-            orderItemService.updateOrderItem(item);
+            if (!orderItemService.updateProductionImagesIfCurrent(item)) {
+                return;
+            }
             log.info("矩形旗出血回调图片已保存: orderItemId={}, preprocessRequestId={}, side={}, flagUrl={}, mirrorFlagUrl={}",
                     itemId, requestId, backCallback ? "BACK" : "FRONT", response.getData().getFlagUrl(), item.getMirrorFlagUrl());
             if (plan == null || isSublimationReadyForStrategy(item, plan)) {
@@ -664,7 +652,11 @@ public class AppOrderPreprocessingService {
         CallbackCustomValue customValue = new CallbackCustomValue();
         customValue.setId(orderItem.getOrderItemId());
         customValue.setOrderItemId(orderItem.getOrderItemId());
-        customValue.setPreprocessRequestId(ensurePreprocessRequestId(orderItem));
+        String requestId = ensurePreprocessRequestId(orderItem);
+        if (requestId == null) {
+            return false;
+        }
+        customValue.setPreprocessRequestId(requestId);
         CallbackConfig callbackConfig = new CallbackConfig();
         callbackConfig.setCallbackUrl(callbackUrl);
         callbackConfig.setCallbackCustomValue(customValue);
@@ -730,7 +722,9 @@ public class AppOrderPreprocessingService {
             }
             image.getFilePreview().setRaw(response.getData().getDownloadUrl());
             orderItem.setColorWhiteColorDownloadUrl(response.getData().getDownloadUrl());
-            orderItemService.updateOrderItem(orderItem);
+            if (!orderItemService.updateProductionImagesIfCurrent(orderItem)) {
+                return;
+            }
             continuation.accept(orderItem);
             redisTemplate.opsForValue().set(key + ":completed", true, 7, TimeUnit.DAYS);
         } finally {
@@ -823,8 +817,7 @@ public class AppOrderPreprocessingService {
         image.setRawFile(data.getFlagUrl());
         orderItem.setMirrorFlagUrl(data.getMirrorFlagUrl());
         orderItem.setRectBloodDownloadUrl(data.getFlagUrl());
-        orderItemService.updateOrderItem(orderItem);
-        return orderItem;
+        return orderItemService.updateProductionImagesIfCurrent(orderItem) ? orderItem : null;
     }
 
     public OrderItem handleConvertGrayImgToSvgCallback(GrayImgToSvgResponse response) {
@@ -860,8 +853,7 @@ public class AppOrderPreprocessingService {
         }
         filePreview.setRaw(svgUrl);
 
-        orderItemService.updateOrderItem(orderItem);
-        return orderItem;
+        return orderItemService.updateMaskIfCurrent(orderItem) ? orderItem : null;
     }
 
     private void applyGrayImgToSvgResult(OrderItem orderItem, GrayImgToSvgResponse response) {
@@ -888,7 +880,7 @@ public class AppOrderPreprocessingService {
         }
         filePreview.setRaw(svgUrl);
 
-        orderItemService.updateOrderItem(orderItem);
+        orderItemService.updateMaskIfCurrent(orderItem);
     }
 
     /**
@@ -917,6 +909,9 @@ public class AppOrderPreprocessingService {
         applyRectBloodMirror(orderItem, imageMaskRequest);
 
         String preprocessRequestId = ensurePreprocessRequestId(orderItem);
+        if (preprocessRequestId == null) {
+            return;
+        }
         CallbackConfig callbackConfig = new CallbackConfig();
         callbackConfig.setCallbackUrl(generateMaskFilesApiUrl);
         CallbackCustomValue callbackCustomValue = new CallbackCustomValue();
@@ -980,13 +975,7 @@ public class AppOrderPreprocessingService {
 
         applyBuckleAndLiubaiProcessForStrategy(orderItem, procedureFlow, piece, false);
 
-        productionPieceService.addProductionPiece(piece);
-        indexProductionPieceImage(piece);
-
-        List<ProductionPiece> pieces = new ArrayList<>();
-        pieces.add(piece);
-
-        return pieces;
+        return saveCurrentPieces(List.of(orderItem), List.of(piece));
     }
 
     private void verifyProcedureParamsConverted(ProcedureFlow procedureFlow, String orderItemId) {
@@ -1123,19 +1112,32 @@ public class AppOrderPreprocessingService {
 
 
 
-    /**
-     * 更新订单项状态为生产中
-     */
-    private void updateOrderItemStatusToInProduction(String orderItemId) {
-        OrderItem orderItem = orderItemService.findByOrderItemId(orderItemId);
-        if (orderItem != null) {
-            if (isReturnedOrderItem(orderItem) || isReturnedOrder(orderItem.getOrderId())) {
-                log.info("订单项已退单，跳过更新生产中状态: orderItemId={}", orderItemId);
-                return;
-            }
-            orderItem.setStatus(OrderStatus.IN_PRODUCTION);
-            orderItemService.updateOrderItem(orderItem);
+    private List<ProductionPiece> saveCurrentPieces(List<OrderItem> snapshots, List<ProductionPiece> candidates) {
+        List<OrderItem> active = snapshots.stream()
+                .filter(item -> !isOrderItemCancelled(item.getOrderItemId()))
+                .toList();
+        if (active.isEmpty()) {
+            return List.of();
         }
+        List<ProductionPiece> saved;
+        try {
+            saved = pieceWriter.save(active, candidates);
+        } catch (DataAccessException ex) {
+            // MongoDB WriteConflict 已中止原事务。新事务重新校验原请求，保留同批其他有效订单。
+            if (!(ex.getMostSpecificCause() instanceof MongoException mongo) || mongo.getCode() != 112) {
+                throw ex;
+            }
+            log.info("生产零件写入冲突，重新校验本批预处理请求: itemCount={}", active.size());
+            saved = pieceWriter.save(active, candidates);
+        }
+        Set<String> savedItemIds = saved.stream().map(ProductionPiece::getOrderItemId).collect(Collectors.toSet());
+        for (OrderItem item : active) {
+            if (savedItemIds.contains(item.getOrderItemId())) {
+                productionPieceGenerationTaskService.markGenerated(item.getOrderId(), item.getOrderItemId());
+            }
+        }
+        saved.forEach(this::indexProductionPieceImage);
+        return saved;
     }
 
     /**
@@ -1148,7 +1150,7 @@ public class AppOrderPreprocessingService {
             List<OrderItem> orderItems = orderItemService.findByOrderId(orderId, manufacturerId, 1, 100);
             if (orderItems != null && !orderItems.isEmpty()) {
                 for (OrderItem item : orderItems) {
-                    orderItemService.markAsFailed(item.getOrderItemId(), reason);
+                    orderItemService.markFailedIfCurrent(item, reason);
                 }
             }
         } catch (Exception e) {
@@ -1192,9 +1194,8 @@ public class AppOrderPreprocessingService {
         }
 
         String preprocessRequestId = IdGenerator.generateId("OPR");
-        orderItem.setPreprocessRequestId(preprocessRequestId);
-        orderItemService.updateOrderItem(orderItem);
-        return preprocessRequestId;
+        return orderItemService.changePreprocessRequestIdIfCurrent(orderItem, preprocessRequestId)
+                ? preprocessRequestId : null;
     }
 
     private String buildCallbackId(String orderItemId, String preprocessRequestId) {
@@ -1301,6 +1302,7 @@ public class AppOrderPreprocessingService {
 
     private void doHandleGenerateMaskFilesCallback(ImageMaskResponse response, String callbackId) {
         String orderItemId = callbackId;
+        OrderItem callbackItem = null;
         try {
             // 1. 验证回调响应
             if (response == null) {
@@ -1334,16 +1336,17 @@ public class AppOrderPreprocessingService {
                 return;
             }
 
+            callbackItem = orderItem;
             if ("error".equals(response.getStatus())) {
                 String errorMsg = response.getError() != null ? response.getError() : "未知错误";
-                orderItemService.markAsFailed(orderItemId, "图像蒙版处理失败：" + errorMsg);
+                orderItemService.markFailedIfCurrent(orderItem, "图像蒙版处理失败：" + errorMsg);
                 System.err.println("图像蒙版处理失败，订单项ID：" + orderItemId + "，错误：" + errorMsg);
                 return;
             }
 
             // 3. 检查pairs是否为空
             if (response.getPairs() == null || response.getPairs().isEmpty()) {
-                orderItemService.markAsFailed(orderItemId, "图像蒙版处理结果为空");
+                orderItemService.markFailedIfCurrent(orderItem, "图像蒙版处理结果为空");
                 System.err.println("图像蒙版处理结果为空，订单项ID：" + orderItemId);
                 return;
             }
@@ -1374,7 +1377,6 @@ public class AppOrderPreprocessingService {
             }
 
             // 4. 根据pairs生成生产零件
-            List<ProductionPiece> resultPieces = new ArrayList<>();
             List<ProductionPiece> piecesToAdd = new ArrayList<>();
             for (ImageMaskResponse.Pair pair : response.getPairs()) {
                 try {
@@ -1498,41 +1500,20 @@ public class AppOrderPreprocessingService {
                 }
             }
 
-            if (!piecesToAdd.isEmpty()) {
-                if (!isCallbackStillActive(orderItemId, callbackIdentity.preprocessRequestId())) {
-                    log.warn("生产零件批量入库前回调已失效: orderItemId={}, preprocessRequestId={}",
-                            orderItemId, callbackIdentity.preprocessRequestId());
-                    return;
-                }
-                resultPieces = productionPieceService.batchAddProductionPieces(piecesToAdd);
-                // 上面的校验与写入不是一个原子操作。写入后再次校验，并清理竞争窗口内
-                // cancelOrder/transferOrder 已经判定为失效的回调所创建的整批零件。
-                if (!isCallbackStillActive(orderItemId, callbackIdentity.preprocessRequestId())) {
-                    for (ProductionPiece savedPiece : resultPieces) {
-                        productionPieceService.deleteProductionPiece(savedPiece.getId());
-                    }
-                    log.warn("删除失效回调竞争生成的生产零件批次: orderItemId={}, pieceCount={}, preprocessRequestId={}",
-                            orderItemId, resultPieces.size(), callbackIdentity.preprocessRequestId());
-                    return;
-                }
-                resultPieces.forEach(this::indexProductionPieceImage);
+            if (piecesToAdd.isEmpty()) {
+                orderItemService.markFailedIfCurrent(orderItem, "未能生成任何生产零件");
+                return;
             }
-
-            // 5. 如果成功生成了零件，更新订单项状态并推进到下一个节点
-            if (!resultPieces.isEmpty()) {
-                updateOrderItemStatusToInProduction(orderItemId);
-                productionPieceGenerationTaskService.markGenerated(orderItem.getOrderId(), orderItemId);
-                
-                log.info("成功为订单项生成生产零件: orderItemId={}, generatedPieceCount={}", orderItemId, resultPieces.size());
-            } else {
-                orderItemService.markAsFailed(orderItemId, "未能生成任何生产零件");
-                System.err.println("未能生成任何生产零件，订单项ID：" + orderItemId);
+            List<ProductionPiece> saved = saveCurrentPieces(List.of(orderItem), piecesToAdd);
+            if (saved.isEmpty()) {
+                log.info("跳过已取消或过期的蒙版回调: orderItemId={}, preprocessRequestId={}",
+                        orderItemId, callbackIdentity.preprocessRequestId());
+                return;
             }
-
+            log.info("成功为订单项生成生产零件: orderItemId={}, generatedPieceCount={}", orderItemId, saved.size());
         } catch (Exception e) {
-            // 处理异常，标记订单项为失败
-            if (StringUtils.isNotBlank(orderItemId)) {
-                orderItemService.markAsFailed(orderItemId, "处理图像蒙版回调异常：" + e.getMessage());
+            if (callbackItem != null) {
+                orderItemService.markFailedIfCurrent(callbackItem, "处理图像蒙版回调异常：" + e.getMessage());
             }
             System.err.println("处理图像蒙版回调异常，订单项ID：" + orderItemId + "，错误：" + e.getMessage());
             throw e;

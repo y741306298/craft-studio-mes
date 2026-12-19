@@ -1,5 +1,6 @@
 package com.mes.infra.dal.order;
 
+import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.repository.OrderItemRepository;
 import com.mes.infra.base.BaseRepositoryImp;
@@ -29,6 +30,54 @@ public class OrderItemRepositoryImp extends BaseRepositoryImp<OrderItem, OrderIt
     @Override
     public Class<OrderItemPo> poClass() {
         return OrderItemPo.class;
+    }
+
+    // 不能用 save 覆盖整条订单项。首次同步处理的请求 ID 为 null，MongoDB 同时匹配字段缺失。
+    private boolean updateIfCurrent(OrderItem item, Update update) {
+        if (item.getId() == null || item.getId().isBlank()) {
+            throw new IllegalArgumentException("预处理订单项缺少数据库 ID");
+        }
+        Query query = new SoftDeleteQuery(Criteria.where("_id").is(item.getId())
+                .and("orderId").is(item.getOrderId())
+                .and("orderItemId").is(item.getOrderItemId())
+                .and("preprocessRequestId").is(item.getPreprocessRequestId())
+                .and("status").in(OrderStatus.PENDING.getCode(), OrderStatus.FAILED.getCode(),
+                        OrderStatus.IN_PRODUCTION.getCode()));
+        return mongoTemplate.updateFirst(query, update.currentDate("updateTime"), poClass())
+                .getMatchedCount() == 1;
+    }
+
+    @Override
+    public boolean markInProductionIfCurrent(OrderItem item) {
+        return updateIfCurrent(item, new Update().set("status", OrderStatus.IN_PRODUCTION.getCode())
+                .unset("failureReason"));
+    }
+
+    @Override
+    public boolean markFailedIfCurrent(OrderItem item, String reason) {
+        return updateIfCurrent(item, new Update().set("status", OrderStatus.FAILED.getCode())
+                .set("failureReason", reason));
+    }
+
+    @Override
+    public boolean changePreprocessRequestIdIfCurrent(OrderItem item, String nextRequestId) {
+        return updateIfCurrent(item, new Update().set("preprocessRequestId", nextRequestId));
+    }
+
+    @Override
+    public boolean updateMaskIfCurrent(OrderItem item) {
+        return updateIfCurrent(item, new Update().set("maskImgFile", item.getMaskImgFile()));
+    }
+
+    @Override
+    public boolean updateProductionImagesIfCurrent(OrderItem item) {
+        return updateIfCurrent(item, new Update()
+                .set("productionImgFile", item.getProductionImgFile())
+                .set("colorWhiteColorDownloadUrl", item.getColorWhiteColorDownloadUrl())
+                .set("rectBloodDownloadUrl", item.getRectBloodDownloadUrl())
+                .set("mirrorFlagUrl", item.getMirrorFlagUrl())
+                .set("sublimationBackDownloadUrl", item.getSublimationBackDownloadUrl())
+                .set("sublimationBackSourceUrl", item.getSublimationBackSourceUrl()));
     }
 
     @Override

@@ -518,7 +518,9 @@ public class OrderController {
         logger.info("========== handleConvertGrayImgToSvgCallback 入参结束 ==========");
         try {
             OrderItem orderItem = appOrderPreprocessingService.handleConvertGrayImgToSvgCallback(response);
-            orderPreprocessTaskQueue.submit(List.of(orderItem));
+            if (orderItem != null) {
+                orderPreprocessTaskQueue.submit(List.of(orderItem));
+            }
             return ApiResponse.success("回调处理成功");
         } catch (Exception e) {
             System.err.println("处理灰度图转SVG回调失败：" + e.getMessage());

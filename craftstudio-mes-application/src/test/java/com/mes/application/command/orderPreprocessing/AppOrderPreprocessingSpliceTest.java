@@ -5,6 +5,7 @@ import com.mes.application.command.orderPreprocessing.splice.SpliceProcessStrate
 import com.mes.application.command.typesetting.proces.buckle.FourCornerBuckleProcessService;
 import com.mes.application.command.typesetting.proces.liubai.LiubaiProcessService;
 import com.mes.application.command.typesetting.proces.splice.SuperWidthSpliceProcessService;
+import com.mes.application.support.PodvOrgInfoHelper;
 import com.mes.domain.manufacturer.procedure.service.ProcedureService;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
@@ -12,6 +13,7 @@ import com.mes.domain.manufacturer.procedureFlow.service.ProcedureFlowService;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
+import com.mes.domain.order.orderInfo.entity.OrderInfo;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
@@ -25,6 +27,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +42,7 @@ class AppOrderPreprocessingSpliceTest {
     @Mock private ValueOperations<String, Object> redisValues;
     @Mock private OrderItemService orderItemService;
     @Mock private OrderInfoService orderInfoService;
+    @Mock private PodvOrgInfoHelper podvOrgInfoHelper;
     @Mock private ProcedureFlowService procedureFlowService;
     @Mock private ProcedureService procedureService;
     @Mock private ProductionPieceService productionPieceService;
@@ -61,6 +65,12 @@ class AppOrderPreprocessingSpliceTest {
 
         ProductionPiece first = new ProductionPiece();
         ProductionPiece last = new ProductionPiece();
+        first.setOrderItemId("item");
+        last.setOrderItemId("item");
+        ReflectionTestUtils.setField(service, "pieceWriter",
+                new PreprocessedPieceWriter(orderItemService, orderInfoService, productionPieceService));
+        when(orderInfoService.findByOrderId("order")).thenReturn(new OrderInfo());
+        when(orderItemService.markInProductionIfCurrent(orderItem)).thenReturn(true);
         when(redisTemplate.opsForValue()).thenReturn(redisValues);
         when(redisValues.setIfAbsent(anyString(), anyString(), anyLong(), eq(TimeUnit.MINUTES))).thenReturn(true);
         when(orderItemService.findByOrderItemId("item")).thenReturn(orderItem);

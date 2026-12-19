@@ -1,5 +1,6 @@
 package com.mes.application.command.orderPreprocessing;
 
+import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import jakarta.annotation.PostConstruct;
@@ -94,8 +95,7 @@ public class OrderPreprocessTaskQueue {
         int effectiveBatchSize = Math.max(1, batchSize);
         for (int fromIndex = 0; fromIndex < newOrderItems.size(); fromIndex += effectiveBatchSize) {
             int toIndex = Math.min(fromIndex + effectiveBatchSize, newOrderItems.size());
-            // Copy the view so that a caller changing its list cannot corrupt a queued task.
-            List<OrderItem> batch = new ArrayList<>(newOrderItems.subList(fromIndex, toIndex));
+            List<OrderItem> batch = newOrderItems.subList(fromIndex, toIndex);
             try {
                 queue.put(new OrderPreprocessTask(batch, 0));
                 log.info("订单预处理任务已入队: batchItemCount={}, totalItemCount={}, queueSize={}",
@@ -130,16 +130,13 @@ public class OrderPreprocessTaskQueue {
         int removedQueuedItemCount = 0;
         Set<String> activeIds = new HashSet<>();
         synchronized (taskStateLock) {
-            for (OrderPreprocessTask task : new ArrayList<>(queue)) {
-                if (!queue.remove(task)) {
-                    continue;
-                }
-                List<OrderItem> remainingItems = task.getOrderItems().stream()
-                        .filter(item -> item != null && !ids.contains(item.getOrderItemId()))
-                        .toList();
-                removedQueuedItemCount += task.getOrderItems().size() - remainingItems.size();
-                if (!remainingItems.isEmpty()) {
-                    queue.offer(new OrderPreprocessTask(remainingItems, task.getRetryCount()));
+            // 消费者在同一把锁内出队。原位移除，避免重新入队时挤掉其他订单或改变顺序。
+            for (OrderPreprocessTask task : queue) {
+                int before = task.getOrderItems().size();
+                task.getOrderItems().removeIf(item -> ids.contains(item.getOrderItemId()));
+                removedQueuedItemCount += before - task.getOrderItems().size();
+                if (task.getOrderItems().isEmpty()) {
+                    queue.remove(task);
                 }
             }
             ids.stream().filter(processingOrderItemIds::contains).forEach(activeIds::add);
@@ -195,8 +192,10 @@ public class OrderPreprocessTaskQueue {
                 } finally {
                     List<String> taskItemIds = task.getOrderItems().stream().filter(Objects::nonNull)
                             .map(OrderItem::getOrderItemId).filter(Objects::nonNull).toList();
-                    processingOrderItemIds.removeAll(taskItemIds);
-                    appOrderPreprocessingService.clearCancelledOrderItems(taskItemIds);
+                    synchronized (taskStateLock) {
+                        processingOrderItemIds.removeAll(taskItemIds);
+                        appOrderPreprocessingService.clearCancelledOrderItems(taskItemIds);
+                    }
                 }
             } catch (InterruptedException interruptedException) {
                 Thread.currentThread().interrupt();
@@ -208,20 +207,25 @@ public class OrderPreprocessTaskQueue {
 
     private boolean handleTask(OrderPreprocessTask task) {
         try {
-            List<OrderItem> activeOrderItems = task.getOrderItems().stream()
-                    .filter(item -> item != null
-                            && !appOrderPreprocessingService.isOrderItemCancelled(item.getOrderItemId()))
-                    .toList();
             List<OrderItem> conversionReady = new ArrayList<>();
             List<String> failedIds = new ArrayList<>();
             List<String> failures = new ArrayList<>();
-            for (OrderItem queuedItem : activeOrderItems) {
+            for (int index = 0; index < task.getOrderItems().size(); index++) {
+                OrderItem queuedItem = task.getOrderItems().get(index);
+                if (appOrderPreprocessingService.isOrderItemCancelled(queuedItem.getOrderItemId())) {
+                    continue;
+                }
                 // 重试或回调恢复时读取最新图片，避免使用转换前的队列快照。
                 OrderItem item = orderItemService.findByOrderItemId(queuedItem.getOrderItemId());
                 if (item == null) {
                     log.warn("订单预处理跳过，数据库未找到订单项: orderItemId={}", queuedItem.getOrderItemId());
                     continue;
                 }
+                if (item.getStatus() == OrderStatus.RETURNED || item.getStatus() == OrderStatus.PACKAGED) {
+                    continue;
+                }
+                // 保存本次处理实际使用的请求 ID，重试耗尽时不得覆盖另一轮重做或退单。
+                task.getOrderItems().set(index, item);
                 try {
                     if (appOrderPreprocessingService.convertColorWhiteColorIfNecessary(item)
                             && appOrderPreprocessingService.generateRectBloodIfNecessary(item)) {
@@ -258,13 +262,19 @@ public class OrderPreprocessTaskQueue {
             int nextRetry = task.getRetryCount() + 1;
             if (nextRetry <= maxRetry) {
                 sleepQuietly(retryBackoffMs * nextRetry);
+                List<OrderItem> retryItems = failedOrderItems.stream()
+                        .filter(item -> !appOrderPreprocessingService.isOrderItemCancelled(item.getOrderItemId()))
+                        .toList();
+                if (retryItems.isEmpty()) {
+                    return true;
+                }
                 try {
-                    queue.put(new OrderPreprocessTask(failedOrderItems, nextRetry));
+                    queue.put(new OrderPreprocessTask(retryItems, nextRetry));
                 } catch (InterruptedException interruptedException) {
                     Thread.currentThread().interrupt();
                     return true;
                 }
-                log.warn("订单预处理任务失败，已重试入队: retry={}, itemCount={}, err={}", nextRetry, failedOrderItems.size(), ex.getMessage(), ex);
+                log.warn("订单预处理任务失败，已重试入队: retry={}, itemCount={}, err={}", nextRetry, retryItems.size(), ex.getMessage(), ex);
                 return false;
             }
             markAsPermanentlyFailed(failedOrderItems, ex);
@@ -290,7 +300,7 @@ public class OrderPreprocessTaskQueue {
                 continue;
             }
             try {
-                orderItemService.markAsFailed(orderItem.getOrderItemId(), reason);
+                orderItemService.markFailedIfCurrent(orderItem, reason);
             } catch (Exception markException) {
                 log.error("订单预处理任务标记永久失败异常: orderItemId={}", orderItem.getOrderItemId(), markException);
             }
@@ -323,7 +333,7 @@ public class OrderPreprocessTaskQueue {
         private final int retryCount;
 
         private OrderPreprocessTask(List<OrderItem> orderItems, int retryCount) {
-            this.orderItems = orderItems;
+            this.orderItems = new ArrayList<>(orderItems);
             this.retryCount = retryCount;
         }
 

@@ -1118,15 +1118,7 @@ public class AppOrderService {
                 ? findAllOrderItemsByOrderId(orderId.trim())
                 : List.of(resolveOrderItem(orderItemId.trim()));
 
-        long deletedCount = 0;
-        for (OrderItem orderItem : orderItems) {
-            // 先更新预处理请求 ID，使重做前已发出的异步算法回调在返回时被识别为过期并丢弃。
-            orderItem.setPreprocessRequestId(IdGenerator.generateId("OPR"));
-            domainOrderItemService.updateOrderItem(orderItem);
-            deletedCount += productionPieceService.deleteProductionPiecesByOrderItemId(orderItem.getOrderItemId());
-        }
-        orderPreprocessTaskQueue.submit(orderItems);
-        return deletedCount;
+        return resubmitCurrentOrderItems(orderItems);
     }
 
     public long reprocessOrderItem(String orderItemId) {
@@ -1200,14 +1192,22 @@ public class AppOrderService {
                         || orderItem.getStatus() == OrderStatus.FAILED)
                 .toList();
 
+        return resubmitCurrentOrderItems(orderItems);
+    }
+
+    private long resubmitCurrentOrderItems(List<OrderItem> orderItems) {
+        List<OrderItem> current = new ArrayList<>();
         long deletedCount = 0;
         for (OrderItem orderItem : orderItems) {
-            // 生成新的请求 ID，确保重新处理前发出的异步回调不会覆盖本次处理结果。
-            orderItem.setPreprocessRequestId(IdGenerator.generateId("OPR"));
-            domainOrderItemService.updateOrderItem(orderItem);
+            if (!domainOrderItemService.changePreprocessRequestIdIfCurrent(orderItem, IdGenerator.generateId("OPR"))) {
+                continue;
+            }
+            current.add(orderItem);
             deletedCount += productionPieceService.deleteProductionPiecesByOrderItemId(orderItem.getOrderItemId());
         }
-        orderPreprocessTaskQueue.submit(orderItems);
+        if (!current.isEmpty()) {
+            orderPreprocessTaskQueue.submit(current);
+        }
         return deletedCount;
     }
 
@@ -1930,11 +1930,26 @@ public class AppOrderService {
                                 .orElse(null);
                 adjustOrderDailyStatistics(manufacturerMetaId, orderInfo, orderItems, -1, BigDecimal.valueOf(-1));
             }
+            cancelPreprocessingAfterCommit(orderItemIds);
         } finally {
             releaseProductionPieceTypesettingLocksAfterTransaction(pieceLockKeys, lockToken);
         }
 
         return ApiResponse.success("success");
+    }
+
+    // 本机队列只能在退单提交后清理。其他实例和已经开始的回调由数据库条件写入保护。
+    private void cancelPreprocessingAfterCommit(List<String> orderItemIds) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            orderPreprocessTaskQueue.cancel(orderItemIds);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                orderPreprocessTaskQueue.cancel(orderItemIds);
+            }
+        });
     }
 
     private String buildProductionPieceTypesettingLockKey(String productionPieceId) {
