@@ -65,7 +65,7 @@ class RemainderBoardGangingPlannerTest {
     }
 
     @Test
-    void singleBoardsCanBePartnersAndEachBoardIsUsedOnlyOnce() {
+    void oldestBoardCanStartAMatchEvenWhenSingleAndEachBoardIsUsedOnlyOnce() {
         Board oldestSingle = board("single", 1, true, "acrylic", "material", "1200", "800");
         Board anchor = board("anchor", 2, false, "acrylic", "material", "1200", "795");
         Board secondAnchor = board("next-anchor", 3, false, "acrylic", "material", "1200", "795");
@@ -74,9 +74,37 @@ class RemainderBoardGangingPlannerTest {
         List<Combination> matches = RemainderBoardGangingPlanner.plan(
                 List.of(oldestSingle, secondAnchor, secondSingle, anchor), SOURCE_HEIGHTS);
 
-        assertEquals(List.of(List.of(anchor, oldestSingle), List.of(secondAnchor, secondSingle)),
+        assertEquals(List.of(List.of(oldestSingle, secondSingle), List.of(anchor, secondAnchor)),
                 matches.stream().map(Combination::boards).toList());
-        assertTrue(RemainderBoardGangingPlanner.plan(List.of(oldestSingle, secondSingle), SOURCE_HEIGHTS).isEmpty());
+    }
+
+    @Test
+    void unmatchedOldestBoardDoesNotBlockLaterBoardsOfTheSameWidth() {
+        Board oldest = board("oldest", 1, false, "WIDE", "material", "1000", "1900");
+        Board second = board("second", 2, true, "WIDE", "material", "1000", "700");
+        Board third = board("third", 3, true, "WIDE", "material", "1000", "900");
+
+        List<Combination> matches = RemainderBoardGangingPlanner.plan(List.of(third, oldest, second), SOURCE_HEIGHTS);
+
+        assertEquals(1, matches.size());
+        assertEquals(List.of(second, third), matches.getFirst().boards());
+        assertEquals(1600, matches.getFirst().sourceHeightMm());
+    }
+
+    @Test
+    void threeSingleBoardsFillOneSheetWhileTheOtherWidthWaits() {
+        Board first = board("a", 1, true, "WIDE", "material", "1000", "600.0");
+        Board otherWidth = board("b", 2, false, "WIDE", "material", "1200", "800.0");
+        Board second = board("c", 3, true, "WIDE", "material", "1000", "600.0");
+        Board third = board("d", 4, true, "WIDE", "material", "1000", "600.0");
+
+        List<Combination> matches = RemainderBoardGangingPlanner.plan(
+                List.of(first, otherWidth, second, third), SOURCE_HEIGHTS);
+
+        assertEquals(1, matches.size());
+        assertEquals(List.of(first, second, third), matches.getFirst().boards());
+        assertEquals(1800, matches.getFirst().sourceHeightMm());
+        assertEquals(0, matches.getFirst().remainingHeightMm().signum());
     }
 
     private static Board board(String id, int orderTime, boolean singleBoard, String type, String materialId,

@@ -104,8 +104,7 @@ public class RemainderBoardGangingService {
                 .map(Board::id).collect(Collectors.toSet());
         for (Board board : boards) {
             if (!used.contains(board.id())) {
-                String reason = board.singleBoard() ? "单板残版未匹配" : "没有同材料同宽且不超高的组合";
-                unmatched.add(new UnmatchedBoard(board.id(), board.orderId(), reason));
+                unmatched.add(new UnmatchedBoard(board.id(), board.orderId(), "没有同材料同宽且不超高的组合"));
             }
         }
         return new Preview(manufacturerMetaId, combinations, unmatched);

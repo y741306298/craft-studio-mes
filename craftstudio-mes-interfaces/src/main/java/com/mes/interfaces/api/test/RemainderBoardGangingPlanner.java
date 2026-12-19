@@ -32,8 +32,9 @@ final class RemainderBoardGangingPlanner {
                 .collect(Collectors.groupingBy(Board::materialWidth));
         Set<String> used = new HashSet<>();
         List<Combination> combinations = new ArrayList<>();
+        // 单板也按订单时间尝试发起拼版，未匹配的板留待下轮，不影响本轮后续板。
         for (Board anchor : ordered) {
-            if (anchor.singleBoard() || used.contains(anchor.id())) {
+            if (used.contains(anchor.id())) {
                 continue;
             }
             Combination combination = bestCombination(anchor, candidatesByMaterialWidth.get(anchor.materialWidth()),
