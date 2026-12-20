@@ -4508,22 +4508,27 @@ public class AppTypesettingService {
             throw new IllegalStateException("生产工件数量并发变更，期望转移="
                     + requiredQuantities.size() + "，实际转移=" + transferred);
         }
-        savePrintTasksAndNotify(handoff.tasks(), typesettingInfo.getDeviceCode());
+        savePrintTasksAndNotify(handoff.tasks());
         typesettingInfo.setStatus(TypesettingStatus.PRINTING.getCode());
         completeFormeConfirmation(typesettingInfo);
         domainTypesettingService.updateTypesetting(typesettingInfo);
     }
 
-    void savePrintTasksAndNotify(List<TypesettingPrintTask> tasks, String deviceCode) {
-        tasks.forEach(typesettingPrintTaskService::saveOrUpdate);
-        // 主任务和可选的 PLT 任务全部保存后，只通知一次下发设备。
-        if (tasks.isEmpty() || StringUtils.isBlank(deviceCode)) {
-            return;
+    void savePrintTasksAndNotify(List<TypesettingPrintTask> tasks) {
+        Set<String> deviceCodes = new LinkedHashSet<>();
+        for (TypesettingPrintTask task : tasks) {
+            typesettingPrintTaskService.saveOrUpdate(task);
+            if (task.getDeviceCode() != null) {
+                task.getDeviceCode().stream().filter(StringUtils::isNotBlank).forEach(deviceCodes::add);
+            }
         }
-        try {
-            redisTemplate.convertAndSend(PRINT_TASK_CHANNEL, JSON.toJSONString(Map.of("id", deviceCode)));
-        } catch (RuntimeException e) {
-            log.warn("打印任务已保存，Redis 通知失败，deviceCode={}", deviceCode, e);
+        // 主任务和 PLT 任务全部保存后，逐台通知打印机和切割机。
+        for (String deviceCode : deviceCodes) {
+            try {
+                redisTemplate.convertAndSend(PRINT_TASK_CHANNEL, JSON.toJSONString(Map.of("id", deviceCode)));
+            } catch (RuntimeException e) {
+                log.warn("打印任务已保存，Redis 通知失败，deviceCode={}", deviceCode, e);
+            }
         }
     }
 

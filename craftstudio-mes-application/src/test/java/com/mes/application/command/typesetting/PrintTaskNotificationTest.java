@@ -27,18 +27,20 @@ class PrintTaskNotificationTest {
     }
 
     @Test
-    void publishesDeviceCodeOnceAfterSavingTask() {
+    void notifiesPrinterAndEveryCutterOnceAfterSavingBothTasks() {
         saveTask();
 
         InOrder order = inOrder(tasks, redis);
         order.verify(tasks, times(2)).saveOrUpdate(any());
         order.verify(redis).convertAndSend("typesetting_print_task", "{\"id\":\"printer-1\"}");
+        order.verify(redis).convertAndSend("typesetting_print_task", "{\"id\":\"cutter-1\"}");
+        order.verify(redis).convertAndSend("typesetting_print_task", "{\"id\":\"cutter-2\"}");
         verifyNoMoreInteractions(redis);
     }
 
     @Test
     void doesNotPublishWhenSavingFails() {
-        doThrow(new IllegalStateException("save failed")).when(tasks).saveOrUpdate(any());
+        doNothing().doThrow(new IllegalStateException("save failed")).when(tasks).saveOrUpdate(any());
 
         assertThrows(IllegalStateException.class, this::saveTask);
         verifyNoInteractions(redis);
@@ -46,14 +48,27 @@ class PrintTaskNotificationTest {
 
     @Test
     void notificationFailureDoesNotFailSavedTask() {
-        when(redis.convertAndSend(anyString(), any())).thenThrow(new IllegalStateException("Redis unavailable"));
+        when(redis.convertAndSend("typesetting_print_task", "{\"id\":\"cutter-1\"}")).thenThrow(new IllegalStateException("Redis unavailable"));
 
         assertDoesNotThrow(this::saveTask);
         verify(tasks, times(2)).saveOrUpdate(any());
-        verify(redis).convertAndSend(anyString(), any());
+        verify(redis).convertAndSend("typesetting_print_task", "{\"id\":\"cutter-2\"}");
+    }
+
+    @Test
+    void notifiesOnlyPrinterWithoutPlt() {
+        service.savePrintTasksAndNotify(List.of(task("printer-1")));
+        verify(redis).convertAndSend("typesetting_print_task", "{\"id\":\"printer-1\"}");
+        verifyNoMoreInteractions(redis);
     }
 
     private void saveTask() {
-        service.savePrintTasksAndNotify(List.of(new TypesettingPrintTask(), new TypesettingPrintTask()), "printer-1");
+        service.savePrintTasksAndNotify(List.of(task("printer-1"), task("cutter-1", "cutter-2", "cutter-1")));
+    }
+
+    private TypesettingPrintTask task(String... codes) {
+        TypesettingPrintTask task = new TypesettingPrintTask();
+        task.setDeviceCode(List.of(codes));
+        return task;
     }
 }
