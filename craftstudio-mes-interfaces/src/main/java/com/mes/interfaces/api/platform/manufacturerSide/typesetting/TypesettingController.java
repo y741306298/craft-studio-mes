@@ -214,6 +214,9 @@ public class TypesettingController {
         logger.info("response: " + JsonLogUtil.toJSONString(request));
         logger.info("========== toLayout 入参结束 ==========");
         LayoutConfirmResult result = appTypesettingService.toLayout(request.toLayoutConfirmRequest());
+        if (Boolean.TRUE.equals(result.getAccepted()) && !result.isSuccess()) {
+            return ApiResponse.accepted(result, result.getMessage());
+        }
         if (!result.isSuccess()) {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, result.getMessage());
         }

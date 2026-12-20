@@ -22,6 +22,14 @@ public class ApiResponse<T> {
     private T data;
     private long timestamp = System.currentTimeMillis();
 
+    public static <T> ApiResponse<T> accepted(T data, String message) {
+        ApiResponse<T> response = new ApiResponse<>();
+        response.setCode(202);
+        response.setMessage(message);
+        response.setData(data);
+        return response;
+    }
+
     // 成功-无定制返回数据，统一 "success" 字符串
     public static ApiResponse<String> success() {
         ApiResponse<String> response = new ApiResponse<>();

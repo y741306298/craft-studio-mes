@@ -79,8 +79,9 @@ public class GraphicsWorkflowAspect {
         if(kind.endsWith("CALLBACK"))return null;
         if (kind.equals("RESULT_TO_LAYOUT") && method.equals("autoNormalizedLayout")) {
             LayoutConfirmRequest request = (LayoutConfirmRequest) input;
-            return new AutoLayoutResult(AppTypesettingService.resultLayoutId(job.id()),
-                    request.getManufacturerMetaId(), job.id());
+            String layoutId = job.layoutId() != null ? job.layoutId() : AppTypesettingService.resultLayoutId(job.id());
+            return new AutoLayoutResult(layoutId, request.getManufacturerMetaId(), job.id(),
+                    job.status(), true, "SUCCEEDED".equals(job.status()));
         }
         if(kind.equals("CONFIRM_PRINT")||kind.equals("BATCH_PRINT")||kind.equals("RESULT_CONFIRM_PRINT")){
             ConfirmPrintResult result=!kind.startsWith("BATCH_") && job.status().equals("SUCCEEDED") && job.result()!=null ? JSON.parseObject(job.result(),ConfirmPrintResult.class) : new ConfirmPrintResult();
@@ -89,8 +90,17 @@ public class GraphicsWorkflowAspect {
             if(!job.status().equals("SUCCEEDED"))result.setMessage("图形工作流已接收，请查询工作流状态；尚未完成制版或下发");return result;
         }
         LayoutConfirmResult result=!kind.startsWith("BATCH_") && job.status().equals("SUCCEEDED") && job.result()!=null ? JSON.parseObject(job.result(),LayoutConfirmResult.class) : new LayoutConfirmResult();
-        result.setSuccess(true);result.setAccepted(true);result.setStatus(job.status());result.setGraphicsTaskId(job.id());
-        if (kind.equals("RESULT_TO_LAYOUT")) result.setLayoutId(AppTypesettingService.resultLayoutId(job.id()));
+        boolean layout = kind.equals("TO_LAYOUT") || kind.equals("RESULT_TO_LAYOUT");
+        result.setSuccess(!layout || job.status().equals("SUCCEEDED"));
+        result.setAccepted(true);
+        result.setStatus(job.status());
+        result.setGraphicsTaskId(job.id());
+        if (job.layoutId() != null) result.setLayoutId(job.layoutId());
+        else if (kind.equals("RESULT_TO_LAYOUT")) result.setLayoutId(AppTypesettingService.resultLayoutId(job.id()));
+        if (layout && !result.isSuccess()) {
+            result.setMessage(job.layoutId() == null ? "已受理，等待后台处理" : "已受理并锁定零件，等待排版算法提交结果");
+            return result;
+        }
         if(job.status().equals("SUCCEEDED") && kind.startsWith("BATCH_"))result.setMessage("工作流已完成，请查询逐项结果");
         if(!job.status().equals("SUCCEEDED"))result.setMessage("图形工作流已接收，请查询工作流状态；尚未完成排版或制版");return result;
     }

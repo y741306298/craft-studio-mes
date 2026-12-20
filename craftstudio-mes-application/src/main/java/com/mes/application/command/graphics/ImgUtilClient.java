@@ -31,6 +31,7 @@ public class ImgUtilClient {
         if(timeoutMs<1000)throw new IllegalArgumentException("图形回调等待期限无效");
     }
     private JSONObject task(String workflow,String operation,Map<String,Object> parameters){
+        if (Thread.currentThread().isInterrupted()) throw new IllegalStateException("图形工作流已中断");
         if(callbackUrl.isBlank())throw new IllegalArgumentException("请配置 external.callbackApi.generate_graphics");
         String requestId=id(workflow,operation,parameters);
         log.info("imgUtil callback step: workflowId={}, taskId={}, operation={}",workflow,requestId,operation);

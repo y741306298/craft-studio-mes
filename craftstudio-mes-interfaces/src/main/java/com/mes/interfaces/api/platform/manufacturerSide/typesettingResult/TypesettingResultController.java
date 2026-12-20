@@ -30,6 +30,9 @@ public class TypesettingResultController {
     @PostMapping(value = "/toLayout", params = "!orderId")
     public ApiResponse<LayoutConfirmResult> toLayout(@Valid @RequestBody ToLayoutRequest request) {
         LayoutConfirmResult result = appTypesettingService.toLayoutResult(request.toLayoutConfirmRequest());
+        if (Boolean.TRUE.equals(result.getAccepted()) && !result.isSuccess()) {
+            return ApiResponse.accepted(result, result.getMessage());
+        }
         return result.isSuccess() ? ApiResponse.success(result)
                 : ApiResponse.fail(ApiResponse.RepStatusCode.badParams, result.getMessage());
     }
@@ -39,7 +42,11 @@ public class TypesettingResultController {
             @RequestParam("orderId") String orderId,
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedManufacturerMetaId) {
-        return ApiResponse.success(appTypesettingService.autoNormalizedLayout(orderId, authenticatedManufacturerMetaId));
+        AutoLayoutResult result = appTypesettingService.autoNormalizedLayout(orderId, authenticatedManufacturerMetaId);
+        if (Boolean.TRUE.equals(result.accepted()) && Boolean.FALSE.equals(result.success())) {
+            return ApiResponse.accepted(result, "已受理，等待排版算法提交结果");
+        }
+        return ApiResponse.success(result);
     }
 
     @GetMapping("/listByTypesettingId")

@@ -3,6 +3,7 @@ package com.mes.application.command.typesetting;
 import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.graphics.GraphicsWorkflowService;
+import com.mes.domain.shared.graphics.GraphicsWorkflow;
 import com.mes.application.command.graphics.RemoteGraphics;
 import com.mes.application.command.graphics.SvgResourceReader;
 import com.mes.application.command.api.ProductCoreApiService;
@@ -1439,7 +1440,11 @@ public class AppTypesettingService {
     private record NormalizedLayoutInput(LayoutConfirmRequest request, List<ProductionPiece> pieces) {
     }
 
-    public record AutoLayoutResult(String layoutId, String manufacturerMetaId, String graphicsTaskId) {
+    public record AutoLayoutResult(String layoutId, String manufacturerMetaId, String graphicsTaskId,
+                                   String status, Boolean accepted, Boolean success) {
+        public AutoLayoutResult(String layoutId, String manufacturerMetaId, String graphicsTaskId) {
+            this(layoutId, manufacturerMetaId, graphicsTaskId, null, null, null);
+        }
     }
 
     public LayoutConfirmRequest normalizedLayoutRequest(String orderId, String manufacturerMetaId) {
@@ -1466,6 +1471,10 @@ public class AppTypesettingService {
     }
 
     private ToLayoutPreparation prepareToLayout(LayoutConfirmRequest request, boolean readOnly) {
+        return prepareToLayout(request, readOnly, null);
+    }
+
+    private ToLayoutPreparation prepareToLayout(LayoutConfirmRequest request, boolean readOnly, GraphicsWorkflow reserved) {
         validateToLayoutShape(request);
         List<ProductionPiece> productionPieces = new ArrayList<>();
         Map<String, Integer> productionPieceTotalQuantities = new LinkedHashMap<>();
@@ -1548,18 +1557,25 @@ public class AppTypesettingService {
             requireSuccessfulLayoutValidation(validateDoubleSideMountingConsistency(productionPieces, typesettingInfos));
         }
 
-        for (ProductionPiece productionPiece : productionPieces) {
-            Integer quantity = productionPiece.getQuantity();
-            int pendingQuantity = getPendingTypesettingQuantity(productionPiece);
-            if (quantity != null && pendingQuantity < quantity) {
-                throw new IllegalArgumentException(productionPiece.getProductionPieceId() + "可排版数量不足");
+        if (reserved == null) {
+            for (ProductionPiece piece : productionPieces) {
+                if (getPendingTypesettingQuantity(piece) < piece.getQuantity()) {
+                    throw new IllegalArgumentException(piece.getProductionPieceId() + "可排版数量不足");
+                }
             }
-        }
-
-        String existingReservationError = validateExistingProductionPieceReservations(
-                productionPieces, productionPieceTotalQuantities);
-        if (existingReservationError != null) {
-            throw new IllegalArgumentException(existingReservationError);
+            String error = validateExistingProductionPieceReservations(productionPieces, productionPieceTotalQuantities);
+            if (error != null) throw new IllegalArgumentException(error);
+        } else {
+            // 已在受理时扣减。核对本工作流的原子占用凭据，不能再次按剩余量校验或重复扣减。
+            Map<String, Integer> expected = requestedPieceQuantities(request);
+            for (ProductionPiece piece : productionPieces) {
+                Integer count = expected.get(piece.getId());
+                if (piece.getLayoutReservations() == null
+                        || !count.equals(piece.getLayoutReservations().get(reserved.id()))
+                        || getProcedureNodeQuantity(piece, "NODE_TYPESETTING_IN_PROGRESS", "排版中") < count) {
+                    throw new IllegalStateException("排版占用已变化：" + piece.getProductionPieceId());
+                }
+            }
         }
 
         String filmConsistencyResult = validateFilmConsistency(productionPieces, typesettingInfos);
@@ -1631,12 +1647,86 @@ public class AppTypesettingService {
         }
     }
 
+    public String allocateLayoutId(String factory, String workflowId, boolean resultLayout) {
+        return resultLayout ? resultLayoutId(workflowId) : generateTypesettingId(factory);
+    }
+
+    private Map<String, Integer> requestedPieceQuantities(LayoutConfirmRequest request) {
+        return request.getTypesettingCells().stream()
+                .filter(cell -> TypesettingSourceType.PART.getCode().equals(cell.getSourceType()))
+                .collect(Collectors.toMap(TypesettingProductionPieceVO::getSourceId,
+                        TypesettingProductionPieceVO::getQuantity, Math::addExact, LinkedHashMap::new));
+    }
+
+    /** 先占用并保存排版记录，再允许后台领取。保留工作流原始入参，避免重复扣减容器内缩。 */
+    public void reserveLayout(GraphicsWorkflow job) {
+        LayoutConfirmRequest request = JSON.parseObject(job.payload(), LayoutConfirmRequest.class);
+        List<String> keys = buildToLayoutOperationLockKeys(request);
+        String token = acquireOperationLocks(keys, "排版对象正在处理中，请稍后重试");
+        try {
+            ToLayoutPreparation prepared = prepareToLayout(request, false);
+            TypesettingInfo info = "RESULT_TO_LAYOUT".equals(job.kind()) ? new TypesettingResultInfo() : new TypesettingInfo();
+            initializeTypesettingInfo(request, prepared, job.layoutId(), info);
+            info.setStatus(TypesettingStatus.LAYOUT_PROCESSING.getCode());
+            info.setTypesettingCells(toSourceCells(prepared.cells()).stream()
+                    .filter(cell -> TypesettingSourceType.PART.getCode().equals(cell.getSourceType())).toList());
+            productionPieceService.reserveLayoutPieces(job.id(), requestedPieceQuantities(request));
+            domainTypesettingService.addTypesetting(info);
+        } finally {
+            releaseOperationLocks(keys, token);
+        }
+    }
+
+    private TypesettingInfo pendingLayout(GraphicsWorkflow job, boolean rollback) {
+        return domainTypesettingService.findByExactTypesettingIdFromPrimary(job.layoutId()).stream()
+                .filter(info -> job.layoutId().equals(info.getTypesettingId()))
+                .filter(info -> job.manufacturerMetaId().equals(info.getManufacturerMetaId()))
+                .filter(info -> TypesettingStatus.LAYOUT_PROCESSING.getCode().equals(info.getStatus())
+                        || (rollback && TypesettingStatus.IN_PROGRESS.getCode().equals(info.getStatus())))
+                .findFirst().orElse(null);
+    }
+
+    /** 已进入交接，保留排版记录和工艺数量，仅清理不再允许自动回退的临时凭据。 */
+    public void clearLayoutReceipts(GraphicsWorkflow job) {
+        LayoutConfirmRequest request = JSON.parseObject(job.payload(), LayoutConfirmRequest.class);
+        productionPieceService.commitLayoutPieces(job.id(), requestedPieceQuantities(request).keySet());
+    }
+
+    public void rollbackLayout(GraphicsWorkflow job, String reason) {
+        LayoutConfirmRequest request = JSON.parseObject(job.payload(), LayoutConfirmRequest.class);
+        productionPieceService.releaseLayoutPieces(job.id(), requestedPieceQuantities(request));
+        TypesettingInfo info = pendingLayout(job, true);
+        if (info != null) {
+            info.setStatus(TypesettingStatus.FAILED.getCode());
+            info.setRemark(reason);
+            info.setTypesettingCells(List.of());
+            domainTypesettingService.updateTypesetting(info);
+        }
+    }
+
+    public LayoutConfirmResult executeReservedLayout(GraphicsWorkflow job) {
+        LayoutConfirmRequest request = JSON.parseObject(job.payload(), LayoutConfirmRequest.class);
+        List<String> keys = buildToLayoutOperationLockKeys(request);
+        String token = acquireOperationLocks(keys, "排版对象正在处理中，请稍后重试");
+        try {
+            TypesettingInfo info = pendingLayout(job, false);
+            if (info == null) throw new IllegalStateException("排版占用记录不存在或已失效：" + job.layoutId());
+            return doToLayout(request, info, job);
+        } finally {
+            releaseOperationLocks(keys, token);
+        }
+    }
+
     private LayoutConfirmResult doToLayout(LayoutConfirmRequest request, TypesettingInfo typesettingInfo) {
-        ToLayoutPreparation prepared = prepareToLayout(request, false);
-        //记录id，供callback使用
-        String cacheKey = typesettingInfo instanceof TypesettingResultInfo
-                ? generateTypesettingResultId()
-                : generateTypesettingId(request.getManufacturerMetaId());
+        // 兼容升级前已排队、尚未在入口占用的任务。
+        return doToLayout(request, typesettingInfo, null);
+    }
+
+    private LayoutConfirmResult doToLayout(LayoutConfirmRequest request, TypesettingInfo typesettingInfo,
+                                            GraphicsWorkflow reserved) {
+        ToLayoutPreparation prepared = prepareToLayout(request, false, reserved);
+        String cacheKey = reserved != null ? reserved.layoutId() : typesettingInfo instanceof TypesettingResultInfo
+                ? generateTypesettingResultId() : generateTypesettingId(request.getManufacturerMetaId());
         try {
             String requestJson = JSON.toJSONString(request);
             redisTemplate.opsForValue().set(cacheKey, requestJson, CACHE_EXPIRE_HOURS, TimeUnit.HOURS);
@@ -1649,11 +1739,12 @@ public class AppTypesettingService {
         Map<String, Integer> reservedPieces = new LinkedHashMap<>();
         NestingRequest nestingRequest;
         try {
-            reserveToLayoutPieces(prepared.pieces(), cacheKey, reservedPieces);
+            if (reserved == null) reserveToLayoutPieces(prepared.pieces(), cacheKey, reservedPieces);
             typesettingInfo.setTypesettingCells(sourceCells.stream()
                     .filter(cell -> TypesettingSourceType.PART.getCode().equals(cell.getSourceType()))
                     .toList());
-            nestingRequest = RemoteGraphics.beforeFirstTask(() -> {
+            nestingRequest = reserved != null ? buildNestingRequest(request, cacheKey, typesettingInfo)
+                    : RemoteGraphics.beforeFirstTask(() -> {
                 typesettingInfo.setStatus(TypesettingStatus.LAYOUT_PROCESSING.getCode());
                 TypesettingInfo saved = domainTypesettingService.addTypesetting(typesettingInfo);
                 typesettingInfo.setId(saved.getId());
@@ -1674,16 +1765,33 @@ public class AppTypesettingService {
             if (!mergedMarks.isEmpty()) {
                 typesettingInfo.setMarks(mergedMarks);
             }
+            if (reserved != null) {
+                graphicsWorkflowService.beginLayoutSubmission(reserved.id());
+            }
             reserveToLayoutPlates(prepared.layouts());
         } catch (Exception e) {
+            if (reserved != null) return LayoutConfirmResult.failed(resolveExceptionMessage(e));
             return failToLayoutPreparation(typesettingInfo, sourceCells, reservedPieces, e);
         }
         typesettingInfo.setTypesettingCells(sourceCells);
-        persistAndSubmitTypesetting(typesettingInfo, nestingRequest, layoutMode);
+        try {
+            persistAndSubmitTypesetting(typesettingInfo, nestingRequest, layoutMode);
+        } catch (AlgorithmCoreApiService.LayoutSubmissionRejected ex) {
+            if (reserved == null || !prepared.layouts().isEmpty()) {
+                // 来源印版也已扣减时保留完整现场，供核对后统一释放。
+                throw new IllegalStateException(ex.getMessage(), ex);
+            }
+            throw ex;
+        }
+        if (reserved != null) {
+            productionPieceService.commitLayoutPieces(reserved.id(), requestedPieceQuantities(request).keySet());
+        }
 
         LayoutConfirmResult result = new LayoutConfirmResult();
         result.setSuccess(true);
-        result.setMessage("排版开始,耐心请等待");
+        result.setLayoutId(cacheKey);
+        result.setStatus("SUBMITTED");
+        result.setMessage("排版算法已受理，等待算法回调");
         return result;
     }
 

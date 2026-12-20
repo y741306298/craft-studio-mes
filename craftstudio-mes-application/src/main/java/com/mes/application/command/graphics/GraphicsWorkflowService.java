@@ -45,18 +45,44 @@ public class GraphicsWorkflowService {
     private final OrderInfoService orders;
     private final String owner=UUID.randomUUID().toString();
     private final Set<String> active=ConcurrentHashMap.newKeySet();
-    private final Semaphore slots;
-    private final ThreadPoolExecutor executor;
+    @Value("${graphics.workflow.max-queued:500}")
+    private int maxQueued = 500;
+    @Value("${graphics.workflow.execution-timeout-ms:900000}")
+    private long timeoutMs = 900_000L;
+
+    private final List<Lane> lanes;
+    private final ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1,
+            Thread.ofPlatform().name("mes-graphics-watchdog").factory());
+
+    private record Lane(String name, Set<String> kinds, Semaphore slots, ThreadPoolExecutor executor) {
+        Lane(String name, int workers, String... kinds) {
+            this(name, Set.of(kinds), new Semaphore(workers),
+                    new ThreadPoolExecutor(workers, workers, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(workers),
+                            Thread.ofPlatform().name("mes-graphics-" + name + "-", 0).factory()));
+        }
+    }
+
+    @jakarta.annotation.PostConstruct
+    void validateLimits() {
+        if (maxQueued < 1 || timeoutMs < 1000) throw new IllegalArgumentException("图形工作流积压上限或超时配置无效");
+    }
+
     public GraphicsWorkflowService(GraphicsWorkflowRepository repository,ImgUtilClient client,ObjectProvider<AppTypesettingService> typesetting,ObjectProvider<AppOrderPreprocessingService> preprocessing,ObjectProvider<AppProductionPieceService> production,OrderItemService items,TypesettingService layouts,ProductionPieceService pieces,OrderInfoService orders,
                                    @Value("${graphics.workflow.workers:2}")int workers){
         if(workers<1||workers>8)throw new IllegalArgumentException("图形工作流并发配置无效");
-        this.repository=repository;this.client=client;this.typesetting=typesetting;this.preprocessing=preprocessing;this.production=production;this.items=items;this.layouts=layouts;this.pieces=pieces;this.orders=orders;slots=new Semaphore(workers);
-        executor=new ThreadPoolExecutor(workers,workers,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(workers),Thread.ofPlatform().name("mes-graphics-",0).factory(),new ThreadPoolExecutor.AbortPolicy());
+        this.repository=repository;this.client=client;this.typesetting=typesetting;this.preprocessing=preprocessing;this.production=production;this.items=items;this.layouts=layouts;this.pieces=pieces;this.orders=orders;
+        watchdog.setRemoveOnCancelPolicy(true);
+        lanes = List.of(
+                new Lane("layout", workers, "TO_LAYOUT", "RESULT_TO_LAYOUT"),
+                new Lane("callback", 1, "MASK_CALLBACK", "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK"),
+                new Lane("preprocess", 1, "PREPROCESS", "REDO", "BATCH_REDO"),
+                new Lane("forme", workers, "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT",
+                        "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT", "NORMALIZED_PREVIEW", NORMALIZED_FORME));
     }
-    public synchronized GraphicsWorkflow submit(String kind,Object input,String requestId){
-        if (!Set.of("TO_LAYOUT", "CONFIRM_LAYOUT", "CONFIRM_PRINT", "BATCH_LAYOUT", "BATCH_PRINT", "REDO", "BATCH_REDO", "PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK",
-                "RESULT_TO_LAYOUT", "RESULT_CONFIRM_LAYOUT", "RESULT_CONFIRM_PRINT", "NORMALIZED_PREVIEW",
-                "NORMALIZED_NESTING_CALLBACK", NORMALIZED_FORME).contains(kind == null ? "" : kind)) throw new IllegalArgumentException("未知图形工作流类型");
+
+    public GraphicsWorkflow submit(String kind,Object input,String requestId){
+        Lane lane = lanes.stream().filter(it -> kind != null && it.kinds().contains(kind)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("未知图形工作流类型"));
         if (input == null) throw new IllegalArgumentException("图形工作流参数不能为空");
         String payload = JSON.toJSONString(input);
         if (payload.getBytes(StandardCharsets.UTF_8).length > MAX_PAYLOAD_MIB * 1024 * 1024) {
@@ -73,8 +99,6 @@ public class GraphicsWorkflowService {
         if(tenant==null || tenant.isBlank())throw new IllegalArgumentException("无法确定图形工作流所属工厂");
         String key=requestId==null||requestId.isBlank()?UUID.randomUUID().toString():requestId;
         String dedup=digest(tenant+"\n"+kind+"\n"+key);
-        GraphicsWorkflow existing = repository.findByDedupKey(dedup);
-        if (existing != null) return checkedReplay(existing, payload);
         if (batchField != null) {
             Set<String> ids = new HashSet<>();
             for (Object row : p.getJSONArray(batchField)) {
@@ -84,11 +108,66 @@ public class GraphicsWorkflowService {
                 if (!kind.equals("BATCH_REDO") && !ids.add(value.getString("id"))) throw new IllegalArgumentException("批量确认不能包含重复印版ID");
             }
         }
-        validateBeforeSubmit(kind, p);
-        if (isConfirmation(kind)) {
-            return submitConfirmation(kind, tenant, business, payload, dedup, p, batchField);
+        // 回调必须持久化，不能因为用户请求积压丢弃下游结果。每条业务队列单独限流。
+        synchronized (lane) {
+            GraphicsWorkflow existing = repository.findByDedupKey(dedup);
+            if (existing != null) return checkedReplay(existing, payload);
+            if (!kind.endsWith("CALLBACK") && repository.queuedCount(lane.kinds()) >= maxQueued) {
+                throw new GraphicsWorkflowException(429, "图形任务积压，请稍后重试：" + lane.name());
+            }
+            validateBeforeSubmit(kind, p);
+            if (isLayout(kind)) return submitLayout(kind, tenant, business, payload, dedup);
+            if (isConfirmation(kind)) {
+                return submitConfirmation(kind, tenant, business, payload, dedup, p, batchField);
+            }
+            return checkedReplay(repository.insert(UUID.randomUUID().toString(),tenant,kind,business,payload,dedup), payload);
         }
-        return checkedReplay(repository.insert(UUID.randomUUID().toString(),tenant,kind,business,payload,dedup), payload);
+    }
+
+    private static boolean isLayout(String kind) {
+        return "TO_LAYOUT".equals(kind) || "RESULT_TO_LAYOUT".equals(kind);
+    }
+
+    private GraphicsWorkflow submitLayout(String kind, String tenant, String business, String payload, String dedup) {
+        String id = UUID.randomUUID().toString();
+        AppTypesettingService service = typesetting.getObject();
+        String layoutId = service.allocateLayoutId(tenant, id, "RESULT_TO_LAYOUT".equals(kind));
+        GraphicsWorkflow job = repository.prepareLayout(id, tenant, kind, business, payload, dedup, layoutId);
+        if (!id.equals(job.id())) return checkedReplay(job, payload);
+        try {
+            service.reserveLayout(job);
+            return repository.publishConfirmation(id);
+        } catch (RuntimeException failure) {
+            String reason = Objects.toString(failure.getMessage(), "排版受理失败");
+            try {
+                if (repository.cancelConfirmationPreparation(id, reason)) {
+                    cancelPreparation(job, reason);
+                } else {
+                    // 发布响应丢失时可能已经被领取。只有确认取消后才可撤销数量。
+                    GraphicsWorkflow current = repository.find(id, tenant);
+                    if (current != null && Set.of("CANCELLING", "FAILED").contains(current.status())) {
+                        service.rollbackLayout(job, reason);
+                    }
+                }
+            } catch (RuntimeException cleanup) {
+                failure.addSuppressed(cleanup);
+            }
+            throw failure;
+        }
+    }
+
+    public void beginLayoutSubmission(String id) {
+        if (Thread.currentThread().isInterrupted() || !repository.beginLayoutSubmission(id, owner))
+            throw new IllegalStateException("排版工作流已超时或失效，停止提交：" + id);
+    }
+
+    private void cancelPreparation(GraphicsWorkflow job, String reason) {
+        if (job.layoutId() != null) {
+            typesetting.getObject().rollbackLayout(job, reason);
+            repository.finishCancelledConfirmation(job.id());
+        } else {
+            cancelConfirmation(job.id(), reason);
+        }
     }
 
     private boolean isConfirmation(String kind) {
@@ -144,10 +223,14 @@ public class GraphicsWorkflowService {
     private GraphicsWorkflow checkedReplay(GraphicsWorkflow job, String payload) {
         if(!job.payload().equals(payload))throw new GraphicsWorkflowException(409,"图形请求编号已绑定不同参数");
         if ("PREPARING".equals(job.status()) || "CANCELLING".equals(job.status())) {
-            throw new GraphicsWorkflowException(409, "图形确认工作流正在接收或回退，请稍后重试");
+            throw new GraphicsWorkflowException(409, "图形工作流正在接收或回退，请稍后重试");
         }
         if (!Set.of("PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK").contains(job.kind())
                 && Set.of("FAILED", "RECOVERY_REQUIRED").contains(job.status())) {
+            if (job.submitting() && job.layoutId() != null) {
+                throw new GraphicsWorkflowException(409, "排版算法可能已收到请求，禁止直接重试，请核对排版记录 "
+                        + job.layoutId() + "，工作流 " + job.id());
+            }
             throw new GraphicsWorkflowException(409,"图形工作流 " + job.id() + " " + job.status() + ": " + job.error() + "；请核对业务状态后使用重试接口");
         }
         return job;
@@ -174,6 +257,9 @@ public class GraphicsWorkflowService {
     public GraphicsWorkflow retry(String id,String tenant){
         GraphicsWorkflow old=find(id,tenant);
         JSONObject payload=JSON.parseObject(old.payload());
+        if (old.layoutId() != null && old.submitting() && "RECOVERY_REQUIRED".equals(old.status())) {
+            throw new GraphicsWorkflowException(409, "排版算法可能已收到请求，请先核对排版记录：" + old.layoutId());
+        }
         boolean failed = Set.of("FAILED", "RECOVERY_REQUIRED").contains(old.status());
         if (!failed && !canRetryNormalizedForme(old, payload)) {
             throw new IllegalArgumentException("仅失败或待人工恢复的工作流可以重试");
@@ -196,27 +282,92 @@ public class GraphicsWorkflowService {
         return mirror != null && TypesettingResultStatus.PENDING_FORME.getCode().equals(mirror.getStatus());
     }
 
-    @Scheduled(fixedDelayString="${graphics.workflow.poll-ms:500}") public void dispatch(){
-        while(slots.tryAcquire()){
-            GraphicsWorkflow job;
-            try{job=repository.claim(owner);}catch(Exception e){slots.release();log.error("领取图形工作流失败",e);return;}
-            if(job==null){slots.release();return;}
-            active.add(job.id());
-            try{executor.execute(()->execute(job));}catch(RejectedExecutionException e){active.remove(job.id());slots.release();finishFailure(job,null,"服务正在停止，请重试");return;}
+    @Scheduled(fixedDelayString="${graphics.workflow.poll-ms:500}")
+    public void dispatch() {
+        for (Lane lane : lanes) {
+            // 限制单次轮询领取次数，防止高流量队列一直霸占调度线程。
+            for (int n = lane.executor().getCorePoolSize(); n > 0 && lane.slots().tryAcquire(); n--) {
+                GraphicsWorkflow job;
+                try {
+                    job = repository.claim(owner, lane.kinds(), timeoutMs);
+                } catch (Exception e) {
+                    lane.slots().release();
+                    log.error("领取图形工作流失败，queue={}", lane.name(), e);
+                    break;
+                }
+                if (job == null) {
+                    lane.slots().release();
+                    break;
+                }
+                active.add(job.id());
+                try {
+                    lane.executor().execute(() -> runJob(job, lane));
+                } catch (RejectedExecutionException e) {
+                    active.remove(job.id());
+                    lane.slots().release();
+                    finishFailure(job, null, "服务正在停止，请重试");
+                    break;
+                }
+            }
         }
     }
+
+    private void runJob(GraphicsWorkflow job, Lane lane) {
+        Thread thread = Thread.currentThread();
+        Object timeoutLock = new Object();
+        // 定时器与退出同步，防止延迟到达的中断打到下一个任务。
+        ScheduledFuture<?> timer = watchdog.schedule(() -> {
+            synchronized (timeoutLock) {
+                if (active.remove(job.id())) {
+                    log.error("图形工作流超时，停止续租并中断，id={}, kind={}", job.id(), job.kind());
+                    thread.interrupt();
+                }
+            }
+        }, timeoutMs, TimeUnit.MILLISECONDS);
+        try {
+            execute(job);
+        } finally {
+            timer.cancel(false);
+            synchronized (timeoutLock) {
+                active.remove(job.id());
+                Thread.interrupted();
+            }
+            lane.slots().release();
+        }
+    }
+
     @Scheduled(fixedDelay=15000)
     public void heartbeat() {
         repository.heartbeat(owner, active);
         repository.failAbandoned();
         for (GraphicsWorkflow job : repository.findCancelledConfirmations()) {
-            cancelConfirmation(job.id(), job.error());
+            try {
+                cancelPreparation(job, job.error());
+            } catch (RuntimeException ex) {
+                log.error("工作流回退失败，下轮重试，id={}", job.id(), ex);
+            }
         }
         for (GraphicsWorkflow job : repository.findUnsubmittedRecoveries()) {
-            if (requiresConfirmationCleanup(job.kind())) {
-                layouts.restoreUnsubmittedConfirmations(job.id(), job.error());
+            try {
+                if (job.layoutId() != null) {
+                    if (job.submitting()) typesetting.getObject().clearLayoutReceipts(job);
+                    else typesetting.getObject().rollbackLayout(job, job.error());
+                } else if (requiresConfirmationCleanup(job.kind())) {
+                    layouts.restoreUnsubmittedConfirmations(job.id(), job.error());
+                }
+                repository.finishUnsubmittedRecovery(job.id());
+            } catch (RuntimeException ex) {
+                log.error("失联工作流恢复失败，id={}", job.id(), ex);
             }
-            repository.finishUnsubmittedRecovery(job.id());
+        }
+    }
+
+    @Scheduled(fixedDelayString="${graphics.workflow.metrics-ms:60000}")
+    public void reportBacklog() {
+        for (Lane lane : lanes) {
+            long queued = repository.queuedCount(lane.kinds());
+            log.info("图形工作流 queue={}, queued={}, active={}, workers={}, maxQueued={}", lane.name(), queued,
+                    lane.executor().getActiveCount(), lane.executor().getCorePoolSize(), maxQueued);
         }
     }
 
@@ -226,6 +377,14 @@ public class GraphicsWorkflowService {
     }
 
     private void finishFailure(GraphicsWorkflow job, String result, String reason) {
+        if (job.layoutId() != null) {
+            if (repository.cancelRunningLayout(job.id(), owner, reason)) {
+                cancelPreparation(job, reason);
+            } else {
+                repository.markUncertain(job.id(), owner, "排版提交结果待核对：" + reason);
+            }
+            return;
+        }
         if (requiresConfirmationCleanup(job.kind())) {
             layouts.restoreUnsubmittedConfirmations(job.id(), reason);
         }
@@ -234,7 +393,8 @@ public class GraphicsWorkflowService {
     private void execute(GraphicsWorkflow job){
         try{
             RemoteGraphics.enter(client,job.id());
-            JSONObject p=JSON.parseObject(job.payload());Object result=switch(job.kind()){
+            JSONObject p=JSON.parseObject(job.payload());
+            Object result = job.layoutId() != null ? typesetting.getObject().executeReservedLayout(job) : switch(job.kind()){
                 case "TO_LAYOUT" -> typesetting.getObject().toLayout(p.toJavaObject(LayoutConfirmRequest.class));
                 case "RESULT_TO_LAYOUT" -> typesetting.getObject().toLayoutResult(p.toJavaObject(LayoutConfirmRequest.class));
                 case "RESULT_CONFIRM_LAYOUT" -> typesetting.getObject().confirmResultLayout(p.getString("id"), p.getString("layoutMode"));
@@ -287,6 +447,7 @@ public class GraphicsWorkflowService {
                 case "BATCH_REDO" -> production.getObject().batchRedo(p.getList("pieces",BatchRedoProductionPieceRequest.PieceRedoItem.class));
                 default -> throw new IllegalArgumentException("未知图形工作流类型");
             };
+            if (!active.contains(job.id())) throw new IllegalStateException("图形工作流执行超时");
             Object encoded=result==null?null:JSON.parse(JSON.toJSONString(result));
             if(encoded instanceof JSONObject value && Boolean.FALSE.equals(value.getBoolean("success"))){
                 finishFailure(job, JSON.toJSONString(result), value.getString("message") == null ? "业务执行失败" : value.getString("message"));return;
@@ -296,15 +457,22 @@ public class GraphicsWorkflowService {
             }
             repository.finish(job.id(),owner,JSON.toJSONString(result),null);
         }catch(Exception e){
+            Thread.interrupted(); // 允许中断后的数据库回退
             log.error("图形工作流失败: {}",job.id(),e);
             String message=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+            if (job.layoutId() != null
+                    && e instanceof com.mes.application.command.api.AlgorithmCoreApiService.LayoutSubmissionRejected
+                    && repository.cancelRejectedLayout(job.id(), owner, message)) {
+                cancelPreparation(job, message);
+                return;
+            }
             if(job.kind().equals("PREPROCESS")){
                 JSONObject p=JSON.parseObject(job.payload());var item=items.findByOrderItemId(p.getString("orderItemId"));
                 if(item!=null && !OrderStatus.RETURNED.equals(item.getStatus()) && Objects.equals(item.getPreprocessRequestId(),p.getString("preprocessRequestId")))items.markAsFailed(item.getOrderItemId(),message);
             }
             finishFailure(job, null, message);
         }
-        finally{RemoteGraphics.exit();active.remove(job.id());slots.release();}
+        finally{RemoteGraphics.exit();}
     }
     private Map<String,Object> callbackOutcome(String error) {
         return error == null ? Map.of("accepted",true,"success",true)
@@ -355,5 +523,18 @@ public class GraphicsWorkflowService {
         return "batch";
     }
     private String digest(String text){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException(e);}}
-    @PreDestroy public void close(){executor.shutdown();try{if(!executor.awaitTermination(15,TimeUnit.SECONDS))executor.shutdownNow();}catch(InterruptedException e){Thread.currentThread().interrupt();executor.shutdownNow();}}
+    @PreDestroy
+    public void close() {
+        lanes.forEach(lane -> lane.executor().shutdown());
+        try {
+            for (Lane lane : lanes) {
+                if (!lane.executor().awaitTermination(15, TimeUnit.SECONDS)) lane.executor().shutdownNow();
+            }
+        } catch (InterruptedException ex) {
+            lanes.forEach(lane -> lane.executor().shutdownNow());
+            Thread.currentThread().interrupt();
+        } finally {
+            watchdog.shutdownNow();
+        }
+    }
 }

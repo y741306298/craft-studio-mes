@@ -25,6 +25,9 @@ public class ProductionPiece extends BaseEntity {
     private List<String> printPreparationIds;
     private List<String> packagingAppliedJobIds;
     private Long packagingRevision;
+    /** 已划转、尚未提交排版算法的工作流及数量。 */
+    @JsonIgnore
+    private Map<String, Integer> layoutReservations;
 
     private String productionPieceId;
     private String orderItemId;

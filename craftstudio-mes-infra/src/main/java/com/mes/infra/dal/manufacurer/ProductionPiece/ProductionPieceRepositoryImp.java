@@ -71,6 +71,11 @@ public class ProductionPieceRepositoryImp extends BaseRepositoryImp<ProductionPi
 
     @Override
     public long reservePendingTypesettingQuantities(Map<String, Integer> requiredQuantities) {
+        return reserveLayoutPieces(null, requiredQuantities);
+    }
+
+    @Override
+    public long reserveLayoutPieces(String workflowId, Map<String, Integer> requiredQuantities) {
         if (requiredQuantities == null || requiredQuantities.isEmpty()) {
             return 0;
         }
@@ -84,18 +89,54 @@ public class ProductionPieceRepositoryImp extends BaseRepositoryImp<ProductionPi
                 continue;
             }
             // 两个条件互斥，因此同一零件只会命中一次。数量恰好用尽时同步完成“待排版”节点。
-            bulk.updateOne(pendingTypesettingReservationQuery(id, required, true),
-                    pendingTypesettingReservationUpdate(required, updateTime)
-                            .set("procedureFlow.nodes.$[pendingNode].nodeStatus",
-                                    com.mes.domain.manufacturer.procedureFlow.enums.NodeStatus.COMPLETED));
-            bulk.updateOne(pendingTypesettingReservationQuery(id, required, false),
-                    pendingTypesettingReservationUpdate(required, updateTime));
+            for (boolean exhausting : new boolean[]{true, false}) {
+                Query query = pendingTypesettingReservationQuery(id, required, exhausting);
+                Update update = pendingTypesettingReservationUpdate(required, updateTime);
+                if (exhausting) update.set("procedureFlow.nodes.$[pendingNode].nodeStatus", NodeStatus.COMPLETED);
+                if (workflowId != null) {
+                    String receipt = "layoutReservations." + workflowId;
+                    query.addCriteria(Criteria.where(receipt).exists(false));
+                    update.set(receipt, required).inc("packagingRevision", 1L);
+                }
+                bulk.updateOne(query, update);
+            }
             operationCount++;
         }
         if (operationCount == 0) {
             return 0;
         }
         return bulk.execute().getMatchedCount();
+    }
+
+    // standalone MongoDB 无跨文档事务。数量和凭据在同一条更新里写入或撤销，部分成功也可安全重试。
+    @Override
+    public void releaseLayoutPieces(String workflowId, Map<String, Integer> quantities) {
+        if (quantities.isEmpty()) return;
+        String receipt = "layoutReservations." + workflowId;
+        BulkOperations bulk = mongoTemplate.bulkOps(BulkOperations.BulkMode.UNORDERED, poClass());
+        quantities.forEach((id, count) -> {
+            Query query = new SoftDeleteQuery(Criteria.where("_id").is(id).and(receipt).is(count).andOperator(
+                    Criteria.where("procedureFlow.nodes").elemMatch(Criteria.where("nodeName").is("待排版")),
+                    Criteria.where("procedureFlow.nodes").elemMatch(
+                            Criteria.where("nodeName").is("排版中").and("pieceQuantity").gte(count))));
+            bulk.updateOne(query, pendingTypesettingReservationUpdate(-count, new Date())
+                    .set("procedureFlow.nodes.$[pendingNode].nodeStatus", NodeStatus.PENDING)
+                    .unset(receipt).inc("packagingRevision", 1L));
+        });
+        bulk.execute();
+        Query remaining = Query.query(Criteria.where("_id").in(quantities.keySet()).and(receipt).exists(true))
+                .withReadPreference(ReadPreference.primary());
+        if (mongoTemplate.exists(remaining, poClass())) {
+            throw new IllegalStateException("排版节点异常，部分零件无法回退：" + workflowId);
+        }
+    }
+
+    @Override
+    public void commitLayoutPieces(String workflowId, Collection<String> ids) {
+        if (ids.isEmpty()) return;
+        String receipt = "layoutReservations." + workflowId;
+        mongoTemplate.updateMulti(Query.query(Criteria.where("_id").in(ids).and(receipt).exists(true)),
+                new Update().unset(receipt).inc("packagingRevision", 1L), poClass());
     }
 
     private Query pendingTypesettingReservationQuery(String id, int required, boolean exhausting) {

@@ -39,6 +39,12 @@ public interface ProductionPieceRepository extends BaseRepository<ProductionPiec
     /** Atomically reserves pending quantities for layout using conditional MongoDB updates. */
     long reservePendingTypesettingQuantities(Map<String, Integer> requiredQuantities);
 
+    long reserveLayoutPieces(String workflowId, Map<String, Integer> quantities);
+
+    void releaseLayoutPieces(String workflowId, Map<String, Integer> quantities);
+
+    void commitLayoutPieces(String workflowId, Collection<String> ids);
+
     boolean updateAutoLayoutPadding(ProductionPiece source, double width, double height, ImageFile mask);
     
     /**

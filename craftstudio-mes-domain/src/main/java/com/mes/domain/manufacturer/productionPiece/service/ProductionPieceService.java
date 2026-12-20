@@ -1058,8 +1058,21 @@ public class ProductionPieceService {
      * 该方式可能被其他并发的零件更新覆盖，造成 toLayout 已成功返回，但待排版数量重新出现。
      * 仓储层通过带数量条件的 MongoDB 增量更新，保证待排版扣减和排版中增加在同一个文档更新中完成。</p>
      *
-     * @return 实际成功占用的零件数量
      */
+    public void reserveLayoutPieces(String workflowId, Map<String, Integer> quantities) {
+        if (productionPieceRepository.reserveLayoutPieces(workflowId, quantities) != quantities.size()) {
+            throw new IllegalArgumentException("待排版数量不足或节点已变化，请刷新后重试");
+        }
+    }
+
+    public void releaseLayoutPieces(String workflowId, Map<String, Integer> quantities) {
+        productionPieceRepository.releaseLayoutPieces(workflowId, quantities);
+    }
+
+    public void commitLayoutPieces(String workflowId, Collection<String> ids) {
+        productionPieceRepository.commitLayoutPieces(workflowId, ids);
+    }
+
     public long reservePendingTypesettingQuantities(Map<String, Integer> requiredQuantities) {
         return productionPieceRepository.reservePendingTypesettingQuantities(requiredQuantities);
     }

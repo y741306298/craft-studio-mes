@@ -17,8 +17,8 @@ public class GraphicsWorkflowController {
     private final AppLoginService login;
     private final String defaultAuthorization;
     public GraphicsWorkflowController(GraphicsWorkflowService workflows,AppLoginService login,@Value("${mes.auth.default-authorization:Bearer craftstudio-mes-default}")String defaultAuthorization){this.workflows=workflows;this.login=login;this.defaultAuthorization=defaultAuthorization;}
-    public record View(String graphicsTaskId,String manufacturerMetaId,String kind,String businessId,String status,Date createdAt,Date updatedAt,Object result,String error){
-        public static View of(GraphicsWorkflow job){return new View(job.id(),job.manufacturerMetaId(),job.kind(),job.businessId(),job.status(),job.createdAt(),job.updatedAt(),job.result()==null?null:JSON.parse(job.result()),job.error());}
+    public record View(String graphicsTaskId,String manufacturerMetaId,String kind,String businessId,String status,Date createdAt,Date updatedAt,Object result,String error,String layoutId){
+        public static View of(GraphicsWorkflow job){return new View(job.id(),job.manufacturerMetaId(),job.kind(),job.businessId(),job.status(),job.createdAt(),job.updatedAt(),job.result()==null?null:JSON.parse(job.result()),job.error(),job.layoutId());}
     }
     @GetMapping("/{id}") public ApiResponse<View> find(@PathVariable String id,@RequestParam String manufacturerMetaId,@RequestHeader("Authorization")String authorization){authorize(manufacturerMetaId,authorization);return ApiResponse.success(View.of(workflows.find(id,manufacturerMetaId)));}
     @GetMapping public ApiResponse<List<View>> list(@RequestParam String businessId,@RequestParam String manufacturerMetaId,@RequestHeader("Authorization")String authorization){authorize(manufacturerMetaId,authorization);return ApiResponse.success(workflows.list(businessId,manufacturerMetaId).stream().map(View::of).toList());}

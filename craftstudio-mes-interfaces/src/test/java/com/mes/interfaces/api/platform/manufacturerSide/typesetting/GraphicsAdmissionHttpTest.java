@@ -41,30 +41,71 @@ class GraphicsAdmissionHttpTest {
         workflows=new GraphicsWorkflowService(repository,mock(ImgUtilClient.class),provider,mock(ObjectProvider.class),mock(ObjectProvider.class),mock(OrderItemService.class),layouts,mock(ProductionPieceService.class),mock(OrderInfoService.class),1);
         var factory=new AspectJProxyFactory(app);factory.setProxyTargetClass(true);factory.addAspect(new GraphicsWorkflowAspect(workflows));
         var controller=new TypesettingController();ReflectionTestUtils.setField(controller,"appTypesettingService",factory.getProxy());
-        mvc=MockMvcBuilders.standaloneSetup(controller).setControllerAdvice(new ApiControllerHandler()).build();
+        var results = new com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController(
+                factory.getProxy(), mock(com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService.class));
+        mvc=MockMvcBuilders.standaloneSetup(controller, results).setControllerAdvice(new ApiControllerHandler()).build();
         request=JSON.toJSONString(Map.of("manufacturerMetaId","factory","layoutMode","large_vision_layout",
                 "typesettingCells",List.of(Map.of("sourceType",TypesettingSourceType.PART.getCode(),"sourceId","piece","quantity",1)),
                 "containers",List.of(Map.of("width",1000,"height",1000))));
-        when(repository.insert(anyString(),anyString(),anyString(),anyString(),anyString(),anyString())).thenAnswer(c ->
-                new GraphicsWorkflow("new-task",c.getArgument(1),c.getArgument(2),c.getArgument(3),"QUEUED",c.getArgument(4),null,null,new Date(),new Date(),null));
+        when(app.allocateLayoutId(eq("factory"), anyString(), eq(false))).thenReturn("LAYOUT-1");
+        when(repository.prepareLayout(anyString(), anyString(), anyString(), anyString(), anyString(), anyString(), anyString()))
+                .thenAnswer(c -> new GraphicsWorkflow(c.getArgument(0), "factory", "TO_LAYOUT", "batch", "PREPARING",
+                        c.getArgument(4), null, null, new Date(), new Date(), null, "LAYOUT-1", false));
+        when(repository.publishConfirmation(anyString())).thenAnswer(c -> new GraphicsWorkflow(c.getArgument(0),
+                "factory", "TO_LAYOUT", "batch", "QUEUED", request, null, null, new Date(), new Date(), null, "LAYOUT-1", false));
     }
     @AfterEach void close(){workflows.close();}
+    @Test void resultLayoutByOrderAndByPiecesReportAcceptanceOnly() throws Exception {
+        when(app.normalizedLayoutRequest("order-1", null)).thenReturn(
+                JSON.parseObject(request, ToLayoutRequest.class).toLayoutConfirmRequest());
+        when(app.allocateLayoutId(eq("factory"), anyString(), eq(true))).thenReturn("LAYOUT-1");
+        String path = "/api/manufacturerSide/typesettingResult/toLayout";
+        for (var submission : List.of(post(path).contentType("application/json").content(request),
+                post(path).param("orderId","order-1"))) {
+            mvc.perform(submission).andExpect(status().isAccepted()).andExpect(jsonPath("$.code").value(202))
+                    .andExpect(jsonPath("$.data.accepted").value(true)).andExpect(jsonPath("$.data.success").value(false))
+                    .andExpect(jsonPath("$.data.status").value("QUEUED")).andExpect(jsonPath("$.data.layoutId").value("LAYOUT-1"));
+        }
+        verify(app, times(2)).reserveLayout(any());
+    }
+
     @Test void oversizedToLayoutReturnsHttp400AndNeverEnqueues() throws Exception {
         doThrow(new IllegalArgumentException("PP-test零件的尺寸大于所选规格，不能排版")).when(app).validateToLayoutRequest(any());
         mvc.perform(post("/api/manufacturerSide/typesetting/toLayout").contentType("application/json").content(request))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value("PP-test零件的尺寸大于所选规格，不能排版"));
-        verify(repository,never()).insert(anyString(),anyString(),anyString(),anyString(),anyString(),anyString());
+        verify(repository,never()).prepareLayout(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString());
         verify(app,never()).toLayout(any());
     }
     @Test void acceptedResponseExplicitlyContainsPendingStatus() throws Exception {
         mvc.perform(post("/api/manufacturerSide/typesetting/toLayout").contentType("application/json").content(request))
                 .andExpect(status().isAccepted()).andExpect(jsonPath("$.data.accepted").value(true))
-                .andExpect(jsonPath("$.data.status").value("QUEUED")).andExpect(jsonPath("$.data.graphicsTaskId").value("new-task"));
-        verify(app).validateToLayoutRequest(any());verify(app,never()).toLayout(any());
-        verify(repository).findByDedupKey(anyString());
-        verify(repository).insert(anyString(),eq("factory"),eq("TO_LAYOUT"),anyString(),anyString(),anyString());
-        verifyNoMoreInteractions(repository);
+                .andExpect(jsonPath("$.code").value(202)).andExpect(jsonPath("$.data.success").value(false))
+                .andExpect(jsonPath("$.data.status").value("QUEUED")).andExpect(jsonPath("$.data.graphicsTaskId").isNotEmpty())
+                .andExpect(jsonPath("$.data.layoutId").value("LAYOUT-1"));
+        var order = inOrder(repository, app);
+        order.verify(app).validateToLayoutRequest(any());
+        order.verify(repository).prepareLayout(anyString(), eq("factory"), eq("TO_LAYOUT"), anyString(), anyString(), anyString(), eq("LAYOUT-1"));
+        order.verify(app).reserveLayout(any());
+        order.verify(repository).publishConfirmation(anyString());
+        verify(app, never()).toLayout(any());
     }
+    @Test void capacityIsCheckedBeforeReservation() throws Exception {
+        when(repository.queuedCount(anySet())).thenReturn(500L);
+        mvc.perform(post("/api/manufacturerSide/typesetting/toLayout").contentType("application/json").content(request))
+                .andExpect(status().isTooManyRequests()).andExpect(header().string("Retry-After","5"));
+        verify(app, never()).reserveLayout(any());
+    }
+
+    @Test void failedReservationIsCompensatedBeforePublishing() throws Exception {
+        doThrow(new IllegalArgumentException("数量不足")).when(app).reserveLayout(any());
+        when(repository.cancelConfirmationPreparation(anyString(), anyString())).thenReturn(true);
+        mvc.perform(post("/api/manufacturerSide/typesetting/toLayout").contentType("application/json").content(request))
+                .andExpect(status().isBadRequest());
+        verify(repository,never()).publishConfirmation(anyString());
+        verify(app).rollbackLayout(any(), eq("数量不足"));
+        verify(repository).finishCancelledConfirmation(anyString());
+    }
+
     @Test void allConfirmEndpointsRejectAdmissionFailuresInsteadOfReturningSuccess() throws Exception {
         doThrow(new IllegalArgumentException("只有待确认的排版记录才能确认")).when(app).validateConfirmLayoutRequest(any());
         doThrow(new IllegalArgumentException("设备编号不存在")).when(app).validateConfirmPrintRequest(any());

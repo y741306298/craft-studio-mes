@@ -25,6 +25,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
     private List<String> printPreparationIds;
     private List<String> packagingAppliedJobIds;
     private Long packagingRevision;
+    private Map<String, Integer> layoutReservations;
 
     private String productionPieceId;
     private String orderItemId;
@@ -77,6 +78,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         piece.setPrintPreparationIds(this.printPreparationIds);
         piece.setPackagingAppliedJobIds(this.packagingAppliedJobIds);
         piece.setPackagingRevision(this.packagingRevision);
+        piece.setLayoutReservations(layoutReservations);
         piece.setCreateTime(getCreateTime());
         piece.setUpdateTime(getUpdateTime());
 
@@ -136,6 +138,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         this.printPreparationIds = _do.getPrintPreparationIds();
         this.packagingAppliedJobIds = _do.getPackagingAppliedJobIds();
         this.packagingRevision = _do.getPackagingRevision();
+        this.layoutReservations = _do.getLayoutReservations();
         this.productionPieceId = _do.getProductionPieceId();
         this.orderItemId = _do.getOrderItemId();
         this.channel = _do.getChannel();

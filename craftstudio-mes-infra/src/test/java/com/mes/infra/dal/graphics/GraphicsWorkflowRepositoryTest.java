@@ -20,6 +20,75 @@ class GraphicsWorkflowRepositoryTest {
     private GraphicsWorkflowRepository repository;
     @BeforeEach void setup(){server=new MongoServer(new MemoryBackend());var address=server.bind();client=MongoClients.create("mongodb://127.0.0.1:"+address.getPort()+"/?retryWrites=false");mongo=new MongoTemplate(client,"graphics_test");repository=new GraphicsWorkflowRepository(mongo);repository.indexes();}
     @AfterEach void close(){client.close();server.shutdownNow();}
+    @Test void pieceReservationRollbackIsScopedAndIdempotentEvenOnPartialAdmission() {
+        var pieces = new com.mes.infra.dal.manufacurer.ProductionPiece.ProductionPieceRepositoryImp();
+        ReflectionTestUtils.setField(pieces, "mongoTemplate", mongo);
+        var nodes = List.of(new Document("nodeName", "待排版").append("pieceQuantity", 5),
+                new Document("nodeName", "排版中").append("pieceQuantity", 0));
+        mongo.insert(new Document("_id", "part").append("procedureFlow", new Document("nodes", nodes)), "productionPiece");
+        var partial = Map.of("part", 2, "missing", 3);
+        assertEquals(1, pieces.reserveLayoutPieces("one", partial));
+        assertEquals(0, pieces.reserveLayoutPieces("one", partial));
+        assertEquals(1, pieces.reserveLayoutPieces("two", Map.of("part", 3)));
+        var full = pieces.findById("part");
+        assertEquals(Map.of("one", 2, "two", 3), full.getLayoutReservations());
+        assertEquals(0, full.getProcedureFlow().getNodes().getFirst().getPieceQuantity());
+        assertEquals(5, full.getProcedureFlow().getNodes().getLast().getPieceQuantity());
+        pieces.releaseLayoutPieces("one", partial);
+        pieces.releaseLayoutPieces("one", partial);
+        var left = pieces.findById("part");
+        assertEquals(2, left.getProcedureFlow().getNodes().getFirst().getPieceQuantity());
+        assertEquals(3, left.getProcedureFlow().getNodes().getLast().getPieceQuantity());
+        assertEquals(Map.of("two", 3), left.getLayoutReservations());
+        pieces.commitLayoutPieces("two", List.of("part"));
+        pieces.releaseLayoutPieces("two", Map.of("part", 3));
+        assertEquals(3, pieces.findById("part").getProcedureFlow().getNodes().getLast().getPieceQuantity());
+    }
+
+    @Test void layoutIsNotClaimedUntilReservedAndCannotBeRolledBackAfterHandoff() {
+        var job = repository.prepareLayout("job", "factory", "TO_LAYOUT", "batch", "{}", "key", "LAYOUT-X");
+        var lane = Set.of("TO_LAYOUT", "RESULT_TO_LAYOUT");
+        assertNull(repository.claim("a", lane, 60_000));
+        assertEquals(1, repository.queuedCount(lane));
+        repository.publishConfirmation(job.id());
+        assertNull(repository.claim("a", Set.of("PREPROCESS"), 60_000));
+        assertEquals("LAYOUT-X", repository.claim("a", lane, 60_000).layoutId());
+        assertFalse(repository.beginLayoutSubmission(job.id(), "b"));
+        assertTrue(repository.beginLayoutSubmission(job.id(), "a"));
+        assertFalse(repository.beginLayoutSubmission(job.id(), "a"));
+        assertFalse(repository.cancelRunningLayout(job.id(), "a", "late failure"));
+        repository.markUncertain(job.id(), "a", "timeout");
+        var pending = repository.find("job", "factory");
+        assertTrue(pending.submitting());
+        assertEquals("RECOVERY_REQUIRED", pending.status());
+        assertEquals(List.of(pending), repository.findUnsubmittedRecoveries());
+        repository.finishUnsubmittedRecovery(job.id());
+        assertTrue(repository.findUnsubmittedRecoveries().isEmpty());
+    }
+
+    @Test void explicitRejectionCanOnlyBeCompensatedBySubmittingWorker() {
+        var job = repository.prepareLayout("job", "factory", "TO_LAYOUT", "batch", "{}", "key", "LAYOUT-X");
+        repository.publishConfirmation(job.id());
+        repository.claim("owner", Set.of("TO_LAYOUT"), 10_000);
+        assertTrue(repository.beginLayoutSubmission("job", "owner"));
+        assertFalse(repository.cancelRejectedLayout("job", "wrong", "429"));
+        assertTrue(repository.cancelRejectedLayout("job", "owner", "429"));
+        assertFalse(repository.beginLayoutSubmission("job", "owner"));
+        assertEquals("CANCELLING", repository.find("job", "factory").status());
+    }
+
+    @Test void leaseRenewalCannotExtendExecutionDeadline() {
+        var job = repository.prepareLayout("job", "factory", "TO_LAYOUT", "batch", "{}", "key", "LAYOUT-X");
+        repository.publishConfirmation(job.id());
+        repository.claim("owner", Set.of("TO_LAYOUT"), 10_000);
+        mongo.updateFirst(Query.query(Criteria.where("_id").is("job")), new Update().set("deadlineAt", new Date(0)), "graphics_workflow");
+        repository.heartbeat("owner", List.of("job"));
+        assertFalse(repository.beginLayoutSubmission("job", "owner"));
+        repository.failAbandoned();
+        assertEquals("RECOVERY_REQUIRED", repository.find("job","factory").status());
+        assertFalse(repository.findUnsubmittedRecoveries().getFirst().submitting());
+    }
+
     @Test void concurrentDuplicateSubmissionsCreateOnlyOneDurableWorkflow()throws Exception{
         try(var pool=Executors.newFixedThreadPool(2)){
             var start=new CountDownLatch(1);

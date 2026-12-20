@@ -47,6 +47,10 @@ public class AlgorithmCoreApiService {
     private RestTemplate restTemplate;
 
     @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("graphicsRestTemplate")
+    private RestTemplate graphicsRestTemplate;
+
+    @Autowired
     private AlgorithmCoreApiCallRecordRepository algorithmCoreApiCallRecordRepository;
 
     @Value("${external.api.nestFilesUrl}")
@@ -103,7 +107,7 @@ public class AlgorithmCoreApiService {
     public String readGraphicsSvgArtifact(String taskId) {
         if (taskId == null || !taskId.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,79}")) throw new IllegalArgumentException("图形任务编号无效");
         String url = generateGraphicsUrl.replaceAll("/+$", "") + "/" + taskId + "/artifact";
-        return restTemplate.execute(url, org.springframework.http.HttpMethod.GET,
+        return graphicsRestTemplate.execute(url, org.springframework.http.HttpMethod.GET,
                 request -> request.getHeaders().set("X-Api-Key", graphicsApiKey),
                 response -> SvgResourceReader.readText(response.getBody()));
     }
@@ -279,9 +283,17 @@ public class AlgorithmCoreApiService {
         return callAlgorithmAsync(baseUrl, apiPath, requestBody, callbackUrl, type, responseType, extraHeaders, true);
     }
 
+    public static class LayoutSubmissionRejected extends RuntimeException {
+        public LayoutSubmissionRejected(String message, Throwable cause) { super(message, cause); }
+    }
+
     private <T> T callAlgorithmAsync(String baseUrl, String apiPath, Object requestBody, String callbackUrl,
                                      String type, Class<T> responseType, java.util.Map<String, String> extraHeaders,
                                      boolean recordCall) {
+        boolean nesting = requestBody instanceof NestingRequest;
+        if (nesting && (isBlank(baseUrl) || isBlank(callbackUrl))) {
+            throw new LayoutSubmissionRejected("排版算法服务或回调地址未配置", null);
+        }
         if (baseUrl == null || baseUrl.isEmpty()) {
             throw new RuntimeException("算法服务地址未配置");
         }
@@ -289,6 +301,7 @@ public class AlgorithmCoreApiService {
             throw new RuntimeException("回调地址不能为空");
         }
 
+        boolean posting = false;
         try {
             String url = baseUrl + apiPath;
 
@@ -303,15 +316,30 @@ public class AlgorithmCoreApiService {
                 saveCallRecord("async", url, apiPath, requestBody, type);
             }
 
-            ResponseEntity<T> response = restTemplate.postForEntity(url, requestEntity, responseType);
+            posting = true;
+            ResponseEntity<T> response = graphicsRestTemplate.postForEntity(url, requestEntity, responseType);
 
             if (response.getStatusCode().is2xxSuccessful()) {
+                // 异步 202 可无响应体，若算法明确返回拒绝则不能标记已提交。
+                if (nesting && response.getBody() instanceof NestingResponse result
+                        && ("error".equalsIgnoreCase(result.getStatus()) || "failed".equalsIgnoreCase(result.getStatus())
+                        || "rejected".equalsIgnoreCase(result.getStatus()))) {
+                    throw new LayoutSubmissionRejected("排版算法未受理：" +
+                            (isBlank(result.getError()) ? result.getStatus() : result.getError()), null);
+                }
                 return response.getBody();
             } else {
                 throw new RuntimeException("算法服务异步调用失败：" + response.getStatusCode());
             }
+        } catch (LayoutSubmissionRejected rejection) {
+            throw rejection;
         } catch (Exception e) {
-            throw new RuntimeException("调用算法服务失败：" + e.getMessage());
+            // 连接中断、响应超时及服务端 5xx 均不能证明下游没有接单。
+            if (nesting && (!posting || e instanceof org.springframework.web.client.HttpClientErrorException rejection
+                    && java.util.Set.of(400, 401, 403, 404, 405, 413, 415, 422, 429).contains(rejection.getStatusCode().value()))) {
+                throw new LayoutSubmissionRejected("排版算法未受理：" + e.getMessage(), e);
+            }
+            throw new RuntimeException("调用算法服务失败：" + e.getMessage(), e);
         }
     }
 
@@ -500,23 +528,26 @@ public class AlgorithmCoreApiService {
         submitNestedFilesAsync(request, false);
     }
 
-    private NestingResponse submitNestedFilesAsync(NestingRequest request, boolean recordCall) {
+    private void validateNestingSubmission(NestingRequest request) {
         if (request == null) {
-            throw new RuntimeException("请求参数不能为空");
+            throw new LayoutSubmissionRejected("请求参数不能为空", null);
         }
         if (request.getNestManifest() == null) {
-            throw new RuntimeException("排版清单不能为空");
+            throw new LayoutSubmissionRejected("排版清单不能为空", null);
         }
         if (request.getNestManifest().getContainers() == null || request.getNestManifest().getContainers().isEmpty()) {
-            throw new RuntimeException("排版容器列表不能为空");
+            throw new LayoutSubmissionRejected("排版容器列表不能为空", null);
         }
         if (request.getNestManifest().getElements() == null || request.getNestManifest().getElements().isEmpty()) {
-            throw new RuntimeException("排版元素列表不能为空");
+            throw new LayoutSubmissionRejected("排版元素列表不能为空", null);
         }
         if (request.getCallbackConfig() == null || request.getCallbackConfig().getCallbackUrl() == null || request.getCallbackConfig().getCallbackUrl().isEmpty()) {
-            throw new RuntimeException("异步模式下回调地址不能为空");
+            throw new LayoutSubmissionRejected("异步模式下回调地址不能为空", null);
         }
+    }
 
+    private NestingResponse submitNestedFilesAsync(NestingRequest request, boolean recordCall) {
+        validateNestingSubmission(request);
         return callAlgorithmAsync(nestFilesUrl, "", request,
                 request.getCallbackConfig().getCallbackUrl(), "generateNestedFilesAsync", NestingResponse.class,
                 java.util.Map.of(), recordCall);
@@ -560,22 +591,7 @@ public class AlgorithmCoreApiService {
      * @return 任务接受响应
      */
     public NestingResponse generateGridNestedFilesAsync(NestingRequest request) {
-        if (request == null) {
-            throw new RuntimeException("请求参数不能为空");
-        }
-        if (request.getNestManifest() == null) {
-            throw new RuntimeException("排版清单不能为空");
-        }
-        if (request.getNestManifest().getContainers() == null || request.getNestManifest().getContainers().isEmpty()) {
-            throw new RuntimeException("排版容器列表不能为空");
-        }
-        if (request.getNestManifest().getElements() == null || request.getNestManifest().getElements().isEmpty()) {
-            throw new RuntimeException("排版元素列表不能为空");
-        }
-        if (request.getCallbackConfig() == null || request.getCallbackConfig().getCallbackUrl() == null || request.getCallbackConfig().getCallbackUrl().isEmpty()) {
-            throw new RuntimeException("异步模式下回调地址不能为空");
-        }
-
+        validateNestingSubmission(request);
         return callAlgorithmAsync(generateGridNestedFilesUrl, "", request,
                 request.getCallbackConfig().getCallbackUrl(), "generateGridNestedFilesAsync", NestingResponse.class);
     }
@@ -588,22 +604,7 @@ public class AlgorithmCoreApiService {
      * @return 任务接受响应
      */
     public NestingResponse generateRectNestedFilesAsync(NestingRequest request) {
-        if (request == null) {
-            throw new RuntimeException("请求参数不能为空");
-        }
-        if (request.getNestManifest() == null) {
-            throw new RuntimeException("排版清单不能为空");
-        }
-        if (request.getNestManifest().getContainers() == null || request.getNestManifest().getContainers().isEmpty()) {
-            throw new RuntimeException("排版容器列表不能为空");
-        }
-        if (request.getNestManifest().getElements() == null || request.getNestManifest().getElements().isEmpty()) {
-            throw new RuntimeException("排版元素列表不能为空");
-        }
-        if (request.getCallbackConfig() == null || request.getCallbackConfig().getCallbackUrl() == null || request.getCallbackConfig().getCallbackUrl().isEmpty()) {
-            throw new RuntimeException("异步模式下回调地址不能为空");
-        }
-
+        validateNestingSubmission(request);
         return callAlgorithmAsync(generateRectNestedFilesUrl, "", request,
                 request.getCallbackConfig().getCallbackUrl(), "generateRectNestedFilesAsync", NestingResponse.class);
     }
@@ -618,22 +619,7 @@ public class AlgorithmCoreApiService {
      * @return 任务接受响应
      */
     public NestingResponse generateVerticalNestedFilesAsync(NestingRequest request) {
-        if (request == null) {
-            throw new RuntimeException("请求参数不能为空");
-        }
-        if (request.getNestManifest() == null) {
-            throw new RuntimeException("排版清单不能为空");
-        }
-        if (request.getNestManifest().getContainers() == null || request.getNestManifest().getContainers().isEmpty()) {
-            throw new RuntimeException("排版容器列表不能为空");
-        }
-        if (request.getNestManifest().getElements() == null || request.getNestManifest().getElements().isEmpty()) {
-            throw new RuntimeException("排版元素列表不能为空");
-        }
-        if (request.getCallbackConfig() == null || request.getCallbackConfig().getCallbackUrl() == null || request.getCallbackConfig().getCallbackUrl().isEmpty()) {
-            throw new RuntimeException("异步模式下回调地址不能为空");
-        }
-
+        validateNestingSubmission(request);
         return callAlgorithmAsync(generateVerticalNestedFilesUrl, "", request,
                 request.getCallbackConfig().getCallbackUrl(), "generateVerticalNestedFilesAsync", NestingResponse.class);
     }
