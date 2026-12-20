@@ -156,6 +156,7 @@ public class AppTypesettingService {
 
     private static final String LAYOUT_CONFIRM_CACHE_PREFIX = "layout:confirm:";
     private static final String TYPESETTING_OPERATION_LOCK_PREFIX = "typesetting:operation:lock:";
+    private static final String PRINT_TASK_CHANNEL = "typesetting_print_task";
     private static final String FORME_CALLBACK_LOCK_PREFIX = "typesetting:forme:callback:lock:";
     private static final List<TypesettingStatus> FORME_RETRY_STATUSES = List.of(
             TypesettingStatus.CONFIRM_IN_PROGRESS, TypesettingStatus.DISPATCH_IN_PROGRESS, TypesettingStatus.CONFIRMED);
@@ -4507,10 +4508,23 @@ public class AppTypesettingService {
             throw new IllegalStateException("生产工件数量并发变更，期望转移="
                     + requiredQuantities.size() + "，实际转移=" + transferred);
         }
-        handoff.tasks().forEach(typesettingPrintTaskService::saveOrUpdate);
+        savePrintTasksAndNotify(handoff.tasks(), typesettingInfo.getDeviceCode());
         typesettingInfo.setStatus(TypesettingStatus.PRINTING.getCode());
         completeFormeConfirmation(typesettingInfo);
         domainTypesettingService.updateTypesetting(typesettingInfo);
+    }
+
+    void savePrintTasksAndNotify(List<TypesettingPrintTask> tasks, String deviceCode) {
+        tasks.forEach(typesettingPrintTaskService::saveOrUpdate);
+        // 主任务和可选的 PLT 任务全部保存后，只通知一次下发设备。
+        if (tasks.isEmpty() || StringUtils.isBlank(deviceCode)) {
+            return;
+        }
+        try {
+            redisTemplate.convertAndSend(PRINT_TASK_CHANNEL, JSON.toJSONString(Map.of("id", deviceCode)));
+        } catch (RuntimeException e) {
+            log.warn("打印任务已保存，Redis 通知失败，deviceCode={}", deviceCode, e);
+        }
     }
 
     private String printHandoffFailure(String reason) {
