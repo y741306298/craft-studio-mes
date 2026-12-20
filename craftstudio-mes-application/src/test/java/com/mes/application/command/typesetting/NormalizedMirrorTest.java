@@ -1,5 +1,6 @@
 package com.mes.application.command.typesetting;
 
+import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.api.req.NestingRequest;
@@ -17,6 +18,7 @@ import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.manufacturer.productionPiece.entity.MirrorConfig;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
+import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
@@ -37,6 +39,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.Set;
 
@@ -140,6 +143,21 @@ class NormalizedMirrorTest {
         generated.setUploadPath("plate/");
         when(layouts.reserveConfirmation(any(TypesettingResultInfo.class), anyString(), anyString(), anyString())).thenReturn(true);
         var front = board("a");
+        var pieces = mock(ProductionPieceService.class);
+        setField(service, "productionPieceService", pieces);
+        var part = new ProductionPiece();
+        part.setId("part");
+        part.setProcedureFlow(JSON.parseObject("""
+                {"nodes":[{"nodeName":"反面开槽","paramConfigs":[{"param":{
+                  "type":"LINES","processParamMetaSnapshot":{"presetType":"BACK_SLOT"},
+                  "lines":[
+                    {"start":{"x":{"$numberDecimal":"25.0"},"y":0},"end":{"x":25,"y":{"$numberDecimal":"49.99"}}},
+                    {"start":{"x":12.5,"y":0},"end":{"x":12.5,"y":49.99}}
+                  ]}}]}]}
+                """, ProcedureFlow.class));
+        when(pieces.findByIds(Set.of("part"))).thenReturn(Map.of("part", part));
+        var sourceCell = cell("part");
+        sourceCell.setSourceType("PRODUCTION_PIECE");
         if (ganged) {
             var sections = List.of(
                     new GangedFormeSection("s1", "g1", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, "1/1"),
@@ -147,11 +165,14 @@ class NormalizedMirrorTest {
             front.setGangedSections(sections);
             front.setMirrorSections(sections);
             front.setTypesettingCells(List.of(cell("s1"), cell("s2")));
+            var second = board("s2");
+            second.setTypesettingCells(List.of(sourceCell));
             when(results.findGangingSourceInfos("factory", List.of("s1", "s2")))
-                    .thenReturn(List.of(board("s1"), board("s2")));
+                    .thenReturn(List.of(board("s1"), second));
             generated.setMarks(List.of(label, label));
             when(builder.buildGanged(any(), any(), any())).thenReturn(generated);
         } else {
+            front.setTypesettingCells(List.of(sourceCell));
             when(builder.build(any())).thenReturn(generated);
         }
         when(results.findResultInfoById("a")).thenReturn(front);
@@ -173,6 +194,18 @@ class NormalizedMirrorTest {
             assertEquals(270, forme.at("/printMode/rotation").intValue());
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
+            var items = forme.at("/machiningManifest/globalMachining/items");
+            assertEquals(1, items.size());
+            assertEquals("SLOT", items.at("/0/machiningType").asString());
+            assertEquals("SP21", items.at("/0/knife").asString());
+            var param = items.at("/0/params/0");
+            assertEquals("LINES", param.path("type").asString());
+            assertFalse(param.has("processParamMetaSnapshot"));
+            assertEquals(2, param.path("lines").size());
+            assertEquals(250, param.at("/lines/0/start/x").intValue());
+            assertEquals(125, param.at("/lines/1/end/x").intValue());
+            assertEquals(ganged ? 10 : 0, param.at("/lines/0/start/y").intValue());
+            assertEquals(ganged ? 509.9 : 499.9, param.at("/lines/0/end/y").doubleValue());
         }
         assertNotEquals(first.getUploadConfig().getUploadPath(), last.getUploadConfig().getUploadPath());
         assertTrue(last.getCallbackConfig().getCallbackCustomValue().getId().startsWith("a-Mirror#"));
@@ -183,6 +216,8 @@ class NormalizedMirrorTest {
         service.generateNormalizedForme("a");
         verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
         assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
+        assertEquals(1, requests.getValue().getForme().getMachiningManifest().globalMachining().getItems().size());
+        verify(pieces, times(3)).findByIds(Set.of("part"));
         var response = new FormeGenerationResponse();
         response.setId(requests.getValue().getCallbackConfig().getCallbackCustomValue().getId());
         response.setStatus("success");

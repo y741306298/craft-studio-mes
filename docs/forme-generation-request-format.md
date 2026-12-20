@@ -81,18 +81,40 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 开背线使用原排版 SVG 的坐标，从 x=0 到原板宽，不计左侧 20 mm 标签条。
 `gangUpRemainderBoards` 纵向拼版后按 `sourceResultId` 找回来源残版，将各自的开背位置加上对应的 `topMm`。
 例如一张 1200 × 1000 mm 的二折残版位于 y=800.003 mm，开背线位于 y=1300.003 mm。
-以下加工项追加到 `forme.machiningManifest.globalMachining.items`，所有来源均不折时不追加。
+以下折叠开背加工项追加到 `forme.machiningManifest.globalMachining.items`，所有来源均不折时省略此项。
 
 ```json
 {
   "machiningType": "SLOT",
-  "knife": "SP11",
+  "knife": "SP12",
   "params": [{
     "type": "LINES",
     "lines": [{
       "start": {"x": 0, "y": 1300.003},
       "end": {"x": 1200, "y": 1300.003}
     }]
+  }]
+}
+```
+
+### 反面开槽工艺
+
+`autoLayout` 满版与 `gangUpRemainderBoards` 拼版生成印版时，按本面实际来源零件查找名称为“反面开槽”的工艺节点，未找到有效参数时再查来源板的工艺快照。读取 `paramConfigs[].param` 中的 `LINES`，把同一来源板内相同的参数合并，作为独立的 `SP21` 加工项追加到 `forme.machiningManifest.globalMachining.items`。原有配置和 `SP12` 折叠开背项均保留。即使不折叠也可以开槽。
+
+端点坐标按来源板坐标处理，单位从 cm 转为 mm。纵向拼版时，起点和终点的 y 均加上该段 `topMm`，x 保持换算后的值。这里不再做单个零件的平移或旋转。若 `LINES` 缺少线段或端点坐标无效，制版会报错，避免发出错误的刀线。
+
+例如原板两条槽线位于 x = 25 cm 和 12.5 cm，均从 y = 0 延伸到 49.99 cm。未加拼版偏移时，新增项为
+
+```json
+{
+  "machiningType": "SLOT",
+  "knife": "SP21",
+  "params": [{
+    "type": "LINES",
+    "lines": [
+      {"start": {"x": 250, "y": 0}, "end": {"x": 250, "y": 499.9}},
+      {"start": {"x": 125, "y": 0}, "end": {"x": 125, "y": 499.9}}
+    ]
   }]
 }
 ```

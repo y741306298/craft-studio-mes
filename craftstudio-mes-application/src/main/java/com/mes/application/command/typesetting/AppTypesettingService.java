@@ -2344,15 +2344,15 @@ public class AppTypesettingService {
     }
 
 
-    /** 按零件自身 ID 收集小块裁切参数，同一零件只传一次。 */
     private List<FormeGenerationRequest.MachiningItem> buildMachiningItems(TypesettingInfo typesettingInfo) {
-        return buildMachiningItemsForCells(typesettingInfo == null ? null : typesettingInfo.getTypesettingCells());
+        var cells = typesettingInfo == null ? null : typesettingInfo.getTypesettingCells();
+        return buildSliceItems(machiningPieces(cells).values());
     }
 
-    private List<FormeGenerationRequest.MachiningItem> buildMachiningItemsForCells(List<TypesettingSourceCell> cells) {
-        List<FormeGenerationRequest.MachiningItem> result = new ArrayList<>();
+    /** 小块裁切和反面开槽共用同一批零件，保留来源顺序。 */
+    private Map<String, ProductionPiece> machiningPieces(List<TypesettingSourceCell> cells) {
         if (CollectionUtils.isEmpty(cells)) {
-            return result;
+            return Map.of();
         }
         Set<String> partIds = cells.stream()
                 .filter(Objects::nonNull)
@@ -2361,12 +2361,23 @@ public class AppTypesettingService {
                 .filter(StringUtils::isNotBlank)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         if (partIds.isEmpty()) {
-            return result;
+            return Map.of();
         }
         Map<String, ProductionPiece> pieces = productionPieceService.findByIds(partIds);
+        Map<String, ProductionPiece> ordered = new LinkedHashMap<>();
         for (String partId : partIds) {
             ProductionPiece piece = pieces.get(partId);
-            if (piece == null || StringUtils.isBlank(piece.getId()) || piece.getProcedureFlow() == null
+            if (piece != null) {
+                ordered.put(partId, piece);
+            }
+        }
+        return ordered;
+    }
+
+    private List<FormeGenerationRequest.MachiningItem> buildSliceItems(Collection<ProductionPiece> pieces) {
+        List<FormeGenerationRequest.MachiningItem> result = new ArrayList<>();
+        for (ProductionPiece piece : pieces) {
+            if (StringUtils.isBlank(piece.getId()) || piece.getProcedureFlow() == null
                     || CollectionUtils.isEmpty(piece.getProcedureFlow().getNodes())) {
                 continue;
             }
@@ -4106,11 +4117,13 @@ public class AppTypesettingService {
                     .filter(Objects::nonNull).flatMap(Collection::stream)
                     .filter(cell -> !PrintSource.isMirror(result.getId(), null) || !Boolean.FALSE.equals(cell.getMirrorRequired()))
                     .toList();
-            machiningItems = buildMachiningItemsForCells(sourceCells);
-            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources);
+            var pieces = machiningPieces(sourceCells);
+            machiningItems = buildSliceItems(pieces.values());
+            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources, pieces);
         } else {
             knife = resolveFormeKnife(result);
-            machiningItems = buildMachiningItems(result);
+            var pieces = machiningPieces(result.getTypesettingCells());
+            machiningItems = buildSliceItems(pieces.values());
             if (result.getBackFold() == null) {
                 // 旧的待制版记录没有保存折叠方案，按原排版批次恢复。
                 BigDecimal remainderHeight = typesettingResultService.findResults(manufacturerMetaId, result.getTypesettingId())
@@ -4118,7 +4131,7 @@ public class AppTypesettingService {
                         .map(board -> board.getElement().getHeight()).max(BigDecimal::compareTo).orElse(null);
                 result.setBackFold(BackFold.forFullBoard(remainderHeight));
             }
-            globalMachining = NormalizedBackSlot.full(globalMachining, result);
+            globalMachining = NormalizedBackSlot.full(globalMachining, result, pieces);
         }
         FormeBuildContext context = new FormeBuildContext();
         context.setTypesettingInfo(result);

@@ -1,6 +1,9 @@
 package com.mes.application.command.typesetting;
 
+import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachining;
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningItem;
+import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
@@ -16,6 +19,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
@@ -129,7 +133,8 @@ class BoardPackingTest {
         assertEquals(TWO, stored.getBackFold());
         var section = new GangedFormeSection(tail.getId(), "g", new BigDecimal("800.003"),
                 BigDecimal.valueOf(680), "order", stored.getParcelNumber(), "12/12", stored.getBoardParcel());
-        var slots = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section), List.of(tail));
+        var slots = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section), List.of(tail), Map.of());
+        assertEquals("SP12", slots.getItems().getFirst().getKnife());
         var line = slots.getItems().getLast().getParams().getFirst().getLines().getFirst();
         assertEquals(new BigDecimal("1150.003"), line.getStart().getY());
         assertEquals(BigDecimal.valueOf(1200), line.getEnd().getX());
@@ -153,10 +158,59 @@ class BoardPackingTest {
                 new BigDecimal("1601.666667")), THREE.slotOffsetsMm(BigDecimal.valueOf(2400)));
         var board = full(1200, 2400, 1).getFirst();
         pack(List.of(board));
-        var slots = NormalizedBackSlot.full(new GlobalMachining(), board);
+        var slots = NormalizedBackSlot.full(new GlobalMachining(), board, Map.of());
+        assertEquals("SP12", slots.getItems().getFirst().getKnife());
         var lines = slots.getItems().getFirst().getParams().getFirst().getLines();
         assertEquals(List.of(597.5,1195.0,1205.0,1802.5),
                 lines.stream().map(l -> l.getStart().getY().doubleValue()).toList());
+    }
+
+    @Test
+    void keepsConfiguredItemsAndSeparatesFoldFromBackSlotOnTheCorrectSection() {
+        var configured = new GlobalMachining();
+        var existing = new GlobalMachiningItem();
+        existing.setKnife("configured");
+        configured.setItems(List.of(existing));
+        var first = remainder(1000, "800.003");
+        first.setBackFold(NONE);
+        var second = remainder(1000, "1000");
+        second.setBackFold(TWO);
+        second.setProcedureFlow(JSON.parseObject("""
+                {"nodes":[{"nodeName":"反面开槽","paramConfigs":[
+                  {"param":{"type":"LINES","lines":[{"start":{"x":25,"y":0},"end":{"x":25,"y":49.99}}]}},
+                  {"param":{"type":"LINES","lines":[{"start":{"x":12.5,"y":1},"end":{"x":12.5,"y":2}}]}}
+                ]}]}
+                """, ProcedureFlow.class));
+        var sections = List.of(
+                new GangedFormeSection(first.getId(), "a", BigDecimal.ZERO, first.getElement().getHeight(), "o1", 1, "1/1"),
+                new GangedFormeSection(second.getId(), "b", new BigDecimal("800.003"), second.getElement().getHeight(), "o2", 2, "1/1"));
+
+        var items = NormalizedBackSlot.ganged(configured, sections, List.of(second, first), Map.of()).getItems();
+        assertEquals(List.of("configured", "SP12", "SP21"), items.stream().map(GlobalMachiningItem::getKnife).toList());
+        assertEquals(List.of(existing), configured.getItems());
+        assertEquals(new BigDecimal("1300.003"), items.get(1).getParams().getFirst().getLines().getFirst().getStart().getY());
+        var params = items.getLast().getParams();
+        assertEquals(2, params.size());
+        assertEquals(new BigDecimal("1299.903"), params.getFirst().getLines().getFirst().getEnd().getY());
+        assertEquals(new BigDecimal("810.003"), params.getLast().getLines().getFirst().getStart().getY());
+        assertSame(configured, NormalizedBackSlot.full(configured, first, Map.of()));
+    }
+
+    @Test
+    void onlyBackSlotNodesContributeAndMissingCoordinatesNeverDefaultToZero() {
+        var board = remainder(1000, "600");
+        board.setBackFold(NONE);
+        var flow = JSON.parseObject("""
+                {"nodes":[{"nodeName":"反面划切","paramConfigs":[{"param":{
+                  "type":"LINES","lines":[{"start":{"x":25,"y":0},"end":{"x":25}}]
+                }}]}]}
+                """, ProcedureFlow.class);
+        board.setProcedureFlow(flow);
+        var configured = new GlobalMachining();
+        assertSame(configured, NormalizedBackSlot.full(configured, board, Map.of()));
+        flow.getNodes().getFirst().setNodeName("反面开槽");
+        assertThrows(IllegalArgumentException.class, () -> NormalizedBackSlot.full(configured, board, Map.of()));
+        assertTrue(configured.getItems().isEmpty());
     }
 
     @Test
