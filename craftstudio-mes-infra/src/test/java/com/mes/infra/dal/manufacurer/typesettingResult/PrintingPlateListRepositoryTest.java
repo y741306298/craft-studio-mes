@@ -1,6 +1,7 @@
 package com.mes.infra.dal.manufacurer.typesettingResult;
 
 import com.mongodb.client.MongoClients;
+import com.mes.domain.manufacturer.printingPlate.entity.PrintingPlate;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateGroup;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
@@ -15,11 +16,50 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class PrintingPlateListRepositoryTest {
+    @Test
+    void defaultListKeepsEachMirrorAfterItsFrontEvenAcrossPages() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "plate_order");
+            var plates = new PrintingPlateRepositoryImp();
+            ReflectionTestUtils.setField(plates, "mongoTemplate", mongo);
+            var front = new ObjectId();
+            String mirror = front.toHexString() + "-Mirror";
+            var ids = List.of(front.toHexString(), mirror, "joined", "joined-Mirror");
+            mongo.getCollection("printingPlate").insertMany(List.of(
+                    layout(front).append("createTime", new Date(1)).append("status", "pending_grouping"),
+                    layout(mirror).append("createTime", new Date(5)).append("status", "pending_grouping"),
+                    layout("joined").append("createTime", new Date(2)).append("status", "pending_grouping"),
+                    layout("joined-Mirror").append("createTime", new Date(3)).append("status", "pending_grouping"),
+                    layout("older").append("createTime", new Date(4)),
+                    layout("newer").append("createTime", new Date(6)),
+                    layout("deleted").append("createTime", new Date(7)).append("deleteAt", new Date()),
+                    layout("foreign").append("createTime", new Date(8)).append("manufacturerMetaId", "other")));
+            assertTrue(plates.reserveGangedGroup("factory", new PrintingPlateGroup("pair", ids), "d", "printer"));
+
+            Map<String, Object> filters = Map.of("manufacturerMetaId", "factory");
+            assertEquals(List.of("newer", front.toHexString()), plates.findPage(filters, 1, 2).stream()
+                    .map(PrintingPlate::getId).toList());
+            assertEquals(List.of(mirror, "joined"), plates.findPage(filters, 2, 2).stream()
+                    .map(PrintingPlate::getId).toList());
+            assertEquals(List.of("joined-Mirror", "older"), plates.findPage(filters, 3, 2).stream()
+                    .map(PrintingPlate::getId).toList());
+            assertEquals(ids, plates.findPage(Map.of("manufacturerMetaId", "factory", "groupId", "pair"), 1, 10)
+                    .stream().map(PrintingPlate::getId).toList());
+            assertEquals(List.of("joined", "joined-Mirror"), plates.findPage(Map.of("manufacturerMetaId", "factory",
+                            "status", "pending_grouping", "createTime_gte", new Date(2), "createTime_lte", new Date(3)), 1, 10)
+                    .stream().map(PrintingPlate::getId).toList());
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
     @Test
     void projectsOnlyActiveLayoutsForThisPageAndManufacturer() {
         var server = new MongoServer(new MemoryBackend());

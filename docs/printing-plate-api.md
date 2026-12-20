@@ -111,7 +111,7 @@ POST 只返回本次成功领取的任务，将它们标为已领取并清空剩
 }
 ```
 
-按印版分页，默认第 1 页，每页 20 条，最多 100 条。传入 `groupId` 时按 `groupOrder`、`_id` 升序排列，筛选后保留原序号。未指定组时按 `createTime`、`_id` 降序排列。历史未分组数据无需迁移。
+按印版分页，默认第 1 页，每页 20 条，最多 100 条。组内按 `groupOrder`、`_id` 升序排列，筛选后保留原序号。未指定 `groupId` 时，各组按筛选后组内最新印版的创建时间倒序排列，未分组印版按自身创建时间参与排序。先排好组内顺序再分页，双面印版跨页时正面在前，反面紧随其后。
 
 `data.items` 每项沿用 `POST /api/manufacturerSide/print/pending/list` 的待打印数据结构，并保留印版的 `groupId`、`groupOrder`、`orderId`、`parcelNumber`、`typesettingCode` 和 `haveBlood`。同组印版各占一条，未分组时分组字段为空。
 

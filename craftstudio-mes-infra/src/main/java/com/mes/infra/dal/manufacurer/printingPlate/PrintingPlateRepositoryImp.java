@@ -14,9 +14,11 @@ import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
 import com.mes.infra.db.mongodb.SoftDeleteQuery;
 import com.mongodb.ReadPreference;
 import org.apache.commons.lang3.StringUtils;
+import org.bson.Document;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.aggregation.Aggregation;
 import org.springframework.data.mongodb.core.aggregation.AggregationUpdate;
 import org.springframework.data.mongodb.core.aggregation.ConditionalOperators;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -47,10 +49,30 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
 
     @Override
     public List<PrintingPlate> findPage(Map<String, Object> filters, int current, int size) {
-        Sort sort = filters.containsKey("groupId")
-                ? Sort.by(Sort.Direction.ASC, "groupOrder", "_id")
-                : Sort.by(Sort.Direction.DESC, "createTime", "_id");
-        return filterList(current, size, filters, sort);
+        if (filters.containsKey("groupId")) {
+            return filterList(current, size, filters, Sort.by(Sort.Direction.ASC, "groupOrder", "_id"));
+        }
+
+        // 以组内最新印版的时间排列各组，未分组印版各自独立。分页前按组内序号展开，
+        // 避免反面回调较晚时排到正面之前。只聚合排序字段，取到当前页后再读取印版详情。
+        var key = new Document("$ifNull", List.of("$groupId", new Document("plateId", "$_id")));
+        var member = new Document("plateId", "$_id").append("groupOrder", "$groupOrder");
+        var page = Aggregation.newAggregation(
+                Aggregation.match(buildFilterCriteria(filters).and(SoftDeleteQuery.DELETED_AT).is(null)),
+                Aggregation.stage(new Document("$group", new Document("_id", key)
+                        .append("latest", new Document("$max", "$createTime"))
+                        .append("members", new Document("$push", member)))),
+                Aggregation.unwind("members"),
+                Aggregation.sort(Sort.by(Sort.Direction.DESC, "latest", "_id")
+                        .and(Sort.by("members.groupOrder", "members.plateId"))),
+                Aggregation.skip((long) (current - 1) * size),
+                Aggregation.limit(size),
+                Aggregation.lookup(mongoTemplate.getCollectionName(poClass()), "members.plateId", "_id", "plate"),
+                Aggregation.unwind("plate"),
+                Aggregation.replaceRoot("plate")
+        ).withOptions(Aggregation.newAggregationOptions().allowDiskUse(true).build());
+        return mongoTemplate.aggregate(page, poClass(), poClass()).getMappedResults().stream()
+                .map(PrintingPlatePo::toDO).toList();
     }
 
     @Override

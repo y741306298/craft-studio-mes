@@ -83,5 +83,6 @@ public class NormalizedFormeGenerationRequest {
     @Data
     public static class PrintMode {
         private Point expand = new Point();
+        private BigDecimal rotation = BigDecimal.valueOf(270);
     }
 }

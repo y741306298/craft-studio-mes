@@ -29,8 +29,11 @@ import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.RedisTemplate;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -110,9 +113,10 @@ class NormalizedMirrorTest {
         assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.mirrorSections(input, List.of(single, both), sections));
     }
 
-    @Test
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     @SuppressWarnings("unchecked")
-    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide() {
+    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged) {
         var service = new AppTypesettingService();
         var results = mock(TypesettingResultService.class);
         var layouts = mock(TypesettingService.class);
@@ -134,9 +138,22 @@ class NormalizedMirrorTest {
         var generated = new FormeLayoutBuildResult();
         generated.setMarks(List.of(label));
         generated.setUploadPath("plate/");
-        when(builder.build(any())).thenReturn(generated);
         when(layouts.reserveConfirmation(any(TypesettingResultInfo.class), anyString(), anyString(), anyString())).thenReturn(true);
         var front = board("a");
+        if (ganged) {
+            var sections = List.of(
+                    new GangedFormeSection("s1", "g1", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, "1/1"),
+                    new GangedFormeSection("s2", "g2", BigDecimal.TEN, BigDecimal.TEN, "o2", 2, "1/1"));
+            front.setGangedSections(sections);
+            front.setMirrorSections(sections);
+            front.setTypesettingCells(List.of(cell("s1"), cell("s2")));
+            when(results.findGangingSourceInfos("factory", List.of("s1", "s2")))
+                    .thenReturn(List.of(board("s1"), board("s2")));
+            generated.setMarks(List.of(label, label));
+            when(builder.buildGanged(any(), any(), any())).thenReturn(generated);
+        } else {
+            when(builder.build(any())).thenReturn(generated);
+        }
         when(results.findResultInfoById("a")).thenReturn(front);
         when(results.add(any())).thenAnswer(call -> call.getArgument(0));
         service.generateNormalizedForme("a");
@@ -150,6 +167,13 @@ class NormalizedMirrorTest {
         var last = requests.getValue();
         assertEquals("front.svg", first.getForme().getSvgUrl());
         assertEquals("back.svg", last.getForme().getSvgUrl());
+        var mapper = new JsonMapper();
+        for (var request : requests.getAllValues()) {
+            var forme = mapper.valueToTree(request).path("forme");
+            assertEquals(270, forme.at("/printMode/rotation").intValue());
+            assertTrue(forme.at("/printMode/expand/x").isNumber());
+            assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
+        }
         assertNotEquals(first.getUploadConfig().getUploadPath(), last.getUploadConfig().getUploadPath());
         assertTrue(last.getCallbackConfig().getCallbackCustomValue().getId().startsWith("a-Mirror#"));
         when(results.findResultInfoById("a-Mirror")).thenReturn(back);
