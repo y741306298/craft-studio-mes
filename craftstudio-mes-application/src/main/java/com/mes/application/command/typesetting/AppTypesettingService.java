@@ -1825,8 +1825,8 @@ public class AppTypesettingService {
      * full-document updates.  A non-deleted layout record is the durable reservation ledger, so
      * include its source-cell quantities when deciding whether another layout may be created.
      */
-    private String validateExistingProductionPieceReservations(List<ProductionPiece> requestedPieces,
-                                                                Map<String, Integer> totalQuantities) {
+    String validateExistingProductionPieceReservations(List<ProductionPiece> requestedPieces,
+                                                       Map<String, Integer> totalQuantities) {
         if (CollectionUtils.isEmpty(requestedPieces)) {
             return null;
         }
@@ -1835,7 +1835,9 @@ public class AppTypesettingService {
         Map<String, Integer> reservedQuantities = new HashMap<>();
         Map<String, Set<String>> reservationLayoutIds = new HashMap<>();
         for (TypesettingInfo layout : domainTypesettingService.findByProductionPieceSourceIds(sourceIds)) {
-            if (layout == null || CollectionUtils.isEmpty(layout.getTypesettingCells())) {
+            // 镜像版与正面共用零件，和打印、释放排版一样只统计正面的占用。
+            if (layout == null || isMirrorTypesettingInfo(layout)
+                    || CollectionUtils.isEmpty(layout.getTypesettingCells())) {
                 continue;
             }
             for (TypesettingSourceCell cell : layout.getTypesettingCells()) {
