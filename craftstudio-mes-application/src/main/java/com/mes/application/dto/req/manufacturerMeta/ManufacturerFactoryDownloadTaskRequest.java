@@ -1,5 +1,6 @@
 package com.mes.application.dto.req.manufacturerMeta;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -7,6 +8,9 @@ import lombok.Data;
 
 @Data
 public class ManufacturerFactoryDownloadTaskRequest {
+
+    @JsonProperty("appversion")
+    private String appVersion;
 
     @Valid
     @NotNull(message = "machine不能为空")
