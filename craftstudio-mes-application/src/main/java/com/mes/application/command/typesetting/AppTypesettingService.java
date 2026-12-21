@@ -104,6 +104,8 @@ import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloud
 import com.piliofpala.craftstudio.shared.infra.cloud.storage.dto.ObjectStorageTempAuthConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.apache.rocketmq.spring.support.RocketMQHeaders;
 import org.springframework.messaging.support.MessageBuilder;
@@ -4520,29 +4522,55 @@ public class AppTypesettingService {
     }
 
     void savePrintTasksAndNotify(List<TypesettingPrintTask> tasks) {
+        if (tasks.isEmpty()) {
+            log.warn("打印任务列表为空，跳过 RocketMQ 通知，topic={}", PRINT_TASK_TOPIC);
+            return;
+        }
         tasks.forEach(typesettingPrintTaskService::saveOrUpdate);
         if (rocketMQTemplate == null) {
-            log.warn("RocketMQ 未配置，打印任务已保存但未发送通知");
+            log.warn("RocketMQ 未配置，打印任务已保存但未发送通知，topic={}, taskCount={}, typesettingInfoId={}",
+                    PRINT_TASK_TOPIC, tasks.size(), tasks.getFirst().getTypesettingInfoId());
             return;
         }
         // 同一设备可能同时接收主任务和 PLT 任务，仅在单个任务内去重。
         for (TypesettingPrintTask task : tasks) {
-            if (task.getDeviceCode() == null) {
+            if (CollectionUtils.isEmpty(task.getDeviceCode())) {
+                log.warn("打印任务无目标设备，跳过 RocketMQ 通知，topic={}, taskId={}, typesettingInfoId={}",
+                        PRINT_TASK_TOPIC, task.getId(), task.getTypesettingInfoId());
                 continue;
             }
             for (String deviceCode : new LinkedHashSet<>(task.getDeviceCode())) {
                 if (StringUtils.isBlank(deviceCode)) {
+                    log.warn("打印设备编号为空，跳过 RocketMQ 通知，topic={}, taskId={}, typesettingInfoId={}",
+                            PRINT_TASK_TOPIC, task.getId(), task.getTypesettingInfoId());
                     continue;
                 }
-                try {
-                    var message = MessageBuilder.withPayload(JSON.toJSONString(task))
-                            .setHeader(RocketMQHeaders.KEYS, PRINT_TASK_TOPIC + ":" + deviceCode)
-                            .build();
-                    rocketMQTemplate.syncSend(PRINT_TASK_TOPIC, message);
-                } catch (RuntimeException e) {
-                    log.warn("打印任务已保存，RocketMQ 通知失败，taskId={}, deviceCode={}", task.getId(), deviceCode, e);
-                }
+                sendPrintTaskNotification(task, deviceCode);
             }
+        }
+    }
+
+    private void sendPrintTaskNotification(TypesettingPrintTask task, String deviceCode) {
+        try {
+            var message = MessageBuilder.withPayload(JSON.toJSONString(task))
+                    .setHeader(RocketMQHeaders.KEYS, PRINT_TASK_TOPIC + ":" + deviceCode)
+                    .build();
+            SendResult result = rocketMQTemplate.syncSend(PRINT_TASK_TOPIC, message);
+            if (result == null) {
+                log.error("打印任务 RocketMQ 未返回发送结果，topic={}, taskId={}, typesettingInfoId={}, deviceCode={}",
+                        PRINT_TASK_TOPIC, task.getId(), task.getTypesettingInfoId(), deviceCode);
+                return;
+            }
+            // 非 SEND_OK 时消息仍可能已写入，保留回执供核对，避免重复下发打印任务。
+            var receiptLog = result.getSendStatus() == SendStatus.SEND_OK ? log.atInfo() : log.atError();
+            receiptLog.log("打印任务 RocketMQ 发送结果，topic={}, taskId={}, typesettingInfoId={}, deviceCode={}, "
+                            + "sendStatus={}, msgId={}, offsetMsgId={}, messageQueue={}, queueOffset={}",
+                    PRINT_TASK_TOPIC, task.getId(), task.getTypesettingInfoId(), deviceCode,
+                    result.getSendStatus(), result.getMsgId(), result.getOffsetMsgId(),
+                    result.getMessageQueue(), result.getQueueOffset());
+        } catch (RuntimeException e) {
+            log.warn("打印任务已保存，RocketMQ 通知失败，topic={}, taskId={}, typesettingInfoId={}, deviceCode={}",
+                    PRINT_TASK_TOPIC, task.getId(), task.getTypesettingInfoId(), deviceCode, e);
         }
     }
 

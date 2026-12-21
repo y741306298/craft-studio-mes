@@ -1,19 +1,29 @@
 package com.mes.application.command.typesetting;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingPrintTaskService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
 import com.alibaba.fastjson2.JSON;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
+import org.apache.rocketmq.client.producer.SendResult;
+import org.apache.rocketmq.client.producer.SendStatus;
+import org.apache.rocketmq.common.message.MessageQueue;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.apache.rocketmq.spring.support.RocketMQHeaders;
+import org.slf4j.LoggerFactory;
 import org.springframework.messaging.Message;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -23,11 +33,72 @@ class PrintTaskNotificationTest {
     private final AppTypesettingService service = new AppTypesettingService();
     private final TypesettingPrintTaskService tasks = mock(TypesettingPrintTaskService.class);
     private final RocketMQTemplate mq = mock(RocketMQTemplate.class);
+    private final Logger logger = (Logger) LoggerFactory.getLogger(AppTypesettingService.class);
+    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
 
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(service, "typesettingPrintTaskService", tasks);
         ReflectionTestUtils.setField(service, "rocketMQTemplate", mq);
+        logs.start();
+        logger.addAppender(logs);
+    }
+
+    @AfterEach
+    void detachLogs() {
+        logger.detachAppender(logs);
+        logs.stop();
+    }
+
+    @Test
+    void logsBrokerReceiptWithoutTaskPayload() {
+        when(mq.syncSend(eq("typesetting_print_task"), any(Message.class))).thenReturn(receipt(SendStatus.SEND_OK));
+
+        service.savePrintTasksAndNotify(List.of(task("main", "printer-1")));
+
+        assertThat(logs.list).anySatisfy(event -> {
+            assertThat(event.getLevel()).isEqualTo(Level.INFO);
+            assertThat(event.getFormattedMessage()).contains("topic=typesetting_print_task", "taskId=id-main",
+                    "typesettingInfoId=main", "deviceCode=printer-1", "sendStatus=SEND_OK", "msgId=msg-1",
+                    "offsetMsgId=offset-1", "broker-a", "queueId=3", "queueOffset=42")
+                    .doesNotContain("main.json");
+        });
+    }
+
+    @Test
+    void reportsUnconfirmedSendsAndContinuesWithRemainingDevicesWithoutResending() {
+        when(mq.syncSend(eq("typesetting_print_task"), any(Message.class)))
+                .thenReturn(receipt(SendStatus.FLUSH_DISK_TIMEOUT), null, receipt(SendStatus.SEND_OK));
+
+        saveTask();
+
+        verify(mq, times(3)).syncSend(eq("typesetting_print_task"), any(Message.class));
+        assertThat(logs.list).filteredOn(event -> event.getLevel() == Level.ERROR)
+                .extracting(ILoggingEvent::getFormattedMessage)
+                .anySatisfy(line -> assertThat(line).contains("printer-1", "FLUSH_DISK_TIMEOUT", "msgId=msg-1"))
+                .anySatisfy(line -> assertThat(line).contains("cutter-1", "未返回发送结果"));
+        assertThat(logs.list).anySatisfy(event ->
+                assertThat(event.getFormattedMessage()).contains("cutter-2", "sendStatus=SEND_OK"));
+    }
+
+    @Test
+    void explainsSkippedNotifications() {
+        service.savePrintTasksAndNotify(List.of());
+        service.savePrintTasksAndNotify(List.of(task("empty"), task("blank", " ")));
+        ReflectionTestUtils.setField(service, "rocketMQTemplate", null);
+        service.savePrintTasksAndNotify(List.of(task("main", "printer-1")));
+
+        verifyNoInteractions(mq);
+        assertThat(logs.list).filteredOn(event -> event.getLevel() == Level.WARN)
+                .extracting(ILoggingEvent::getFormattedMessage)
+                .anySatisfy(line -> assertThat(line).contains("打印任务列表为空"))
+                .anySatisfy(line -> assertThat(line).contains("无目标设备", "taskId=id-empty"))
+                .anySatisfy(line -> assertThat(line).contains("设备编号为空", "taskId=id-blank"))
+                .anySatisfy(line -> assertThat(line).contains("RocketMQ 未配置", "typesettingInfoId=main"));
+    }
+
+    private SendResult receipt(SendStatus status) {
+        return new SendResult(status, "msg-1", "offset-1", new MessageQueue("typesetting_print_task", "broker-a", 3), 42);
     }
 
     @Test
