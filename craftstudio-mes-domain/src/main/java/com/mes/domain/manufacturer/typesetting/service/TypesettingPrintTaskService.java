@@ -61,10 +61,11 @@ public class TypesettingPrintTaskService {
                 ? findByTypesettingInfoIdAndCode(task.getTypesettingInfoId(), task.getTypesettingCode())
                 : findByTypesettingInfoId(task.getTypesettingInfoId());
         if (exist == null) {
-            typesettingPrintTaskRepository.add(task);
+            task.setId(typesettingPrintTaskRepository.add(task).getId());
             return;
         }
         task.setId(exist.getId());
+        task.setCreateTime(exist.getCreateTime());
         typesettingPrintTaskRepository.update(task);
     }
 }

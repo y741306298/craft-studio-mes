@@ -104,6 +104,9 @@ import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloud
 import com.piliofpala.craftstudio.shared.infra.cloud.storage.dto.ObjectStorageTempAuthConfig;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.rocketmq.spring.core.RocketMQTemplate;
+import org.apache.rocketmq.spring.support.RocketMQHeaders;
+import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -156,7 +159,7 @@ public class AppTypesettingService {
 
     private static final String LAYOUT_CONFIRM_CACHE_PREFIX = "layout:confirm:";
     private static final String TYPESETTING_OPERATION_LOCK_PREFIX = "typesetting:operation:lock:";
-    private static final String PRINT_TASK_CHANNEL = "typesetting_print_task";
+    private static final String PRINT_TASK_TOPIC = "typesetting_print_task";
     private static final String FORME_CALLBACK_LOCK_PREFIX = "typesetting:forme:callback:lock:";
     private static final List<TypesettingStatus> FORME_RETRY_STATUSES = List.of(
             TypesettingStatus.CONFIRM_IN_PROGRESS, TypesettingStatus.DISPATCH_IN_PROGRESS, TypesettingStatus.CONFIRMED);
@@ -230,6 +233,8 @@ public class AppTypesettingService {
     private AlgorithmCoreApiService algorithmCoreApiService;
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
+    @Autowired(required = false)
+    private RocketMQTemplate rocketMQTemplate;
     @Autowired
     private AliCloudAuthService aliCloudAuthService;
     @Autowired
@@ -4515,19 +4520,28 @@ public class AppTypesettingService {
     }
 
     void savePrintTasksAndNotify(List<TypesettingPrintTask> tasks) {
-        Set<String> deviceCodes = new LinkedHashSet<>();
-        for (TypesettingPrintTask task : tasks) {
-            typesettingPrintTaskService.saveOrUpdate(task);
-            if (task.getDeviceCode() != null) {
-                task.getDeviceCode().stream().filter(StringUtils::isNotBlank).forEach(deviceCodes::add);
-            }
+        tasks.forEach(typesettingPrintTaskService::saveOrUpdate);
+        if (rocketMQTemplate == null) {
+            log.warn("RocketMQ 未配置，打印任务已保存但未发送通知");
+            return;
         }
-        // 主任务和 PLT 任务全部保存后，逐台通知打印机和切割机。
-        for (String deviceCode : deviceCodes) {
-            try {
-                redisTemplate.convertAndSend(PRINT_TASK_CHANNEL, JSON.toJSONString(Map.of("id", deviceCode)));
-            } catch (RuntimeException e) {
-                log.warn("打印任务已保存，Redis 通知失败，deviceCode={}", deviceCode, e);
+        // 同一设备可能同时接收主任务和 PLT 任务，仅在单个任务内去重。
+        for (TypesettingPrintTask task : tasks) {
+            if (task.getDeviceCode() == null) {
+                continue;
+            }
+            for (String deviceCode : new LinkedHashSet<>(task.getDeviceCode())) {
+                if (StringUtils.isBlank(deviceCode)) {
+                    continue;
+                }
+                try {
+                    var message = MessageBuilder.withPayload(JSON.toJSONString(task))
+                            .setHeader(RocketMQHeaders.KEYS, PRINT_TASK_TOPIC + ":" + deviceCode)
+                            .build();
+                    rocketMQTemplate.syncSend(PRINT_TASK_TOPIC, message);
+                } catch (RuntimeException e) {
+                    log.warn("打印任务已保存，RocketMQ 通知失败，taskId={}, deviceCode={}", task.getId(), deviceCode, e);
+                }
             }
         }
     }
