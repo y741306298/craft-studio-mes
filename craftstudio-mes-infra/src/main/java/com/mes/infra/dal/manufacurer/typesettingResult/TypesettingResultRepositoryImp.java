@@ -3,8 +3,10 @@ package com.mes.infra.dal.manufacurer.typesettingResult;
 import com.mongodb.ReadPreference;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.infra.base.BasePO;
 import com.mes.infra.base.BaseRepositoryImp;
 import com.mes.infra.dal.graphics.GraphicsWorkflowRepository;
@@ -147,6 +149,18 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
                 .withReadPreference(ReadPreference.primary());
         query.fields().include("_id", "orderId", "typesettingId", "parcelNumber", "boardType", "boardParcel");
         return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
+    }
+
+    @Override
+    public void assignSingleRemainderPacking(String manufacturerMetaId, String id, BoardParcel parcel, BackFold fold) {
+        Query query = new SoftDeleteQuery(Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId)
+                .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
+                .and("boardType").is(TypesettingResult.REMAINDER_BOARD).and("singleBoard").is(true)
+                .and("boardParcel").is(null));
+        Update update = new Update().set("boardParcel", parcel).set("backFold", fold).set("updateTime", new Date());
+        if (mongoTemplate.updateFirst(query, update, poClass()).getMatchedCount() != 1) {
+            throw new IllegalStateException("待拼单板残版的状态或装箱方案已变化，请重试：" + id);
+        }
     }
 
     @Override

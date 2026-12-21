@@ -4051,6 +4051,8 @@ public class AppTypesettingService {
         element.setHeight(input.getHeightMm());
         result.setElement(element);
 
+        typesettingResultService.packPendingSingles(sources,
+                () -> packagingBoxService.findActiveByHeight(manufacturerMetaId, BoardPacking.SINGLE_BOX_HEIGHT_MM));
         List<TypesettingSourceCell> cells = new ArrayList<>(sources.size());
         List<GangedFormeSection> sections = new ArrayList<>(sources.size());
         for (int i = 0; i < sources.size(); i++) {
@@ -5711,7 +5713,8 @@ public class AppTypesettingService {
                             () -> typesettingSequencePoolService.nextSequence(
                                     manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER),
                             parcel -> packagingBoxService.requireIdBySize(manufacturerMetaId,
-                                    parcel.lengthMm(), parcel.widthMm(), parcel.heightMm()));
+                                    parcel.lengthMm(), parcel.widthMm(), parcel.heightMm()),
+                            () -> packagingBoxService.findActiveByHeight(manufacturerMetaId, BoardPacking.SINGLE_BOX_HEIGHT_MM));
                     savingAutoLayoutBatch = true;
                     persistAutoLayoutBoards(typesettingInfos, autoLayoutBoards);
                 }

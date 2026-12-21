@@ -3,6 +3,7 @@ package com.mes.application.command.typesetting;
 import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachining;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningItem;
+import com.mes.domain.delivery.packagingBox.entity.PackagingBox;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
@@ -121,7 +122,7 @@ class BoardPackingTest {
         var retry = full(1200, 2400, 11);
         retry.add(remainder(1200, "700"));
         NormalizedBoardPacking.assign(retry, List.of(tail, boards.get(3)), () -> fail("重试不应重新领号"),
-                p -> "id-" + p.heightMm());
+                p -> "id-" + p.heightMm(), () -> fail());
         assertEquals(1, retry.getFirst().getParcelNumber());
         assertEquals(2, retry.getLast().getParcelNumber());
         assertEquals("id-30", retry.getLast().getBoardParcel().packagingBoxId());
@@ -145,7 +146,7 @@ class BoardPackingTest {
         var boards = full(1000, 1600, 1);
         boards.add(remainder(1200, "500"));
         assertThrows(IllegalArgumentException.class, () -> NormalizedBoardPacking.assign(
-                boards, List.of(), () -> fail(), p -> fail()));
+                boards, List.of(), () -> fail(), p -> fail(), () -> fail()));
         boards.set(1, full(1000, 1800, 1).getFirst());
         assertThrows(IllegalArgumentException.class, () -> pack(boards));
         assertThrows(IllegalArgumentException.class, () -> pack(full(1100, 1600, 2)));
@@ -157,6 +158,7 @@ class BoardPackingTest {
         assertEquals(List.of(new BigDecimal("798.333333"), new BigDecimal("803.333333"),
                 new BigDecimal("1601.666667")), THREE.slotOffsetsMm(BigDecimal.valueOf(2400)));
         var board = full(1200, 2400, 1).getFirst();
+        board.setSingleBoard(true);
         pack(List.of(board));
         var slots = NormalizedBackSlot.full(new GlobalMachining(), board, Map.of());
         assertEquals("SP12", slots.getItems().getFirst().getKnife());
@@ -214,9 +216,98 @@ class BoardPackingTest {
     }
 
     @Test
-    void remainderOnlyStillGetsItsNumberAtGangingTime() {
+    void singleRemainderChoosesSmallestBoxBeforeDirectionAndReusesParcelNumber() {
+        var small = box("small", 400, 1000, 20);
+        var large = box("large", 400, 1200, 20);
+        var boxes = List.of(large, small, box("too-narrow", 297, 1000, 20), box("too-high", 300, 800, 25));
+        var wide = single(1200, "800");
+        NormalizedBoardPacking.assign(List.of(wide), List.of(), () -> 37, p -> fail(), () -> boxes);
+        assertEquals(new BoardParcel(1, 1, 400, 1000, 20, 0, 1, "small"), wide.getBoardParcel());
+        assertEquals(FOUR_VERTICAL, wide.getBackFold());
+        assertEquals(37, wide.getParcelNumber());
+
+        var tall = single(1000, "1200");
+        NormalizedBoardPacking.assign(List.of(tall), List.of(), () -> 38, p -> fail(), () -> boxes);
+        assertEquals(FOUR, tall.getBackFold());
+        assertEquals(wide.getBoardParcel(), tall.getBoardParcel());
+
+        var retry = single(1200, "800");
+        NormalizedBoardPacking.assign(List.of(retry), List.of(wide), () -> fail("重复领号"), p -> fail(), () -> boxes);
+        assertEquals(wide.getParcelNumber(), retry.getParcelNumber());
+        assertEquals(wide.getBoardParcel(), retry.getBoardParcel());
+        assertEquals(wide.getBackFold(), retry.getBackFold());
+    }
+
+    @Test
+    void sameBoxPrefersVerticalAndGangedSp12FollowsEachSourceCanvas() {
+        var vertical = single(1000, "800.003");
+        var horizontal = single(1000, "1200.001");
+        var boxes = List.of(box("box", 400, 1000, 20));
+        NormalizedBoardPacking.assign(List.of(vertical), List.of(), () -> 1, p -> fail(), () -> boxes);
+        NormalizedBoardPacking.assign(List.of(horizontal), List.of(), () -> 2, p -> fail(), () -> boxes);
+        assertEquals(FOUR_VERTICAL, vertical.getBackFold());
+        assertEquals(FOUR, horizontal.getBackFold());
+        var sections = List.of(
+                new GangedFormeSection(horizontal.getId(), "a", BigDecimal.ZERO, BigDecimal.valueOf(1190),
+                        "order-a", 2, "1/1", horizontal.getBoardParcel()),
+                new GangedFormeSection(vertical.getId(), "b", new BigDecimal("1200.001"), BigDecimal.valueOf(790),
+                        "order-b", 1, "1/1", vertical.getBoardParcel()));
+        var items = NormalizedBackSlot.ganged(new GlobalMachining(), sections,
+                List.of(vertical, horizontal), Map.of()).getItems();
+        assertEquals(1, items.size());
+        assertEquals("SP12", items.getFirst().getKnife());
+        var lines = items.getFirst().getParams().getFirst().getLines();
+        assertEquals(8, lines.size());
+        assertEquals(List.of(297.50025, 595.0005, 605.0005, 902.50075),
+                lines.subList(0, 4).stream().map(l -> l.getStart().getY().doubleValue()).toList());
+        for (var line : lines.subList(0, 4)) {
+            assertEquals(BigDecimal.ZERO, line.getStart().getX());
+            assertEquals(BigDecimal.valueOf(1000), line.getEnd().getX());
+            assertEquals(line.getStart().getY(), line.getEnd().getY());
+        }
+        assertEquals(List.of(247.5, 495.0, 505.0, 752.5),
+                lines.subList(4, 8).stream().map(l -> l.getStart().getX().doubleValue()).toList());
+        for (var line : lines.subList(4, 8)) {
+            assertEquals(line.getStart().getX(), line.getEnd().getX());
+            assertEquals(new BigDecimal("1200.001"), line.getStart().getY());
+            assertEquals(new BigDecimal("2000.004"), line.getEnd().getY());
+        }
+    }
+
+    @Test
+    void singleRequiresOneValidFourLayerBoxBeforeIssuingANumber() {
+        var board = single(1200, "800.001");
+        for (var boxes : List.of(
+                List.of(box("short", 298, 800, 20), box("over-limit", 781, 1200, 20)),
+                List.of(box("one", 400, 1000, 20), box("two", 400, 1000, 20)))) {
+            assertThrows(IllegalArgumentException.class, () -> NormalizedBoardPacking.assign(
+                    List.of(board), List.of(), () -> fail("不能提前领号"), p -> fail(), () -> boxes));
+            assertNull(board.getBoardParcel());
+            assertNull(board.getParcelNumber());
+            assertNull(board.getBackFold());
+        }
+    }
+
+    private TypesettingResultInfo single(int width, String height) {
+        var board = remainder(width, height);
+        board.setSingleBoard(true);
+        board.setTemplateCode("1/1");
+        return board;
+    }
+
+    private PackagingBox box(String id, int length, int width, int height) {
+        var box = new PackagingBox();
+        box.setId(id);
+        box.setBoxLength(BigDecimal.valueOf(length));
+        box.setBoxWidth(BigDecimal.valueOf(width));
+        box.setHeight(BigDecimal.valueOf(height));
+        return box;
+    }
+
+    @Test
+    void unflaggedRemainderStillGetsItsNumberAtGangingTime() {
         var board = remainder(1000, "1400");
-        NormalizedBoardPacking.assign(List.of(board), List.of(), () -> fail(), p -> fail());
+        NormalizedBoardPacking.assign(List.of(board), List.of(), () -> fail(), p -> fail(), () -> fail());
         assertEquals(NONE, board.getBackFold());
         assertNull(board.getBoardParcel());
         assertNull(board.getParcelNumber());
@@ -229,7 +320,7 @@ class BoardPackingTest {
                 boards, List.of(), () -> fail("不能提前领号"), p -> {
                     if (p.heightMm() == 30) throw new IllegalArgumentException("未配置包装箱");
                     return "large";
-                }));
+                }, () -> fail()));
         assertTrue(boards.stream().allMatch(b -> b.getBoardParcel() == null && b.getParcelNumber() == null));
     }
 
@@ -239,7 +330,7 @@ class BoardPackingTest {
         NormalizedBoardPacking.assign(boards, List.of(), sequence::incrementAndGet, parcel -> {
             assertTrue(lookedUp.add(parcel.heightMm()), "同一规格应只查询一次");
             return "id-" + parcel.heightMm();
-        });
+        }, () -> fail("含满版的批次应精确匹配箱规"));
         var grouped = boards.stream().collect(Collectors.groupingBy(TypesettingResultInfo::getParcelNumber));
         var sizes = new HashSet<Integer>();
         var result = new ArrayList<BoardParcel>();

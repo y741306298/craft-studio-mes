@@ -129,15 +129,22 @@ final class NormalizedBackSlot {
             return;
         }
         var element = board.getElement();
-        if (element == null || element.getWidth() == null || element.getWidth().signum() <= 0) {
+        if (element == null || element.getWidth() == null || element.getWidth().signum() <= 0
+                || element.getHeight() == null || element.getHeight().signum() <= 0) {
             throw new IllegalArgumentException("开背缺少有效的原板尺寸：" + board.getId());
         }
-        for (BigDecimal offset : fold.slotOffsetsMm(element.getHeight())) {
-            // compbus 同宽纵向拼版，原板 x 不变。分组图形高度可能不含留白，不能替代原板高度。
-            BigDecimal y = topMm.add(offset);
+        boolean vertical = fold == BackFold.FOUR_VERTICAL;
+        for (BigDecimal offset : fold.slotOffsetsMm(vertical ? element.getWidth() : element.getHeight())) {
+            // 按来源板画布计算，分组的图形高度可能不含留白。纵向拼版只平移 y。
             Line line = new Line();
-            line.setStart(point(BigDecimal.ZERO, y));
-            line.setEnd(point(element.getWidth(), y));
+            if (vertical) {
+                line.setStart(point(offset, topMm));
+                line.setEnd(point(offset, topMm.add(element.getHeight())));
+            } else {
+                BigDecimal y = topMm.add(offset);
+                line.setStart(point(BigDecimal.ZERO, y));
+                line.setEnd(point(element.getWidth(), y));
+            }
             lines.add(line);
         }
     }

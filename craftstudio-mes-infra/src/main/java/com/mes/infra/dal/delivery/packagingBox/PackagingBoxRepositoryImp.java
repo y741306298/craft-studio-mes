@@ -51,6 +51,14 @@ public class PackagingBoxRepositoryImp extends BaseRepositoryImp<PackagingBox, P
         return mongoTemplate.find(query, poClass()).stream().map(PackagingBoxPo::getId).toList();
     }
 
+    @Override
+    public List<PackagingBox> findActiveByHeight(String manufacturerId, int heightMm) {
+        SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("manufacturerId").is(manufacturerId)
+                .and("height").regex(mmPattern(heightMm)));
+        query.fields().include("_id", "boxLength", "boxWidth", "height");
+        return mongoTemplate.find(query, poClass()).stream().map(PackagingBoxPo::toDO).toList();
+    }
+
     private static String mmPattern(int mm) {
         // PO 按字符串保存 BigDecimal，兼容接口录入的 600.0 和脚本写入的 600。
         return "^" + mm + "(?:\\.0+)?$";

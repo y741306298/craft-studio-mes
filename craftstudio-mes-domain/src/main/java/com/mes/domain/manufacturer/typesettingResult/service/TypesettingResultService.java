@@ -1,5 +1,6 @@
 package com.mes.domain.manufacturer.typesettingResult.service;
 
+import com.mes.domain.delivery.packagingBox.entity.PackagingBox;
 import com.mes.domain.manufacturer.printingPlate.entity.PrintingPlate;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
@@ -25,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Service
@@ -121,6 +123,26 @@ public class TypesettingResultService {
             }
         }
         return positions;
+    }
+
+    /** 旧单板残版可能已有 NONE/TWO 折法，但尚未选箱。制版重读来源时也必须沿用此次方案。 */
+    public void packPendingSingles(List<TypesettingResultInfo> sources, Supplier<List<PackagingBox>> availableBoxes) {
+        var missing = sources.stream().filter(source -> Boolean.TRUE.equals(source.getSingleBoard())
+                && TypesettingResult.REMAINDER_BOARD.equals(source.getBoardType()) && source.getBoardParcel() == null
+                && (StringUtils.isBlank(source.getTemplateCode()) || "1/1".equals(source.getTemplateCode()))).toList();
+        if (missing.isEmpty()) {
+            return;
+        }
+        var boxes = availableBoxes.get();
+        var plans = missing.stream().map(source -> BoardPacking.planSingleRemainder(source, boxes)).toList();
+        for (var plan : plans) {
+            var item = plan.items().getFirst();
+            var source = item.board();
+            resultRepository.assignSingleRemainderPacking(source.getManufacturerMetaId(), source.getId(),
+                    plan.parcel(), item.fold());
+            source.setBoardParcel(plan.parcel());
+            source.setBackFold(item.fold());
+        }
     }
 
     public int resolveGangingParcelNumber(TypesettingResultInfo source, IntSupplier nextParcelNumber) {

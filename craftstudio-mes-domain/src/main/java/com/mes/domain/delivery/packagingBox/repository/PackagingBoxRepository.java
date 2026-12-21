@@ -14,6 +14,8 @@ public interface PackagingBoxRepository {
 
     List<String> findActiveIdsBySize(String manufacturerId, int lengthMm, int widthMm, int heightMm);
 
+    List<PackagingBox> findActiveByHeight(String manufacturerId, int heightMm);
+
     boolean updateActive(PackagingBox box, PackagingBox existing);
 
     boolean deleteActive(String id);

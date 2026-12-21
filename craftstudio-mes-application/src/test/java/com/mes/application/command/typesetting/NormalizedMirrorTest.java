@@ -32,7 +32,7 @@ import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.RedisTemplate;
 import tools.jackson.databind.json.JsonMapper;
@@ -117,9 +117,9 @@ class NormalizedMirrorTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @CsvSource({"false,NONE", "true,NONE", "true,FOUR_VERTICAL"})
     @SuppressWarnings("unchecked")
-    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged) {
+    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged, BackFold fold) {
         var service = new AppTypesettingService();
         var results = mock(TypesettingResultService.class);
         var layouts = mock(TypesettingService.class);
@@ -159,16 +159,25 @@ class NormalizedMirrorTest {
         var sourceCell = cell("part");
         sourceCell.setSourceType("PRODUCTION_PIECE");
         if (ganged) {
+            var firstSource = board("s1");
+            var second = board("s2");
+            second.setTypesettingCells(List.of(sourceCell));
+            second.setBoardType(TypesettingResult.REMAINDER_BOARD);
+            second.setBackFold(fold);
+            second.setSingleBoard(fold == BackFold.FOUR_VERTICAL);
+            second.getElement().setWidth(BigDecimal.valueOf(1200));
+            second.getElement().setHeight(BigDecimal.valueOf(800));
+            firstSource.getElement().setWidth(second.getElement().getWidth());
+            front.getElement().setWidth(second.getElement().getWidth());
+            front.getElement().setHeight(BigDecimal.valueOf(810));
             var sections = List.of(
                     new GangedFormeSection("s1", "g1", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, "1/1"),
-                    new GangedFormeSection("s2", "g2", BigDecimal.TEN, BigDecimal.TEN, "o2", 2, "1/1"));
+                    new GangedFormeSection("s2", "g2", BigDecimal.TEN, second.getElement().getHeight(), "o2", 2, "1/1"));
             front.setGangedSections(sections);
             front.setMirrorSections(sections);
             front.setTypesettingCells(List.of(cell("s1"), cell("s2")));
-            var second = board("s2");
-            second.setTypesettingCells(List.of(sourceCell));
             when(results.findGangingSourceInfos("factory", List.of("s1", "s2")))
-                    .thenReturn(List.of(board("s1"), second));
+                    .thenReturn(List.of(firstSource, second));
             generated.setMarks(List.of(label, label));
             when(builder.buildGanged(any(), any(), any())).thenReturn(generated);
         } else {
@@ -195,10 +204,19 @@ class NormalizedMirrorTest {
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
             var items = forme.at("/machiningManifest/globalMachining/items");
-            assertEquals(1, items.size());
-            assertEquals("SLOT", items.at("/0/machiningType").asString());
-            assertEquals("SP21", items.at("/0/knife").asString());
-            var param = items.at("/0/params/0");
+            assertEquals(fold == BackFold.NONE ? 1 : 2, items.size());
+            if (fold == BackFold.FOUR_VERTICAL) {
+                assertEquals("SP12", items.at("/0/knife").asString());
+                var lines = items.at("/0/params/0/lines");
+                assertEquals(4, lines.size());
+                assertEquals(297.5, lines.at("/0/start/x").doubleValue());
+                assertEquals(10, lines.at("/0/start/y").intValue());
+                assertEquals(810, lines.at("/0/end/y").intValue());
+            }
+            var procedure = items.get(items.size() - 1);
+            assertEquals("SLOT", procedure.path("machiningType").asString());
+            assertEquals("SP21", procedure.path("knife").asString());
+            var param = procedure.at("/params/0");
             assertEquals("LINES", param.path("type").asString());
             assertFalse(param.has("processParamMetaSnapshot"));
             assertEquals(2, param.path("lines").size());
@@ -216,7 +234,8 @@ class NormalizedMirrorTest {
         service.generateNormalizedForme("a");
         verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
         assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
-        assertEquals(1, requests.getValue().getForme().getMachiningManifest().globalMachining().getItems().size());
+        assertEquals(fold == BackFold.NONE ? 1 : 2,
+                requests.getValue().getForme().getMachiningManifest().globalMachining().getItems().size());
         verify(pieces, times(3)).findByIds(Set.of("part"));
         var response = new FormeGenerationResponse();
         response.setId(requests.getValue().getCallbackConfig().getCallbackCustomValue().getId());

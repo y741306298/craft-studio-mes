@@ -1,5 +1,6 @@
 package com.mes.domain.manufacturer.typesettingResult.service;
 
+import com.mes.domain.delivery.packagingBox.entity.PackagingBox;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
@@ -7,6 +8,7 @@ import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.FULL_BOARD;
@@ -14,9 +16,10 @@ import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingRe
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
 import static com.mes.domain.manufacturer.typesettingResult.enums.BackFold.THICKNESS_MM;
 
-/** 同一订单只有一种满版。折法优先，其次箱数，再优先装满前箱。 */
+/** 单板残版按四折后的尺寸选箱。含满版时折法优先，其次箱数，再优先装满前箱。 */
 public final class BoardPacking {
     public static final List<Integer> WIDTHS_MM = List.of(1200, 1000);
+    public static final int SINGLE_BOX_HEIGHT_MM = BackFold.FOUR.layers() * THICKNESS_MM;
     private static final int MAX_SUM_MM = 2000;
     private static final int BOX_LENGTH_STEP_MM = 5;
 
@@ -27,6 +30,63 @@ public final class BoardPacking {
     }
 
     public record Box(BoardParcel parcel, List<Item> items) {
+    }
+
+    private static final Comparator<BoardParcel> BY_BASE_SIZE = Comparator
+            .comparingInt((BoardParcel p) -> p.lengthMm() * p.widthMm())
+            .thenComparingInt(BoardParcel::lengthMm).thenComparingInt(BoardParcel::widthMm);
+
+    /** 单板残版独占一箱。按箱底面积选箱，同一箱能装下两种折法时优先竖线。 */
+    public static Box planSingleRemainder(TypesettingResultInfo board, List<PackagingBox> boxes) {
+        var size = board.getElement();
+        if (size == null || size.getWidth() == null || size.getWidth().signum() <= 0
+                || size.getHeight() == null || size.getHeight().signum() <= 0) {
+            throw new IllegalArgumentException("单板残版缺少有效的原板尺寸：" + board.getId());
+        }
+        BigDecimal width = size.getWidth();
+        BigDecimal height = size.getHeight();
+        List<Box> choices = new ArrayList<>();
+        for (var box : boxes) {
+            if (box.getHeight() == null || box.getHeight().compareTo(BigDecimal.valueOf(SINGLE_BOX_HEIGHT_MM)) != 0
+                    || !wholeMm(box.getBoxLength()) || !wholeMm(box.getBoxWidth())
+                    || box.getBoxLength().add(box.getBoxWidth()).add(box.getHeight()).compareTo(BigDecimal.valueOf(MAX_SUM_MM)) > 0) {
+                continue;
+            }
+            int boxLength = box.getBoxLength().intValueExact();
+            int boxWidth = box.getBoxWidth().intValueExact();
+            boolean vertical = fitsFour(width, height, boxLength, boxWidth);
+            boolean horizontal = fitsFour(height, width, boxLength, boxWidth);
+            if (vertical || horizontal) {
+                var parcel = new BoardParcel(1, 1, boxLength, boxWidth, SINGLE_BOX_HEIGHT_MM, 0, 1, box.getId());
+                var item = new Item(board, vertical ? BackFold.FOUR_VERTICAL : BackFold.FOUR);
+                choices.add(new Box(parcel, List.of(item)));
+            }
+        }
+        if (choices.isEmpty()) {
+            throw new IllegalArgumentException("单板残版 " + width + " × " + height
+                    + " mm 横竖四折后均无可用的 " + SINGLE_BOX_HEIGHT_MM + " mm 高包装箱：" + board.getId());
+        }
+        choices.sort(Comparator.comparing(Box::parcel, BY_BASE_SIZE));
+        var chosen = choices.getFirst();
+        var parcel = chosen.parcel();
+        if (choices.size() > 1 && BY_BASE_SIZE.compare(parcel, choices.get(1).parcel()) == 0) {
+            throw new IllegalArgumentException("存在多个同规格包装箱：" + parcel.lengthMm() + " × "
+                    + parcel.widthMm() + " × " + parcel.heightMm() + " mm");
+        }
+        return chosen;
+    }
+
+    private static boolean wholeMm(BigDecimal dimension) {
+        return dimension != null && dimension.signum() > 0 && dimension.stripTrailingZeros().scale() <= 0;
+    }
+
+    private static boolean fitsFour(BigDecimal span, BigDecimal other, int length, int width) {
+        if (span.compareTo(BigDecimal.valueOf(2 * THICKNESS_MM)) <= 0) {
+            return false;
+        }
+        int folded = BackFold.FOUR.foldedLengthMm(span);
+        return (folded <= length && other.compareTo(BigDecimal.valueOf(width)) <= 0)
+                || (folded <= width && other.compareTo(BigDecimal.valueOf(length)) <= 0);
     }
 
     /** 按实际回调中的来源板逐张计数。规划成功前不修改来源记录，也不领取包裹号。 */
@@ -85,7 +145,7 @@ public final class BoardPacking {
     }
 
     private static BackFold fit(BigDecimal height, BackFold minimum, int maxLength) {
-        for (BackFold fold : BackFold.values()) {
+        for (BackFold fold : List.of(BackFold.NONE, BackFold.TWO, BackFold.THREE, BackFold.FOUR)) {
             if (fold.layers() >= minimum.layers() && fold.foldedLengthMm(height) <= maxLength) {
                 return fold;
             }

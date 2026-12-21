@@ -50,6 +50,13 @@ public class PackagingBoxService {
         return ids.getFirst();
     }
 
+    public List<PackagingBox> findActiveByHeight(String manufacturerId, int heightMm) {
+        if (manufacturerId == null || manufacturerId.isBlank() || heightMm <= 0) {
+            throw new IllegalArgumentException("匹配包装箱需要制造商 ID 和有效的箱高");
+        }
+        return repository.findActiveByHeight(manufacturerId, heightMm);
+    }
+
     public void update(PackagingBox box) {
         validate(box);
         PackagingBox existing = findById(box.getId());

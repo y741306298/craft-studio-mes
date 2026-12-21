@@ -4,9 +4,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.List;
 
-/** 自动排版的折叠方案，开背位置以来源板上边缘为原点，单位为 mm。 */
+/** 横线从原板上缘量起，FOUR_VERTICAL 的竖线从左缘量起，单位为 mm。 */
 public enum BackFold {
-    NONE(1), TWO(2), THREE(3), FOUR(4);
+    NONE(1), TWO(2), THREE(3), FOUR(4), FOUR_VERTICAL(4);
 
     public static final int THICKNESS_MM = 5;
     private static final BigDecimal DEPTH = BigDecimal.valueOf(THICKNESS_MM);
@@ -21,16 +21,16 @@ public enum BackFold {
     }
 
     /** 只有装箱时才向上取整，开背坐标仍按原始精度计算。 */
-    public int foldedLengthMm(BigDecimal height) {
-        return usableHeight(height).divide(BigDecimal.valueOf(layers), 0, RoundingMode.CEILING).intValueExact();
+    public int foldedLengthMm(BigDecimal span) {
+        return usableLength(span).divide(BigDecimal.valueOf(layers), 0, RoundingMode.CEILING).intValueExact();
     }
 
-    private BigDecimal usableHeight(BigDecimal height) {
+    private BigDecimal usableLength(BigDecimal span) {
         int allowance = Math.max(0, layers - 2) * THICKNESS_MM;
-        if (height == null || height.compareTo(BigDecimal.valueOf(allowance)) <= 0) {
-            throw new IllegalArgumentException("原板高度不足以折叠：" + height + "，折法：" + this);
+        if (span == null || span.compareTo(BigDecimal.valueOf(allowance)) <= 0) {
+            throw new IllegalArgumentException("原板尺寸不足以折叠：" + span + "，折法：" + this);
         }
-        return height.subtract(BigDecimal.valueOf(allowance));
+        return span.subtract(BigDecimal.valueOf(allowance));
     }
 
     private record Rule(int maxHeightMm, BackFold full, BackFold remainder) {
@@ -64,17 +64,17 @@ public enum BackFold {
         throw new IllegalArgumentException("多张排版的残版高度超出开背规则：" + height);
     }
 
-    public List<BigDecimal> slotOffsetsMm(BigDecimal height) {
+    public List<BigDecimal> slotOffsetsMm(BigDecimal span) {
         if (this == NONE) {
             return List.of();
         }
-        BigDecimal usable = usableHeight(height);
+        BigDecimal usable = usableLength(span);
         if (this == TWO) {
             return List.of(usable.divide(BigDecimal.TWO));
         }
         if (this == THREE) {
             BigDecimal first = usable.divide(BigDecimal.valueOf(3), 6, RoundingMode.HALF_UP);
-            return List.of(first, first.add(DEPTH), height.subtract(first));
+            return List.of(first, first.add(DEPTH), span.subtract(first));
         }
         BigDecimal first = usable.divide(BigDecimal.valueOf(4));
         BigDecimal second = first.multiply(BigDecimal.TWO);

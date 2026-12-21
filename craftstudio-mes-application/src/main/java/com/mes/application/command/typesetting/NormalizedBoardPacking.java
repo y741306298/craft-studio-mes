@@ -1,5 +1,6 @@
 package com.mes.application.command.typesetting;
 
+import com.mes.domain.delivery.packagingBox.entity.PackagingBox;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
@@ -13,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
 
@@ -21,23 +23,30 @@ final class NormalizedBoardPacking {
     }
 
     static void assign(List<TypesettingResultInfo> boards, List<? extends TypesettingInfo> existing,
-                       IntSupplier nextParcelNumber, Function<BoardParcel, String> resolveBoxId) {
-        if (boards.stream().allMatch(b -> REMAINDER_BOARD.equals(b.getBoardType()))) {
-            // 纯残版没有满版作为箱底规格，保留原来的开背规则和拼版时领号流程。
+                       IntSupplier nextParcelNumber, Function<BoardParcel, String> resolveBoxId,
+                       Supplier<List<PackagingBox>> singleBoxes) {
+        List<BoardPacking.Box> boxes;
+        if (boards.size() == 1 && Boolean.TRUE.equals(boards.getFirst().getSingleBoard())
+                && REMAINDER_BOARD.equals(boards.getFirst().getBoardType())) {
+            boxes = List.of(BoardPacking.planSingleRemainder(boards.getFirst(), singleBoxes.get()));
+        } else if (boards.stream().allMatch(b -> REMAINDER_BOARD.equals(b.getBoardType()))) {
+            // 其他纯残版仍在拼版时领号。
             for (var board : boards) {
                 board.setBackFold(BackFold.forRemainder(board.getElement().getHeight(), boards.size() == 1));
                 board.setBoardParcel(null);
                 board.setParcelNumber(null);
             }
             return;
+        } else {
+            boxes = BoardPacking.plan(boards);
         }
 
-        var boxes = BoardPacking.plan(boards);
         // 同批箱长、箱宽固定。先查齐最多两种箱高，再领号，避免缺少箱规时留下半批结果。
         Map<Integer, String> idsByHeight = new HashMap<>();
         for (var box : boxes) {
             var parcel = box.parcel();
-            idsByHeight.computeIfAbsent(parcel.heightMm(), height -> resolveBoxId.apply(parcel));
+            idsByHeight.computeIfAbsent(parcel.heightMm(), height -> parcel.packagingBoxId() != null
+                    ? parcel.packagingBoxId() : resolveBoxId.apply(parcel));
         }
         // 回调中断时，部分副版可能已保存。按箱序复用已领取的包裹号，不能整批共用第一个号。
         Map<Integer, Integer> numbers = new HashMap<>();

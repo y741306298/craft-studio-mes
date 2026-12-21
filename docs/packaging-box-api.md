@@ -78,7 +78,7 @@
 
 编码按上表顺序递增，箱名为“标准规格1号”至“标准规格146号”。脚本预查全局编码及本厂在用尺寸冲突，发现冲突时停止，不覆盖或恢复已有数据。重复执行会跳过相同配置并保留已有 ID。
 
-算法按订单制造商 `manufacturerId` 和 `boxLength`、`boxWidth`、`height` 三个尺寸精确匹配未删除记录。匹配依据不含编码，结果的 `boardParcel.packagingBoxId` 为该记录的 ID。其他制造商需使用未占用的编码配置其自身箱规。
+含满版的订单按制造商 `manufacturerId` 和 `boxLength`、`boxWidth`、`height` 三个尺寸精确匹配未删除记录。[单板残版](forme-generation-request-format.md#单板残版与其他纯残版)在本厂未删除的 20 mm 高箱规中，选能容纳四折后板材且箱底面积最小的箱子，同箱优先竖折。匹配依据不含编码，结果的 `boardParcel.packagingBoxId` 为该记录的 ID。其他制造商需使用未占用的编码配置其自身箱规。
 
 ## 分页列表
 

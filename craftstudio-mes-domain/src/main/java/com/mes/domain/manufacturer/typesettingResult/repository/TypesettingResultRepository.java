@@ -2,6 +2,8 @@ package com.mes.domain.manufacturer.typesettingResult.repository;
 
 import com.mes.domain.base.repository.BaseRepository;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 
 import java.util.Collection;
 import java.util.Date;
@@ -32,6 +34,8 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
                                               Collection<Integer> parcelNumbers);
 
     int assignParcelNumberIfMissing(String manufacturerMetaId, String id, int parcelNumber);
+
+    void assignSingleRemainderPacking(String manufacturerMetaId, String id, BoardParcel parcel, BackFold fold);
 
     boolean reserveConfirmation(String id, String manufacturerMetaId, String previousStatus, String workflowId);
 
