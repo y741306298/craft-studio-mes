@@ -45,6 +45,36 @@ class GraphicsWorkflowRepositoryTest {
         assertEquals(3, pieces.findById("part").getProcedureFlow().getNodes().getLast().getPieceQuantity());
     }
 
+    @Test void finishedLayoutsReadsOnlyRequestedTerminalLayoutReceiptsWithoutRequestBodies() {
+        var ids = Set.of("one", "two", "other", "unknown");
+        repository.prepareLayout("one", "factory", "TO_LAYOUT", "batch", "{}", "key1", "LAYOUT-1");
+        repository.prepareLayout("two", "factory", "RESULT_TO_LAYOUT", "batch", "{}", "key2", "LAYOUT-2");
+        repository.publishConfirmation("one");
+        repository.publishConfirmation("two");
+        repository.claim("owner", Set.of("TO_LAYOUT"), 10_000);
+        assertTrue(repository.finishedLayouts(ids).isEmpty());
+        assertTrue(repository.beginLayoutSubmission("one", "owner"));
+        repository.finish("one", "owner", "receipt", null);
+        repository.claim("owner", Set.of("RESULT_TO_LAYOUT"), 10_000);
+        repository.markUncertain("two", "owner", "timeout");
+        repository.insert("other", "factory", "CONFIRM_LAYOUT", "layout", "{}", "key3");
+        repository.claim("owner", Set.of("CONFIRM_LAYOUT"), 10_000);
+        repository.finish("other", "owner", "unrelated", null);
+
+        var jobs = repository.finishedLayouts(ids);
+        assertEquals(2, jobs.size());
+        var first = jobs.stream().filter(job -> job.id().equals("one")).findFirst().orElseThrow();
+        assertEquals("factory", first.manufacturerMetaId());
+        assertEquals("LAYOUT-1", first.layoutId());
+        assertEquals("SUCCEEDED", first.status());
+        assertEquals("receipt", first.result());
+        assertTrue(first.submitting());
+        assertNull(first.payload());
+        var second = repository.finishedLayouts(Set.of("two")).getFirst();
+        assertEquals("RECOVERY_REQUIRED", second.status());
+        assertEquals("timeout", second.error());
+    }
+
     @Test void layoutIsNotClaimedUntilReservedAndCannotBeRolledBackAfterHandoff() {
         var job = repository.prepareLayout("job", "factory", "TO_LAYOUT", "batch", "{}", "key", "LAYOUT-X");
         var lane = Set.of("TO_LAYOUT", "RESULT_TO_LAYOUT");

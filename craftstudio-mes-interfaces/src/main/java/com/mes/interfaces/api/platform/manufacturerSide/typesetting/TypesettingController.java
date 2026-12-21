@@ -29,6 +29,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -45,6 +47,9 @@ public class TypesettingController {
 
     @Autowired
     private AppTypesettingService appTypesettingService;
+
+    @Autowired
+    private LayoutSubmissionResponses layoutResponses;
 
     @Autowired
     private OrderInfoService orderInfoService;
@@ -209,22 +214,10 @@ public class TypesettingController {
      * @return 排版结果
      */
     @PostMapping("/toLayout")
-    public ApiResponse<LayoutConfirmResult> toLayout(@Valid @RequestBody ToLayoutRequest request) {
-        logger.info("========== toLayout 入参开始 ==========");
-        logger.info("response: " + JsonLogUtil.toJSONString(request));
-        logger.info("========== toLayout 入参结束 ==========");
+    public DeferredResult<ResponseEntity<ApiResponse<LayoutConfirmResult>>> toLayout(
+            @Valid @RequestBody ToLayoutRequest request) {
         LayoutConfirmResult result = appTypesettingService.toLayout(request.toLayoutConfirmRequest());
-        if (Boolean.TRUE.equals(result.getAccepted()) && !result.isSuccess()) {
-            return ApiResponse.accepted(result, result.getMessage());
-        }
-        if (!result.isSuccess()) {
-            throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, result.getMessage());
-        }
-        ApiResponse<LayoutConfirmResult> response = ApiResponse.success(result);
-        logger.info("========== toLayout 出参开始 ==========");
-        logger.info("response: " + JsonLogUtil.toJSONString(response));
-        logger.info("========== toLayout 出参结束 ==========");
-        return response;
+        return layoutResponses.layout(request.getManufacturerMetaId(), result);
     }
 
     /** Restricts list response logging to identifiers and state needed for diagnostics. */

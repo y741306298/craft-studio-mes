@@ -1339,7 +1339,8 @@ public class AppTypesettingService {
         if (!result.isSuccess()) {
             throw new IllegalArgumentException(result.getMessage());
         }
-        return new AutoLayoutResult(result.getLayoutId(), request.getManufacturerMetaId(), result.getGraphicsTaskId());
+        return new AutoLayoutResult(result.getLayoutId(), request.getManufacturerMetaId(),
+                result.getGraphicsTaskId(), "SUCCEEDED", true, true);
     }
 
     private NormalizedLayoutInput prepareNormalizedLayout(String orderId, String authenticatedManufacturerMetaId) {

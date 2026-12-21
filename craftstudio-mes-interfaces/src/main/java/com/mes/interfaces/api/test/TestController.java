@@ -187,7 +187,7 @@ public class TestController {
      * @return 任务受理信息，包含排版批次 ID、工厂 ID 和图形工作流任务 ID
      */
     @PostMapping("/api/manufacturerSide/test/autoLayout")
-    public ApiResponse<AutoLayoutResult> autoLayout(
+    public DeferredResult<ResponseEntity<ApiResponse<AutoLayoutResult>>> autoLayout(
             @RequestParam("orderId") String orderId,
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedManufacturerMetaId) {

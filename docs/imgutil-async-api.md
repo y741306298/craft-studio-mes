@@ -15,7 +15,9 @@ sequenceDiagram
     participant G as imgUtil
     participant I as Mongo回调收件箱及Redis通知
     C->>M: 提交业务请求
-    M-->>C: 工作流持久化后 HTTP 202
+    opt 确认排版、确认打印等异步接口
+        M-->>C: 工作流持久化后 HTTP 202
+    end
     W->>I: 先注册 workflowId/taskId
     W->>A: generateGraphicsAsync(request)
     A->>A: 保存 AlgorithmCoreApiCallRecord
@@ -26,6 +28,13 @@ sequenceDiagram
     M->>I: 幂等落库并通过Redis通知等待实例
     I-->>W: 唤醒并读取持久化结果
     W->>M: 继续原业务处理和结果回写
+    opt toLayout
+        W->>A: 提交排版任务
+        A-->>W: 排版算法确认接单
+        W->>M: 完成零件处理，保存提交结果
+        M-->>C: HTTP 200，success=true
+        A-->>M: 后续成品回调
+    end
 ```
 
 **工作流 SUCCEEDED 表示 MES 这一阶段执行成功。排版、制版等仍需等待原下游算法回调，不代表生产文件已经全部生成。** `result` 保存原业务返回值，可继续通过原查询接口查看最终业务状态。
@@ -42,8 +51,9 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 
 | 接口/入口 | 新行为 |
 | --- | --- |
-| `POST /api/manufacturerSide/typesetting/toLayout` | HTTP 202，原 LayoutConfirmResult 增加 graphicsTaskId |
-| `POST /api/manufacturerSide/typesetting/confirmLayout` | 同上 |
+| `POST /api/manufacturerSide/typesetting/toLayout` | MES 处理完成且排版算法接单后返回 HTTP 200 |
+| `POST /api/manufacturerSide/typesettingResult/toLayout` | 按零件或 `orderId` 提交，接单后同样返回 HTTP 200 |
+| `POST /api/manufacturerSide/typesetting/confirmLayout` | HTTP 202，原 LayoutConfirmResult 增加 graphicsTaskId |
 | `POST /api/manufacturerSide/typesetting/confirmPrint` | HTTP 202，原 ConfirmPrintResult 增加 graphicsTaskId |
 | 批量确认排版/打印 | HTTP 202，返回父工作流编号；查询结果包含逐项结果 |
 | `POST /api/manufacturerSide/productionPiece/increasePendingTypesettingQuantity` | HTTP 202，data 改为工作流描述，完成后 result 为 ProductionPiece |
@@ -54,22 +64,27 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 
 批量确认路径分别为 `/confirmLayout/batch` 和 `/confirmPrint/batch`（同一 typesetting 前缀）。下面给出新增查询接口。回调成功只表示已持久化接收，不表示回调处理已经完成。重复回调按内容幂等，失败工作流不会因同一回调重发而重复执行，应查询后手动重试。
 
-普通 `toLayout` 和 `typesettingResult/toLayout`（按零件或按 `orderId` 提交） 返回 HTTP 202 时，客户端应优先判断 `accepted`。收到以下响应后展示“排版已受理”，按 `graphicsTaskId` 查询进度，不要因为 `success=false` 重复提交。其他确认类接口保留原响应格式。
+普通排版和按零件、按订单排版都在原请求中等待提交结果。MES 完成处理且算法确认接单后，接口返回 HTTP 200。前端可显示“提交成功”，用 `layoutId` 查询成品进度。成品仍由算法回调生成，此时 `layoutUrl` 可以为空。普通排版的成功响应如下。
 
 ```json
 {
-  "code": 202,
-  "message": "已受理并锁定零件，等待排版算法提交结果",
+  "code": 200,
+  "message": "success",
   "data": {
-    "success": false,
+    "success": true,
     "accepted": true,
-    "status": "QUEUED",
+    "status": "SUCCEEDED",
     "layoutId": "LAYOUT202612182305166443",
     "graphicsTaskId": "1eaa39a4-a331-4284-91ad-764cffcf22f9",
-    "message": "已受理并锁定零件，等待排版算法提交结果"
+    "message": "排版算法已受理，等待算法回调"
   }
 }
 ```
+
+MES 使用 Servlet 异步响应释放请求线程，按任务编号批量读取已完成的工作流。默认等待 180 秒，可通过 `graphics.workflow.layout-response-timeout-ms` 调整。客户端和网关的读取超时应覆盖等待时长和前置校验耗时。
+
+- 截止时 MES 再查一次主库。如果仍未完成，才返回 HTTP 202、`accepted=true`、`success=false` 及当前状态。请按 `graphicsTaskId` 查询进度，避免重复提交。超时或断线不会取消后台任务。
+- 工作流失败、接单结果不确定或缺少有效回执时，返回 HTTP 409。请根据提示核对任务，避免重复占用零件。
 
 升级时先让客户端兼容新旧响应，再切换 MES。停止旧版 MES 消费者后再允许新版入口接收排版，防止旧线程二次占用。新版可以领取升级前没有 `layoutId` 的旧任务。建议一次用户操作固定使用同一个 `X-Graphics-Request-Id`，收到 429 时按 `Retry-After` 重试。
 
@@ -77,7 +92,7 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 
 入队前已统一执行只读业务预检：toLayout 的来源/数量/工厂归属、材料/工艺一致性、容器内缩及零件能否放入所选规格；确认排版/打印的记录、状态、模式、SVG/尺寸及设备存在性；重做的正数数量、零件存在性及待排版节点。批量请求先校验所有条目，任一已知错误都返回 HTTP 400，不创建父工作流。预检不占用数量、不写 Redis、不生成图形或提交算法；使用副本计算内缩，不改变原请求。后台执行仍在原锁内重新校验，排队后数据变化、绘图或算法故障仍会导致后续 FAILED。
 
-同一 X-Graphics-Request-Id 的已有任务优先于重新校验：QUEUED/RUNNING 返回原编号和 HTTP 202；SUCCEEDED 返回原编号、status=SUCCEEDED 和 HTTP 200；FAILED/RECOVERY_REQUIRED 返回 HTTP 409，message 含原任务编号和失败原因，不再包装为接收成功。失败重试走专用 retry 接口，重试前仍需核对已发生的业务写入。
+同一 `X-Graphics-Request-Id` 的已有任务优先于重新校验。对 `QUEUED` 或 `RUNNING`，上述排版提交接口继续等待原任务，其他异步接口返回原编号和 HTTP 202。已经成功的请求返回原编号、`status=SUCCEEDED` 和 HTTP 200。失败或待核对的请求返回 HTTP 409 和原任务编号。失败重试走专用 retry 接口，重试前仍需核对已发生的业务写入。
 
 单次排版/确认类请求可携带 `X-Graphics-Request-Id`。同一工厂、操作及编号的相同请求复用原工作流，不同参数返回 HTTP 409。未提供时生成新工作流。批量最多 100 项，不允许跨工厂；包含失败项时父工作流为 FAILED，并保留每项 id、success 和 message 等结果；运行时单项异常也保留其他条目的结果。
 
@@ -329,7 +344,8 @@ Compose 会将 GRAPHICS_FONTS_HOST_DIRECTORY 只读挂载到 /app/fonts；先创
 
 | HTTP | 含义 |
 | --- | --- |
-| 202 | 已持久化接收，继续查询工作流 |
+| 200 | `toLayout` 已成功提交，排版算法已接单 |
+| 202 | 已持久化接收，继续查询工作流。对 `toLayout` 表示等待超时且工作流仍未完成 |
 | 400 | 参数、跨工厂批量或重试状态无效 |
 | 401 | MES 登录鉴权失败 |
 | 404 | 工作流不存在/不属于指定工厂/已过期 |

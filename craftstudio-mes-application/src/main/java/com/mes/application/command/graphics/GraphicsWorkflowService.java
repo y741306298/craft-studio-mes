@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.*;
 import com.mes.application.command.orderPreprocessing.AppOrderPreprocessingService;
 import com.mes.application.command.productionPiece.AppProductionPieceService;
 import com.mes.application.command.typesetting.AppTypesettingService;
+import com.mes.application.command.typesetting.vo.LayoutConfirmResult;
 import com.mes.application.command.api.resp.*;
 import com.mes.application.dto.req.typesetting.*;
 import com.mes.application.dto.req.productionpiece.*;
@@ -225,6 +226,11 @@ public class GraphicsWorkflowService {
         if ("PREPARING".equals(job.status()) || "CANCELLING".equals(job.status())) {
             throw new GraphicsWorkflowException(409, "图形工作流正在接收或回退，请稍后重试");
         }
+        checkFailure(job);
+        return job;
+    }
+
+    private static void checkFailure(GraphicsWorkflow job) {
         if (!Set.of("PREPROCESS", "MASK_CALLBACK", "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK").contains(job.kind())
                 && Set.of("FAILED", "RECOVERY_REQUIRED").contains(job.status())) {
             if (job.submitting() && job.layoutId() != null) {
@@ -233,8 +239,38 @@ public class GraphicsWorkflowService {
             }
             throw new GraphicsWorkflowException(409,"图形工作流 " + job.id() + " " + job.status() + ": " + job.error() + "；请核对业务状态后使用重试接口");
         }
-        return job;
     }
+
+    public List<GraphicsWorkflow> finishedLayouts(Set<String> ids) {
+        return repository.finishedLayouts(ids);
+    }
+
+    /** 首次提交和幂等重放共用同一成功条件。排版成品仍由后续回调生成。 */
+    public static LayoutConfirmResult layoutSubmissionResult(GraphicsWorkflow job) {
+        if (!isLayout(job.kind())) throw new IllegalArgumentException("工作流不是排版提交任务");
+        checkFailure(job);
+        LayoutConfirmResult result;
+        if ("SUCCEEDED".equals(job.status())) {
+            result = JSON.parseObject(job.result(), LayoutConfirmResult.class);
+            // 兼容旧工作流没有 SUBMITTED 字段、只有 success=true 的回执。
+            if (result == null || !result.isSuccess()
+                    || (result.getStatus() != null && !"SUBMITTED".equals(result.getStatus()))) {
+                throw new GraphicsWorkflowException(409, "排版工作流 " + job.id() + " 缺少有效接单回执，请核对后再操作");
+            }
+        } else {
+            result = new LayoutConfirmResult();
+            result.setMessage("排版任务已受理，仍在等待算法接单，请按工作流编号查询，勿重复提交");
+        }
+        result.setAccepted(true);
+        result.setGraphicsTaskId(job.id());
+        result.setStatus(job.status());
+        if (job.layoutId() != null) result.setLayoutId(job.layoutId());
+        else if (result.getLayoutId() == null && "RESULT_TO_LAYOUT".equals(job.kind())) {
+            result.setLayoutId(AppTypesettingService.resultLayoutId(job.id()));
+        }
+        return result;
+    }
+
     private void validateBeforeSubmit(String kind, JSONObject p) {
         switch (kind) {
             case "TO_LAYOUT", "RESULT_TO_LAYOUT" -> typesetting.getObject().validateToLayoutRequest(p.toJavaObject(LayoutConfirmRequest.class));
