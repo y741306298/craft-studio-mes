@@ -98,6 +98,10 @@ POST 只返回本次成功领取的任务，将它们标为已领取并清空剩
 
 `POST /list` 的所有筛选条件取交集。省略 `status` 查询全部状态，指定时传 `/status` 返回的单个编码。`orderId` 和 `groupId` 精确匹配。`startTime`、`endTime` 按印版的 `createTime` 查询，均含边界，可单独使用。
 
+- 未传起止时间、订单号和组号时，默认查询请求时刻往前 **72 小时**内创建的印版。只传状态也使用这个范围。空白的订单号、组号视为未传。
+- 显式传入任一时间边界时，只使用传入的边界。按 `orderId` 或 `groupId` 精确查找且未传时间时，可查询全部历史记录。
+- `total` 和 `items` 使用同一组时间边界。如需在翻页期间固定时间范围，请每页传入相同的 `startTime` 和 `endTime`。
+
 ```json
 {
   "manufacturerMetaId": "factory-1",
@@ -119,7 +123,7 @@ POST 只返回本次成功领取的任务，将它们标为已领取并清空剩
 - `element` 包含印版的 `json`、`plt`、`formeSvg` 以及排版结果的 `nestedSvg`、`nestedMirrorSvg`、`gridLines`。宽高和利用率优先取印版值，缺失时取排版值。宽高向上取整，顶层 `jsonfile` 取 `element.json` 的文件名。
 - `materialConfig`、`materialConfigs`、`processingFlow`、`procedureFlow`、`typesettingCells` 和 `maskSvg` 来自同厂同主键的排版结果。找不到有效排版结果时仍返回印版，缺失的字段为空。
 
-MongoDB 按筛选条件计数并排序分页，仅用当前页的印版主键批量读取上述排版字段。非空页最多执行 3 次查询，越界页仅计数。
+MongoDB 先按筛选条件计数，越界页仅计数。指定组号时直接按组内顺序分页。其他查询先按创建时间倒序读取到当前页末尾，并包含与末条记录同一时间创建的印版，再对候选组中符合筛选条件的所有成员和候选未分组印版排序分页。页末位置或并列记录使候选范围超过 2000 条时，直接对筛选结果聚合分页，避免过大的候选列表。仅用当前页的印版主键批量读取上述排版字段。
 
 ## 开始与完成
 
@@ -132,6 +136,6 @@ MongoDB 按筛选条件计数并排序分页，仅用当前页的印版主键批
 
 ## 验证
 
-运行 `PrintingPlateControllerTest` 验证手动分组、分页和打印接口。运行 `AutomaticPrintTaskTest` 验证自动分组的等待条件、任务文件、设备分配和失败处理。
+运行 `PrintingPlateControllerTest` 验证查询时间范围、手动分组、分页和打印接口。运行 `PrintingPlateListRepositoryTest` 验证组内排序、同时间并列、筛选及跨页结果。运行 `AutomaticPrintTaskTest` 验证自动分组的等待条件、任务文件、设备分配和失败处理。
 
 `GroupDownloadTaskControllerTest` 验证四个接口的请求参数、组内顺序和文件分类。`GroupDownloadTaskRepositoryTest` 使用内存 MongoDB 验证工厂隔离、并发领取、重复下载和空文件任务的处理。

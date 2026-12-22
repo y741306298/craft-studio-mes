@@ -23,6 +23,61 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class PrintingPlateListRepositoryTest {
     @Test
+    void ungroupedPlateIdsKeepTheirOriginalBsonType() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "plate_ids");
+            var plates = new PrintingPlateRepositoryImp();
+            ReflectionTestUtils.setField(plates, "mongoTemplate", mongo);
+            String stringId = new ObjectId().toHexString();
+            ObjectId objectId = new ObjectId();
+            mongo.getCollection("printingPlate").insertMany(List.of(
+                    layout(stringId).append("createTime", new Date(3)),
+                    layout(objectId).append("createTime", new Date(2)),
+                    layout("older").append("createTime", new Date(1))));
+            assertEquals(List.of(stringId, objectId.toHexString()), plates.findPage(
+                    Map.of("manufacturerMetaId", "factory"), 1, 2).stream().map(PrintingPlate::getId).toList());
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    @Test
+    void pageBoundaryIncludesTiedGroupsAndOnlyMatchingMembers() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "plate_boundary");
+            var plates = new PrintingPlateRepositoryImp();
+            ReflectionTestUtils.setField(plates, "mongoTemplate", mongo);
+            // 同一毫秒内按印版 ID 取首条会得到 z-back，但按组 ID 降序应先展示 z 组。
+            mongo.getCollection("printingPlate").insertMany(List.of(
+                    member("z-back", "a", 2, 50),
+                    member("a-back", "z", 2, 50),
+                    member("front", "z", 1, 10),
+                    member("too-early", "z", 0, 9),
+                    member("wrong-order", "z", 0, 30).append("orderId", "other"),
+                    member("hidden", "a", 1, 60).append("status", "completed"),
+                    member("deleted", "a", 1, 60).append("deleteAt", new Date()),
+                    member("foreign", "a", 1, 60).append("manufacturerMetaId", "other"),
+                    member("older", "b", 1, 20)));
+            Map<String, Object> filters = Map.of("manufacturerMetaId", "factory", "status", "printing",
+                    "createTime_gte", new Date(10), "createTime_lte", new Date(60), "orderId", "o");
+            assertEquals(4L, plates.filterTotal(filters));
+            assertEquals("front", plates.findPage(filters, 1, 1).getFirst().getId());
+            assertEquals("a-back", plates.findPage(filters, 2, 1).getFirst().getId());
+            assertEquals(List.of("z-back", "older"), plates.findPage(filters, 2, 2).stream()
+                    .map(PrintingPlate::getId).toList());
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
+    private Document member(String id, String group, int position, long time) {
+        return layout(id).append("groupId", group).append("groupOrder", position).append("createTime", new Date(time))
+                .append("status", "printing").append("orderId", "o");
+    }
+
+    @Test
     void defaultListKeepsEachMirrorAfterItsFrontEvenAcrossPages() {
         var server = new MongoServer(new MemoryBackend());
         try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {

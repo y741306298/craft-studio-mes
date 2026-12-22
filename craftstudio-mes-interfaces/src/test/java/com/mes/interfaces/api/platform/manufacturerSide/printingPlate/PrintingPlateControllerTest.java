@@ -19,16 +19,20 @@ import com.piliofpala.craftstudio.shared.domain.graphics.vo.Size3D;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import static com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -78,7 +82,6 @@ class PrintingPlateControllerTest {
 
     @Test
     void mergesOnlyThisPageInPlateOrderAndKeepsPlatesWithoutLayouts() throws Exception {
-        var filters = Map.<String, Object>of("manufacturerMetaId", "factory");
         var plate = new PrintingPlate();
         plate.setId("b");
         plate.setGroupId("group");
@@ -117,9 +120,10 @@ class PrintingPlateControllerTest {
         nested.setHeight(new BigDecimal("1599.1"));
         layout.setElement(nested);
 
-        when(plates.filterTotal(filters)).thenReturn(50L);
-        when(plates.findPage(filters, 2, 2)).thenReturn(List.of(plate, other));
+        when(plates.filterTotal(anyMap())).thenReturn(50L);
+        when(plates.findPage(anyMap(), eq(2), eq(2))).thenReturn(List.of(plate, other));
         when(layouts.findForPlateList("factory", List.of("b", "a"))).thenReturn(Map.of("b", layout));
+        long before = System.currentTimeMillis();
         mvc.perform(post(API + "/list").requestAttr(MANUFACTURER_META_ID_ATTRIBUTE, "factory")
                         .contentType("application/json").content("""
                         {"current":2,"size":2}
@@ -147,23 +151,43 @@ class PrintingPlateControllerTest {
                 .andExpect(jsonPath("$.data.items[0].typesettingCells[0].sourceId").value("piece"))
                 .andExpect(jsonPath("$.data.items[1].id").value("a"))
                 .andExpect(jsonPath("$.data.items[1].materialConfig").doesNotExist());
-        verify(plates).filterTotal(filters);
-        verify(plates).findPage(filters, 2, 2);
+        ArgumentCaptor<Map<String, Object>> captured = ArgumentCaptor.captor();
+        verify(plates).filterTotal(captured.capture());
+        var filters = captured.getValue();
+        assertEquals("factory", filters.get("manufacturerMetaId"));
+        long end = ((Date) filters.get("createTime_lte")).getTime();
+        assertTrue(end >= before && end <= System.currentTimeMillis());
+        assertEquals(new Date(end - Duration.ofHours(72).toMillis()), filters.get("createTime_gte"));
+        verify(plates).findPage(same(filters), eq(2), eq(2));
         verify(layouts).findForPlateList("factory", List.of("b", "a"));
         verifyNoMoreInteractions(plates, pieces, layouts);
     }
 
     @Test
     void skipsPageAndLayoutQueriesPastLastPage() throws Exception {
-        var filters = Map.<String, Object>of("manufacturerMetaId", "factory");
-        when(plates.filterTotal(filters)).thenReturn(20L);
+        when(plates.filterTotal(anyMap())).thenReturn(20L);
         mvc.perform(post(API + "/list").requestAttr(MANUFACTURER_META_ID_ATTRIBUTE, "factory")
                         .contentType("application/json").content("""
-                        {"current":2}
+                        {"current":2,"status":"printing","groupId":"  ","orderId":""}
                         """))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.total").value(20))
                 .andExpect(jsonPath("$.data.items").isEmpty());
-        verify(plates).filterTotal(filters);
+        verify(plates).filterTotal(argThat(f -> "printing".equals(f.get("status"))
+                && f.containsKey("createTime_gte") && f.containsKey("createTime_lte")));
+        verifyNoMoreInteractions(plates, pieces, layouts);
+    }
+
+    @Test
+    void explicitBoundOrExactLookupCanReachHistoricalPlates() throws Exception {
+        for (String body : List.of("{\"startTime\":1000}", "{\"endTime\":2000}",
+                "{\"groupId\":\" g \"}", "{\"orderId\":\" o \"}")) {
+            mvc.perform(post(API + "/list").requestAttr(MANUFACTURER_META_ID_ATTRIBUTE, "factory")
+                    .contentType("application/json").content(body)).andExpect(status().isOk());
+        }
+        verify(plates).filterTotal(Map.of("manufacturerMetaId", "factory", "createTime_gte", new Date(1000)));
+        verify(plates).filterTotal(Map.of("manufacturerMetaId", "factory", "createTime_lte", new Date(2000)));
+        verify(plates).filterTotal(Map.of("manufacturerMetaId", "factory", "groupId", "g"));
+        verify(plates).filterTotal(Map.of("manufacturerMetaId", "factory", "orderId", "o"));
         verifyNoMoreInteractions(plates, pieces, layouts);
     }
 

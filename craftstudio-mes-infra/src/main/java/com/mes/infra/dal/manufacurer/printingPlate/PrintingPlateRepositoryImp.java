@@ -32,6 +32,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -39,6 +40,8 @@ import java.util.function.Function;
 @Repository
 public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate, PrintingPlatePo>
         implements PrintingPlateRepository {
+    // 限制候选查询和后续 $in 的大小，深页或同一毫秒内大量并列时直接在库内排序。
+    private static final int MAX_PAGE_CANDIDATES = 2000;
     private static final List<String> GANGING_READY = List.of(PrintingPlateStatus.WAITING.getCode(),
             PrintingPlateStatus.PENDING_GROUPING.getCode());
 
@@ -53,19 +56,25 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
             return filterList(current, size, filters, Sort.by(Sort.Direction.ASC, "groupOrder", "_id"));
         }
 
-        // 以组内最新印版的时间排列各组，未分组印版各自独立。分页前按组内序号展开，
-        // 避免反面回调较晚时排到正面之前。只聚合排序字段，取到当前页后再读取印版详情。
+        Criteria match = buildFilterCriteria(filters).and(SoftDeleteQuery.DELETED_AT).is(null);
+        long pageEnd = (long) current * size;
+        if (pageEnd <= MAX_PAGE_CANDIDATES) {
+            match = restrictToPageGroups(match, (int) pageEnd);
+        }
+
+        // 补齐候选组内符合原筛选条件的成员，再按组内序号展开，避免漏掉创建时间较早的正面。
         var key = new Document("$ifNull", List.of("$groupId", new Document("plateId", "$_id")));
         var member = new Document("plateId", "$_id").append("groupOrder", "$groupOrder");
         var page = Aggregation.newAggregation(
-                Aggregation.match(buildFilterCriteria(filters).and(SoftDeleteQuery.DELETED_AT).is(null)),
+                // 使用原始 BSON 主键，避免把 24 位十六进制字符串误转为 ObjectId。
+                Aggregation.stage(new Document("$match", match.getCriteriaObject())),
                 Aggregation.stage(new Document("$group", new Document("_id", key)
                         .append("latest", new Document("$max", "$createTime"))
                         .append("members", new Document("$push", member)))),
                 Aggregation.unwind("members"),
                 Aggregation.sort(Sort.by(Sort.Direction.DESC, "latest", "_id")
                         .and(Sort.by("members.groupOrder", "members.plateId"))),
-                Aggregation.skip((long) (current - 1) * size),
+                Aggregation.skip(pageEnd - size),
                 Aggregation.limit(size),
                 Aggregation.lookup(mongoTemplate.getCollectionName(poClass()), "members.plateId", "_id", "plate"),
                 Aggregation.unwind("plate"),
@@ -73,6 +82,47 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
         ).withOptions(Aggregation.newAggregationOptions().allowDiskUse(true).build());
         return mongoTemplate.aggregate(page, poClass(), poClass()).getMappedResults().stream()
                 .map(PrintingPlatePo::toDO).toList();
+    }
+
+    // 创建时间最新的前 K 张印版所在的组至少包含 K 张印版。其他组只有在第 K 张
+    // 的时间点并列时才可能排到它们前面，所以要读完边界时间，再交给 MongoDB 决定同时间的顺序。
+    private Criteria restrictToPageGroups(Criteria match, int pageEnd) {
+        Query query = new Query(match).with(Sort.by(Sort.Direction.DESC, "createTime", "_id"))
+                .limit(MAX_PAGE_CANDIDATES + 1).cursorBatchSize(Math.max(20, pageEnd + 1));
+        query.fields().include("_id", "createTime", "groupId");
+        Set<String> groups = new HashSet<>();
+        List<Object> singles = new ArrayList<>();
+        try (var rows = mongoTemplate.stream(query, Document.class, mongoTemplate.getCollectionName(poClass()))) {
+            var it = rows.iterator();
+            Date lastTime = null;
+            for (int seen = 0; seen <= MAX_PAGE_CANDIDATES; seen++) {
+                if (!it.hasNext()) {
+                    return match;
+                }
+                Document row = it.next();
+                Date time = row.getDate("createTime");
+                if (seen >= pageEnd && !Objects.equals(time, lastTime)) {
+                    break;
+                }
+                if (seen == MAX_PAGE_CANDIDATES) {
+                    return match;
+                }
+                lastTime = time;
+                String group = row.getString("groupId");
+                if (group == null) {
+                    singles.add(row.get("_id"));
+                } else {
+                    groups.add(group);
+                }
+            }
+        }
+        if (singles.isEmpty()) {
+            return match.and("groupId").in(groups);
+        }
+        if (groups.isEmpty()) {
+            return match.and("_id").in(singles);
+        }
+        return match.orOperator(Criteria.where("groupId").in(groups), Criteria.where("_id").in(singles));
     }
 
     @Override

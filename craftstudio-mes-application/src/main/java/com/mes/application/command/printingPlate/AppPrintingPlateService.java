@@ -29,8 +29,11 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -46,6 +49,8 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 @Slf4j
 public class AppPrintingPlateService {
+    private static final Duration DEFAULT_LIST_RANGE = Duration.ofDays(3);
+
     private final PrintingPlateRepository plates;
     private final ProductionPieceService productionPieces;
     private final TypesettingResultRepository layouts;
@@ -71,17 +76,25 @@ public class AppPrintingPlateService {
             }
             filters.put("status", status.getCode());
         }
-        if (request.startTime() != null) {
-            filters.put("createTime_gte", request.startTime());
-        }
-        if (request.endTime() != null) {
-            filters.put("createTime_lte", request.endTime());
-        }
         if (StringUtils.isNotBlank(request.groupId())) {
             filters.put("groupId", request.groupId().trim());
         }
         if (StringUtils.isNotBlank(request.orderId())) {
             filters.put("orderId", request.orderId().trim());
+        }
+        // 精确查组、查订单保留历史记录。显式给出任一时间边界时不补另一端。
+        Date start = request.startTime();
+        Date end = request.endTime();
+        if (start == null && end == null && !filters.containsKey("groupId") && !filters.containsKey("orderId")) {
+            Instant now = Instant.now();
+            start = Date.from(now.minus(DEFAULT_LIST_RANGE));
+            end = Date.from(now);
+        }
+        if (start != null) {
+            filters.put("createTime_gte", start);
+        }
+        if (end != null) {
+            filters.put("createTime_lte", end);
         }
         long total = plates.filterTotal(filters);
         List<PrintingPlate> page = (long) (current - 1) * size >= total
