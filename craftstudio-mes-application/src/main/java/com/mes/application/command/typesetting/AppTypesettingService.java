@@ -65,6 +65,7 @@ import com.mes.domain.manufacturer.productionPiece.entity.PieceQuantityTransfer;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingContainerWidthInset;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
@@ -4571,9 +4572,29 @@ public class AppTypesettingService {
         }
     }
 
+    private String buildPrintTaskMessageBody(TypesettingPrintTask task) {
+        TypesettingDownloadTaskData data = task.getData();
+        if (data == null || CollectionUtils.isEmpty(data.getMarks())) {
+            return JSON.toJSONString(task);
+        }
+        // 设备从 imamges 下载图片和标记，仅合并消息副本，保留落库任务的独立文件清单。
+        TypesettingDownloadTaskData messageData = new TypesettingDownloadTaskData();
+        BeanUtils.copyProperties(data, messageData);
+        messageData.setImamges(Stream.of(data.getImamges(), data.getMarks())
+                .filter(Objects::nonNull)
+                .flatMap(List::stream)
+                .filter(StringUtils::isNotBlank)
+                .distinct()
+                .toList());
+        TypesettingPrintTask body = new TypesettingPrintTask();
+        BeanUtils.copyProperties(task, body);
+        body.setData(messageData);
+        return JSON.toJSONString(body);
+    }
+
     private void sendPrintTaskNotification(TypesettingPrintTask task, String deviceCode) {
         try {
-            var message = MessageBuilder.withPayload(JSON.toJSONString(task))
+            var message = MessageBuilder.withPayload(buildPrintTaskMessageBody(task))
                     .setHeader(RocketMQHeaders.KEYS, PRINT_TASK_TOPIC + ":" + deviceCode)
                     .build();
             SendResult result = rocketMQTemplate.syncSend(PRINT_TASK_TOPIC, message);

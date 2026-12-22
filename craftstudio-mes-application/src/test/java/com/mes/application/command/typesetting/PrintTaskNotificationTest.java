@@ -14,6 +14,7 @@ import org.apache.rocketmq.common.message.MessageQueue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.apache.rocketmq.spring.core.RocketMQTemplate;
 import org.apache.rocketmq.spring.support.RocketMQHeaders;
@@ -111,6 +112,42 @@ class PrintTaskNotificationTest {
         order.verify(mq).syncSend(eq("typesetting_print_task"), notification("cutter-1", "main_plt"));
         order.verify(mq).syncSend(eq("typesetting_print_task"), notification("cutter-2", "main_plt"));
         verifyNoMoreInteractions(mq);
+    }
+
+    @Test
+    void mergesMarksIntoMessageImagesWithoutChangingSavedTask() {
+        TypesettingPrintTask task = task("main", "printer-1", "printer-2");
+        task.getData().setImamges(List.of("image.png", "shared.png"));
+        task.getData().setMarks(List.of("mark.png", "shared.png", " ", "mark.png"));
+
+        service.savePrintTasksAndNotify(List.of(task));
+
+        verify(tasks).saveOrUpdate(task);
+        var messages = ArgumentCaptor.forClass(Message.class);
+        verify(mq, times(2)).syncSend(eq("typesetting_print_task"), messages.capture());
+        for (Message<?> message : messages.getAllValues()) {
+            TypesettingPrintTask body = JSON.parseObject((String) message.getPayload(), TypesettingPrintTask.class);
+            assertThat(body.getId()).isEqualTo(task.getId());
+            assertThat(body.getData().getImamges()).containsExactly("image.png", "shared.png", "mark.png");
+            assertThat(body.getData().getMarks()).isEqualTo(task.getData().getMarks());
+            assertThat(body.getData().getJsons()).containsExactly("main.json");
+        }
+        assertThat(task.getData().getImamges()).containsExactly("image.png", "shared.png");
+        assertThat(task.getData().getMarks()).containsExactly("mark.png", "shared.png", " ", "mark.png");
+    }
+
+    @Test
+    void sendsMarksAsImagesWhenImageListIsMissing() {
+        TypesettingPrintTask task = task("main", "printer-1");
+        task.getData().setMarks(List.of("mark.png"));
+
+        service.savePrintTasksAndNotify(List.of(task));
+
+        var message = ArgumentCaptor.forClass(Message.class);
+        verify(mq).syncSend(eq("typesetting_print_task"), message.capture());
+        TypesettingPrintTask body = JSON.parseObject((String) message.getValue().getPayload(), TypesettingPrintTask.class);
+        assertThat(body.getData().getImamges()).containsExactly("mark.png");
+        assertThat(task.getData().getImamges()).isNull();
     }
 
     @Test
