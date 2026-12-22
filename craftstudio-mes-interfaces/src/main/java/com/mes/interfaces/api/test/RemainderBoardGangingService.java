@@ -49,6 +49,16 @@ public class RemainderBoardGangingService {
     /** 正式入口只拼整单工艺匹配的残版。保留未匹配的来源板供后续批次重试。 */
     public UploadResult gangUpEligible(String factory, Date start, Date end, CompbusGangingService compbus)
             throws InterruptedException {
+        return gangUpEligible(factory, start, end, compbus, null);
+    }
+
+    public UploadResult gangUpBatch(String factory, Date cutoff, CompbusGangingService compbus)
+            throws InterruptedException {
+        return gangUpEligible(factory, new Date(0), cutoff, compbus, cutoff);
+    }
+
+    private UploadResult gangUpEligible(String factory, Date start, Date end, CompbusGangingService compbus,
+                                        Date batchCutoff) throws InterruptedException {
         List<TypesettingResult> pending = results.findPendingRemainderBoards(factory, start, end);
         Set<String> ids = pending.stream().map(TypesettingResult::getOrderId)
                 .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
@@ -62,7 +72,7 @@ public class RemainderBoardGangingService {
             return items != null && items.stream().allMatch(item -> item.getStatus() == OrderStatus.IN_PRODUCTION
                     && item.hasFlatbedIndoorPhotoProcess());
         }).toList();
-        Preview preview = prepare(factory, eligible, true);
+        Preview preview = prepare(factory, eligible, true, batchCutoff);
         log.info("规范化残版拼版，manufacturerMetaId={}, pending={}, combinations={}, unmatched={}",
                 factory, pending.size(), preview.combinations().size(), preview.unmatched().size());
         if (preview.combinations().isEmpty()) {
@@ -72,12 +82,14 @@ public class RemainderBoardGangingService {
     }
 
     Preview prepare(String manufacturerMetaId, Date startTime, Date endTime) {
-        return prepare(manufacturerMetaId, results.findPendingRemainderBoards(manufacturerMetaId, startTime, endTime), false);
+        return prepare(manufacturerMetaId, results.findPendingRemainderBoards(manufacturerMetaId, startTime, endTime), false, null);
     }
 
-    private Preview prepare(String manufacturerMetaId, List<TypesettingResult> pending, boolean requireActiveOrder) {
+    private Preview prepare(String manufacturerMetaId, List<TypesettingResult> pending, boolean requireActiveOrder,
+                            Date batchCutoff) {
         Map<String, Date> orderTimes = loadOrderTimes(manufacturerMetaId, pending, requireActiveOrder);
         List<Board> boards = new ArrayList<>();
+        Map<String, Integer> expansionHeights = new HashMap<>();
         List<UnmatchedBoard> unmatched = new ArrayList<>();
         for (TypesettingResult result : pending) {
             if (requireActiveOrder && !orderTimes.containsKey(result.getOrderId())) {
@@ -89,6 +101,10 @@ public class RemainderBoardGangingService {
                     || !positive(element.getWidth()) || !positive(element.getHeight())) {
                 unmatched.add(new UnmatchedBoard(result.getId(), result.getOrderId(), "缺少材料、SVG 或有效尺寸"));
                 continue;
+            }
+            if (batchCutoff != null) {
+                TypesettingResult.timeoutFullHeight(element.getHeight(), result.getPendingGangingSince(),
+                        result.getCreateTime(), batchCutoff).ifPresent(h -> expansionHeights.put(result.getId(), h));
             }
             Date orderTime = orderTimes.get(result.getOrderId());
             if (orderTime == null) {
@@ -103,7 +119,15 @@ public class RemainderBoardGangingService {
         Set<String> used = combinations.stream().flatMap(combination -> combination.boards().stream())
                 .map(Board::id).collect(Collectors.toSet());
         for (Board board : boards) {
-            if (!used.contains(board.id())) {
+            if (used.contains(board.id())) {
+                continue;
+            }
+            // 正常组合优先。仅对仍未匹配的超时板建立单来源任务，沿用来源占用和去重。
+            Integer target = expansionHeights.get(board.id());
+            if (target != null) {
+                combinations.add(new Combination(List.of(board), target, board.heightMm(),
+                        BigDecimal.valueOf(target).subtract(board.heightMm())));
+            } else {
                 unmatched.add(new UnmatchedBoard(board.id(), board.orderId(), "没有同材料同宽且不超高的组合"));
             }
         }
@@ -134,6 +158,10 @@ public class RemainderBoardGangingService {
                 byte[] svg = compbus.gangUpVertically(boards.stream().map(Board::svgPath).toList(),
                         combination.sourceHeightMm());
                 geometry = GangedSvgGeometry.read(svg, boards.stream().map(Board::id).toList());
+                if (boards.size() == 1 && (geometry.widthMm().compareTo(boards.getFirst().widthMm()) != 0
+                        || geometry.heightMm().compareTo(BigDecimal.valueOf(combination.sourceHeightMm())) != 0)) {
+                    throw new IllegalArgumentException("超时扩版 SVG 尺寸与目标满版不一致");
+                }
                 if (boards.stream().anyMatch(Board::hasMirror)) {
                     byte[] mirror = compbus.gangUpMirrorVertically(boards, combination.sourceHeightMm());
                     mirrorGeometry = GangedSvgGeometry.read(mirror, boards.stream().map(Board::id).toList());
@@ -145,6 +173,9 @@ public class RemainderBoardGangingService {
                     }
                 }
                 svgUrl = ossUploads.uploadFile(batchId, file, svg, "image/svg+xml");
+                if (StringUtils.isBlank(svgUrl)) {
+                    throw new IllegalStateException("正面拼版 SVG 上传失败");
+                }
             } catch (IOException | IllegalArgumentException | IllegalStateException ex) {
                 log.warn("残版拼版预览生成或上传失败，manufacturerMetaId={}, sources={}",
                         preview.manufacturerMetaId(), sources, ex);

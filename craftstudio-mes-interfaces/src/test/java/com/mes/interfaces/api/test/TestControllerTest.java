@@ -287,6 +287,81 @@ class TestControllerTest {
     }
 
     @Test
+    void scheduledBatchExpandsOnlyUnmatchedExpiredBoardsAndKeepsBothFaces() throws Exception {
+        var compbus = mock(CompbusGangingService.class);
+        var old = remainder("old", 1, "700");
+        var fresh = remainder("fresh", 1_800_000, "900");
+        var single = remainder("single", 2, "1600.01");
+        single.setSingleBoard(true);
+        single.getElement().setNestedMirrorSvg("mirror.svg");
+        var boundary = remainder("boundary", 1, "2100");
+        boundary.setPendingGangingSince(new Date(10));
+        var end = new Date(1_800_010);
+        var boards = List.of(old, fresh, single, boundary);
+        when(results.findPendingRemainderBoards("factory", new Date(0), end)).thenReturn(boards);
+        when(items.findLayoutItems(eq("factory"), any())).thenReturn(boards.stream()
+                .map(b -> item(b.getOrderId(), "平板户内写真")).toList());
+        when(orders.findByOrderIds(any())).thenReturn(boards.stream().map(b -> order(b.getOrderId(), 0)).toList());
+        when(compbus.gangUpVertically(List.of("https://files.test/old.svg", "https://files.test/fresh.svg"), 1600))
+                .thenReturn("""
+                        <svg width="1200" height="1600">
+                          <g id="a" data-ganging-top-mm="0" data-ganging-height-mm="700"/>
+                          <g id="b" data-ganging-top-mm="700" data-ganging-height-mm="900"/>
+                        </svg>
+                        """.getBytes(StandardCharsets.UTF_8));
+        var expanded = """
+                <svg width="1200" height="1800">
+                  <g id="c" data-ganging-top-mm="0" data-ganging-height-mm="1600.01"/>
+                </svg>
+                """;
+        when(compbus.gangUpVertically(List.of("https://files.test/single.svg"), 1800))
+                .thenReturn(expanded.getBytes(StandardCharsets.UTF_8));
+        when(compbus.gangUpMirrorVertically(any(), eq(1800))).thenReturn(expanded.getBytes(StandardCharsets.UTF_8));
+        when(uploads.uploadFile(anyString(), anyString(), any(), anyString())).thenAnswer(c -> "oss/" + c.getArgument(1));
+        when(typesettingService.submitGangedForme(eq("factory"), any()))
+                .thenReturn(new GangedFormeTask("id", "layout", "job", "svg"));
+        var result = ganging.gangUpBatch("factory", end, compbus);
+        assertEquals(2, result.formeTasks().size());
+        var inputs = ArgumentCaptor.forClass(GangedFormeInput.class);
+        verify(typesettingService, times(2)).submitGangedForme(eq("factory"), inputs.capture());
+        assertEquals(List.of("old", "fresh"), inputs.getAllValues().getFirst().getSections().stream()
+                .map(GangedFormeInput.Section::getSourceResultId).toList());
+        var input = inputs.getValue();
+        assertEquals(BigDecimal.valueOf(1800), input.getHeightMm());
+        assertEquals(1, input.getSections().size());
+        assertEquals("single", input.getSections().getFirst().getSourceResultId());
+        assertEquals(input.getSections(), input.getMirrorSections());
+        assertTrue(input.getMirrorSvgUrl().endsWith("-Mirror.svg"));
+    }
+
+    @Test
+    void loneBoardWaitsUntilPastThirtyMinutesAndManualEndTimeNeverTriggersExpansion() throws Exception {
+        var compbus = mock(CompbusGangingService.class);
+        var board = remainder("a", 1, "700");
+        var boundary = new Date(1_800_001);
+        var expired = new Date(1_800_002);
+        when(results.findPendingRemainderBoards(eq("factory"), any(), any())).thenReturn(List.of(board));
+        when(items.findLayoutItems(eq("factory"), any())).thenReturn(List.of(item("a-order", "平板户内写真")));
+        when(orders.findByOrderIds(any())).thenReturn(List.of(order("a-order", 0)));
+        ganging.gangUpBatch("factory", boundary, compbus);
+        ganging.gangUpEligible("factory", new Date(0), expired, compbus);
+        verifyNoInteractions(compbus, uploads, typesettingService);
+        var svg = """
+                <svg width="1200" height="1600">
+                  <g id="a" data-ganging-top-mm="0" data-ganging-height-mm="700"/>
+                </svg>
+                """;
+        when(compbus.gangUpVertically(List.of("https://files.test/a.svg"), 1600))
+                .thenReturn(svg.replace("1600", "700").getBytes(StandardCharsets.UTF_8), svg.getBytes(StandardCharsets.UTF_8));
+        when(uploads.uploadFile(anyString(), anyString(), any(), anyString())).thenReturn("oss/file");
+        when(typesettingService.submitGangedForme(eq("factory"), any()))
+                .thenReturn(new GangedFormeTask("id", "layout", "job", "svg"));
+        assertTrue(ganging.gangUpBatch("factory", expired, compbus).formeTasks().isEmpty());
+        verifyNoInteractions(typesettingService);
+        assertEquals(1, ganging.gangUpBatch("factory", expired, compbus).formeTasks().size());
+    }
+
+    @Test
     void mixedGangingUsesTheSamePlanAndNeverQueuesAnUnalignedPair() throws Exception {
         var compbus = mock(CompbusGangingService.class);
         var first = remainder("a", 1, "700.1");

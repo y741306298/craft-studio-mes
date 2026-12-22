@@ -27,6 +27,7 @@ import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
+import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.piliofpala.craftstudio.shared.infra.cloud.platforms.alicloud.AliCloudAuthService;
@@ -38,6 +39,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -48,6 +50,67 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 class NormalizedMirrorTest {
+    @Test
+    void timeoutCreatesOneFullResultAndPassesTheOriginalParcelToBothFaces() {
+        var service = spy(new AppTypesettingService());
+        var results = mock(TypesettingResultService.class);
+        setField(service, "typesettingResultService", results);
+        doNothing().when(service).generateNormalizedForme("expanded");
+        var source = board("source");
+        source.setBoardType(TypesettingResult.REMAINDER_BOARD);
+        source.setCreateTime(new Date(0));
+        source.setSingleBoard(true);
+        source.setBackFold(BackFold.FOUR_VERTICAL);
+        source.setBoardParcel(new BoardParcel(1, 1, 400, 1000, 20, 0, 1, "box"));
+        source.getElement().setWidth(BigDecimal.valueOf(1200));
+        source.getElement().setHeight(BigDecimal.valueOf(800));
+        when(results.findGangingSourceInfos("factory", List.of("source"))).thenReturn(List.of(source));
+        when(results.resolveGangingParcelNumber(same(source), any())).thenReturn(37);
+        var section = new GangedFormeInput.Section("source", "g", BigDecimal.ZERO, BigDecimal.valueOf(800));
+        var input = new GangedFormeInput("expanded.svg", BigDecimal.valueOf(1200), BigDecimal.valueOf(1600),
+                List.of(section), "mirror.svg", List.of(section));
+        service.generateGangedForme("expanded", "factory", input);
+        var saved = ArgumentCaptor.forClass(TypesettingResultInfo.class);
+        verify(results).add(saved.capture());
+        var full = saved.getValue();
+        assertEquals(TypesettingResult.FULL_BOARD, full.getBoardType());
+        assertEquals(TypesettingResultStatus.PENDING_FORME.getCode(), full.getStatus());
+        assertEquals(1, full.getTypesettingCells().size());
+        assertEquals("source", full.getTypesettingCells().getFirst().getSourceId());
+        assertEquals(full.getGangedSections(), full.getMirrorSections());
+        assertEquals(37, full.getGangedSections().getFirst().parcelNumber());
+        assertEquals(source.getBoardParcel(), full.getGangedSections().getFirst().boardParcel());
+        assertEquals(BigDecimal.valueOf(800), source.getElement().getHeight());
+        assertEquals(BigDecimal.valueOf(1600), full.getElement().getHeight());
+        verify(service).generateNormalizedForme("expanded");
+    }
+
+    @Test
+    void oneSourceRequiresExpiredWaitAndSmallestFullCanvas() {
+        var source = board("old");
+        source.setCreateTime(new Date(0));
+        source.setPendingGangingSince(new Date(10));
+        source.getElement().setWidth(BigDecimal.valueOf(1200));
+        var input = new GangedFormeInput();
+        input.setWidthMm(BigDecimal.valueOf(1200));
+        var now = new Date(1_800_011);
+        for (var example : Map.of("700", 1600, "1600.001", 1800, "1800.001", 2400).entrySet()) {
+            source.getElement().setHeight(new BigDecimal(example.getKey()));
+            input.setHeightMm(BigDecimal.valueOf(example.getValue()));
+            AppTypesettingService.validateTimeoutExpansion(source, input, now);
+            assertThrows(IllegalArgumentException.class, () ->
+                    AppTypesettingService.validateTimeoutExpansion(source, input, new Date(1_800_010)));
+        }
+        input.setHeightMm(BigDecimal.valueOf(2400));
+        source.getElement().setHeight(BigDecimal.valueOf(700));
+        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateTimeoutExpansion(source, input, now));
+        source.getElement().setHeight(new BigDecimal("2400.001"));
+        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateTimeoutExpansion(source, input, now));
+        source.getElement().setHeight(BigDecimal.valueOf(2000));
+        input.setWidthMm(BigDecimal.valueOf(1000));
+        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateTimeoutExpansion(source, input, now));
+    }
+
     @Test
     void mixedManifestOnlySendsMirrorForCorrespondingPieceAndChecksEachBoard() {
         var a = new ProductionPiece();

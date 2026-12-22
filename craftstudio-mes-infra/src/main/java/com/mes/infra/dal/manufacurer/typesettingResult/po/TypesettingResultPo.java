@@ -19,6 +19,7 @@ import org.springframework.data.mongodb.core.mapping.Field;
 import org.springframework.data.mongodb.core.mapping.FieldType;
 
 import java.math.BigDecimal;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
@@ -43,6 +44,7 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private String processingFlow;
     private String status;
     private String boardType;
+    private Date pendingGangingSince;
     private BackFold backFold;
     private Boolean singleBoard;
     private Boolean isUrgent;

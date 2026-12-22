@@ -46,13 +46,13 @@ class NormalizedLayoutBatchTest {
                 beans.getBeanProvider(CompbusGangingService.class), redis);
         Date end = new Date();
         when(results.findPendingRemainderManufacturers()).thenReturn(List.of("first", "second"));
-        when(ganging.gangUpEligible("first", new Date(0), end, compbus)).thenThrow(new IllegalStateException("failed"));
-        when(ganging.gangUpEligible("second", new Date(0), end, compbus)).thenReturn(empty);
+        when(ganging.gangUpBatch("first", end, compbus)).thenThrow(new IllegalStateException("failed"));
+        when(ganging.gangUpBatch("second", end, compbus)).thenReturn(empty);
         batch.runBatch(end);
         batch.runBatch(end);
         verify(layouts).submitReadyOrders(null);
-        verify(ganging).gangUpEligible("first", new Date(0), end, compbus);
-        verify(ganging).gangUpEligible("second", new Date(0), end, compbus);
+        verify(ganging).gangUpBatch("first", end, compbus);
+        verify(ganging).gangUpBatch("second", end, compbus);
         batch.shutdown();
     }
 

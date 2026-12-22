@@ -107,7 +107,8 @@ class PrintingPlateListRepositoryTest {
             ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
             ObjectId id = new ObjectId();
             mongo.getCollection("typesettingResult").insertMany(List.of(
-                    pending(id).append("element", new Document("nestedSvg", "old.svg").append("nestedMirrorSvg", "back.svg"))
+                    pending(id).append("pendingGangingSince", new Date(42))
+                            .append("element", new Document("nestedSvg", "old.svg").append("nestedMirrorSvg", "back.svg"))
                             .append("materialConfig", new Document("materialId", "board")),
                     pending("reserved"), pending("used"), pending("late").append("createTime", new Date(200)),
                     pending("deleted").append("deleteAt", new Date()).append("manufacturerMetaId", "gone"),
@@ -120,6 +121,10 @@ class PrintingPlateListRepositoryTest {
             assertEquals(id.toHexString(), boards.getFirst().getId());
             assertEquals("back.svg", boards.getFirst().getElement().getNestedMirrorSvg());
             assertEquals("old.svg", boards.getFirst().getElement().getNestedSvg());
+            assertEquals(new Date(42), boards.getFirst().getPendingGangingSince());
+            var source = new TypesettingResultService(repository, null)
+                    .findGangingSourceInfos("factory", List.of(id.toHexString())).getFirst();
+            assertEquals(new Date(42), source.getPendingGangingSince());
             assertEquals("board", boards.getFirst().getMaterialConfig().getMaterialId());
         } finally {
             server.shutdownNow();

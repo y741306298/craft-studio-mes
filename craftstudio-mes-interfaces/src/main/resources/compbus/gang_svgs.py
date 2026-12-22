@@ -98,6 +98,12 @@ def gang_svgs(output, direction_name, max_height, *sources):
     if max_height and bus.size().height > Decimal(max_height):
         sys.exit(3)
 
+    # 超时残版只有一个来源。画布底部补白，不新增分组、标签或刀线。
+    if max_height and len(sources) == 1 and direction == GangingStepDirection.VERTICAL:
+        padding = Decimal(max_height) - bus.size().height
+        if padding > 0:
+            bus.expand_size(0, padding)
+
     unique_component_ids(bus.components, set())
     BusSvgParser().parse_to_svg_file(bus, output)
     tree = ET.parse(output)

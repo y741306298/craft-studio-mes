@@ -66,7 +66,7 @@ public class NormalizedLayoutBatch {
         }
         for (String factory : results.findPendingRemainderManufacturers()) {
             try {
-                var result = ganging.gangUpEligible(factory, new Date(0), cutoff, service);
+                var result = ganging.gangUpBatch(factory, cutoff, service);
                 log.info("残版批处理完成，manufacturerMetaId={}, formeTasks={}, manifest={}",
                         factory, result.formeTasks().size(), result.manifestUrl());
             } catch (InterruptedException ex) {

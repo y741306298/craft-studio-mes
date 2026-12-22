@@ -5,6 +5,7 @@ import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.util.Date;
 import java.util.List;
 
 /** 供排版和印版流程复用现有算法参数的数据视图。 */
@@ -12,6 +13,9 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private String boardType;
+    @Getter
+    @Setter
+    private Date pendingGangingSince;
     @Getter
     @Setter
     private BackFold backFold;

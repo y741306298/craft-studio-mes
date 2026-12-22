@@ -85,6 +85,17 @@ class CompbusGangingServiceTest {
     }
 
     @Test
+    void singleSourcePadsOnlyTheCanvasWithoutAddingAnotherSectionOrCut() throws Exception {
+        var data = service.gangUpVertically(List.of("first.svg"), 1600);
+        var svg = parse(data);
+        assertSize(svg, 1200, 1600);
+        assertEquals(1, svg.getElementsByTagName("path").getLength());
+        var section = GangedSvgGeometry.read(data, List.of("only")).sections().getFirst();
+        assertEquals(0, section.getTopMm().signum());
+        assertEquals(30, section.getHeightMm().intValueExact());
+    }
+
+    @Test
     void transparentBlanksPreserveTheMirrorSectionOffsetsAndDoNotGeneratePaths() throws Exception {
         var a = new RemainderBoardGangingPlanner.Board("a", "o", null, null, false, "t", "m",
                 new BigDecimal("1200"), new BigDecimal("700.1"), "front-a.svg", null);

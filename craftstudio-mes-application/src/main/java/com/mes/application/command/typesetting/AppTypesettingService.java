@@ -80,6 +80,7 @@ import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
@@ -4012,10 +4013,13 @@ public class AppTypesettingService {
 
     private void createGangedFormeResult(String recordId, String manufacturerMetaId, GangedFormeInput input) {
         List<String> sourceIds = input.getSections().stream().map(GangedFormeInput.Section::getSourceResultId).toList();
-        if (sourceIds.size() < 2 || new HashSet<>(sourceIds).size() != sourceIds.size()) {
-            throw new IllegalArgumentException("制版至少需要两张不同的来源残版");
+        if (sourceIds.isEmpty() || new HashSet<>(sourceIds).size() != sourceIds.size()) {
+            throw new IllegalArgumentException("制版来源残版不能为空或重复");
         }
         List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
+        if (sourceIds.size() == 1) {
+            validateTimeoutExpansion(sources.getFirst(), input, new Date());
+        }
         resolveGangedFormeKnife(sources);
         for (TypesettingResultInfo source : sources) {
             if (StringUtils.isBlank(source.getOrderId())) {
@@ -4076,6 +4080,20 @@ public class AppTypesettingService {
             typesettingResultService.add(result);
         } catch (DuplicateKeyException ex) {
             throw new IllegalStateException("来源残版已被其他拼版结果占用", ex);
+        }
+    }
+
+    // 单来源仅允许超时补成最小满版。工作流执行时按数据库中的来源重新校验。
+    static void validateTimeoutExpansion(TypesettingResultInfo source, GangedFormeInput input, Date now) {
+        var element = source.getElement();
+        if (element == null || element.getWidth() == null || input.getWidthMm() == null
+                || input.getWidthMm().compareTo(element.getWidth()) != 0 || input.getHeightMm() == null) {
+            throw new IllegalArgumentException("超时扩版缺少尺寸或改变了来源宽度：" + source.getId());
+        }
+        var target = TypesettingResult.timeoutFullHeight(element.getHeight(), source.getPendingGangingSince(),
+                source.getCreateTime(), now);
+        if (target.isEmpty() || input.getHeightMm().compareTo(BigDecimal.valueOf(target.getAsInt())) != 0) {
+            throw new IllegalArgumentException("来源残版尚未超时或未扩至最小满版：" + source.getId());
         }
     }
 
@@ -5689,6 +5707,7 @@ public class AppTypesettingService {
                             resultInfo.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
                         } else if (REMAINDER_BOARD.equals(resultInfo.getBoardType())) {
                             resultInfo.setStatus(TypesettingResultStatus.PENDING_GANGING.getCode());
+                            resultInfo.setPendingGangingSince(new Date());
                         }
                         resultInfo.setElement(mergeElementKeepingSize(resultInfo.getElement(), element));
                         autoLayoutBoards.add(resultInfo);

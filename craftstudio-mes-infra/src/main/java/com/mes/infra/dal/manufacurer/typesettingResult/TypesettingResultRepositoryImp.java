@@ -87,7 +87,7 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
                     .and("manufacturerMetaId").is(manufacturerMetaId)
                     .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
                     .and("boardType").is(TypesettingResult.REMAINDER_BOARD)).withReadPreference(ReadPreference.primary());
-            details.fields().include("orderId", "typesettingId", "templateCode", "createTime", "singleBoard", "materialConfig.materialId",
+            details.fields().include("orderId", "typesettingId", "templateCode", "createTime", "pendingGangingSince", "singleBoard", "materialConfig.materialId",
                     "materialConfig.materialType", "oriMaterialType", "element.width", "element.height", "element.nestedSvg", "element.nestedMirrorSvg");
             mongoTemplate.find(details, poClass()).stream().map(TypesettingResultPo::toDO).forEach(boards::add);
         }
