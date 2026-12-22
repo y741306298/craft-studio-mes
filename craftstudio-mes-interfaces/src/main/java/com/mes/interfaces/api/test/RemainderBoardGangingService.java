@@ -22,12 +22,14 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.function.BinaryOperator;
 import java.util.stream.Collectors;
@@ -62,23 +64,63 @@ public class RemainderBoardGangingService {
         List<TypesettingResult> pending = results.findPendingRemainderBoards(factory, start, end);
         Set<String> ids = pending.stream().map(TypesettingResult::getOrderId)
                 .filter(StringUtils::isNotBlank).collect(Collectors.toSet());
-        if (ids.isEmpty()) {
-            return new UploadResult(null, List.of(), List.of());
+        Map<String, List<OrderItem>> itemsByOrder = ids.isEmpty() ? Map.of()
+                : orderItems.findLayoutItems(factory, ids).stream().collect(Collectors.groupingBy(OrderItem::getOrderId));
+        List<TypesettingResult> eligible = new ArrayList<>();
+        for (TypesettingResult board : pending) {
+            String reason = itemSkipReason(board.getOrderId(), itemsByOrder);
+            if (reason == null) {
+                eligible.add(board);
+            } else {
+                logDecision(factory, board, batchCutoff, "跳过", null, reason);
+            }
         }
-        var itemsByOrder = orderItems.findLayoutItems(factory, ids).stream()
-                .collect(Collectors.groupingBy(OrderItem::getOrderId));
-        List<TypesettingResult> eligible = pending.stream().filter(board -> {
-            List<OrderItem> items = itemsByOrder.get(board.getOrderId());
-            return items != null && items.stream().allMatch(item -> item.getStatus() == OrderStatus.IN_PRODUCTION
-                    && item.hasFlatbedIndoorPhotoProcess());
-        }).toList();
         Preview preview = prepare(factory, eligible, true, batchCutoff);
-        log.info("规范化残版拼版，manufacturerMetaId={}, pending={}, combinations={}, unmatched={}",
-                factory, pending.size(), preview.combinations().size(), preview.unmatched().size());
+        int matched = preview.combinations().stream().mapToInt(c -> c.boards().size()).sum();
+        log.info("规范化残版拼版，manufacturerMetaId={}, pending={}, combinations={}, unmatched={}, skipped={}, mode={}",
+                factory, pending.size(), preview.combinations().size(), preview.unmatched().size(),
+                pending.size() - matched - preview.unmatched().size(), batchCutoff == null ? "手动" : "定时");
         if (preview.combinations().isEmpty()) {
+            log.info("跳过制版，manufacturerMetaId={}, reason={}", factory,
+                    pending.isEmpty() ? "本轮无可用待拼残版" : "本轮没有可提交的组合或扩版");
             return new UploadResult(null, List.of(), List.of());
         }
         return upload(preview, compbus, "normalized-layout/remainder-ganging/");
+    }
+
+    private static String itemSkipReason(String orderId, Map<String, List<OrderItem>> itemsByOrder) {
+        if (StringUtils.isBlank(orderId)) {
+            return "缺少订单号";
+        }
+        List<OrderItem> items = itemsByOrder.get(orderId);
+        if (items == null || items.isEmpty()) {
+            return "未查到本厂订单项";
+        }
+        for (OrderItem item : items) {
+            if (item.getStatus() != OrderStatus.IN_PRODUCTION) {
+                return "订单项不在生产中";
+            }
+            if (!item.hasFlatbedIndoorPhotoProcess()) {
+                return "订单项工艺不符合拼版条件";
+            }
+        }
+        return null;
+    }
+
+    private static void logDecision(String factory, TypesettingResult board, Date cutoff, String decision,
+                                    Integer targetHeight, String reason) {
+        if (cutoff == null) {
+            return; // 测试预览和手动补提的结束时间不能用作实际等待时间。
+        }
+        Date since = board.getPendingGangingSince() != null ? board.getPendingGangingSince() : board.getCreateTime();
+        Long waitMinutes = since == null ? null : Duration.between(since.toInstant(), cutoff.toInstant()).toMinutes();
+        var element = board.getElement();
+        BigDecimal width = element == null ? null : element.getWidth();
+        log.info("残版选板，manufacturerMetaId={}, resultId={}, orderId={}, since={}, cutoff={}, waitMinutes={}, "
+                        + "widthMm={}, heightMm={}, decision={}, targetWidthMm={}, targetHeightMm={}, reason={}",
+                factory, board.getId(), board.getOrderId(), since == null ? null : since.toInstant(), cutoff.toInstant(),
+                waitMinutes, width, element == null ? null : element.getHeight(), decision,
+                targetHeight == null ? null : width, targetHeight, reason);
     }
 
     Preview prepare(String manufacturerMetaId, Date startTime, Date endTime) {
@@ -89,23 +131,24 @@ public class RemainderBoardGangingService {
                             Date batchCutoff) {
         Map<String, Date> orderTimes = loadOrderTimes(manufacturerMetaId, pending, requireActiveOrder);
         List<Board> boards = new ArrayList<>();
-        Map<String, Integer> expansionHeights = new HashMap<>();
+        Map<String, TypesettingResult> sources = new HashMap<>();
         List<UnmatchedBoard> unmatched = new ArrayList<>();
         for (TypesettingResult result : pending) {
             if (requireActiveOrder && !orderTimes.containsKey(result.getOrderId())) {
+                logDecision(manufacturerMetaId, result, batchCutoff, "跳过", null, "未查到本厂有效订单");
                 continue;
             }
             String materialId = result.getMaterialConfig() == null ? null : result.getMaterialConfig().getMaterialId();
             TypesettingResultElement element = result.getElement();
             if (StringUtils.isBlank(materialId) || element == null || StringUtils.isBlank(element.getNestedSvg())
                     || !positive(element.getWidth()) || !positive(element.getHeight())) {
-                unmatched.add(new UnmatchedBoard(result.getId(), result.getOrderId(), "缺少材料、SVG 或有效尺寸"));
+                String reason = StringUtils.isBlank(materialId) ? "缺少材料 ID"
+                        : element == null || StringUtils.isBlank(element.getNestedSvg()) ? "缺少正面 SVG" : "宽高无效";
+                unmatched.add(new UnmatchedBoard(result.getId(), result.getOrderId(), reason));
+                logDecision(manufacturerMetaId, result, batchCutoff, "未匹配", null, reason);
                 continue;
             }
-            if (batchCutoff != null) {
-                TypesettingResult.timeoutFullHeight(element.getHeight(), result.getPendingGangingSince(),
-                        result.getCreateTime(), batchCutoff).ifPresent(h -> expansionHeights.put(result.getId(), h));
-            }
+            sources.put(result.getId(), result);
             Date orderTime = orderTimes.get(result.getOrderId());
             if (orderTime == null) {
                 orderTime = result.getCreateTime();
@@ -116,19 +159,37 @@ public class RemainderBoardGangingService {
         }
 
         List<Combination> combinations = RemainderBoardGangingPlanner.plan(boards, NORMALIZED_BOARD_HEIGHTS_MM);
-        Set<String> used = combinations.stream().flatMap(combination -> combination.boards().stream())
-                .map(Board::id).collect(Collectors.toSet());
+        for (Combination combination : combinations) {
+            for (Board board : combination.boards()) {
+                TypesettingResult source = sources.remove(board.id());
+                logDecision(manufacturerMetaId, source, batchCutoff, "正常拼版", null, "已匹配同材料同宽残版");
+            }
+        }
         for (Board board : boards) {
-            if (used.contains(board.id())) {
+            TypesettingResult source = sources.get(board.id());
+            if (source == null) {
                 continue;
             }
             // 正常组合优先。仅对仍未匹配的超时板建立单来源任务，沿用来源占用和去重。
-            Integer target = expansionHeights.get(board.id());
-            if (target != null) {
+            OptionalInt height = batchCutoff == null ? OptionalInt.empty() : TypesettingResult.timeoutFullHeight(
+                    board.heightMm(), source.getPendingGangingSince(), source.getCreateTime(), batchCutoff);
+            if (height.isPresent()) {
+                int target = height.getAsInt();
                 combinations.add(new Combination(List.of(board), target, board.heightMm(),
                         BigDecimal.valueOf(target).subtract(board.heightMm())));
+                logDecision(manufacturerMetaId, source, batchCutoff, "超时扩版", target, "正常拼版未匹配且等待超过30分钟");
             } else {
                 unmatched.add(new UnmatchedBoard(board.id(), board.orderId(), "没有同材料同宽且不超高的组合"));
+                if (batchCutoff != null) {
+                    String reason = "未找到正常组合，等待未超过30分钟";
+                    if (source.getPendingGangingSince() == null && source.getCreateTime() == null) {
+                        reason = "缺少待拼时间和创建时间";
+                    } else if (NORMALIZED_BOARD_HEIGHTS_MM.stream()
+                            .noneMatch(h -> BigDecimal.valueOf(h).compareTo(board.heightMm()) >= 0)) {
+                        reason = "高度超过最大标准满版，不能扩版";
+                    }
+                    logDecision(manufacturerMetaId, source, batchCutoff, "未匹配", null, reason);
+                }
             }
         }
         return new Preview(manufacturerMetaId, combinations, unmatched);
@@ -191,6 +252,11 @@ public class RemainderBoardGangingService {
                 log.warn("拼版 SVG 已上传，印版任务入队失败，manufacturerMetaId={}, sources={}",
                         preview.manufacturerMetaId(), sources, ex);
                 failures.add(new FailedGroup(sources, combination.sourceHeightMm(), "印版任务入队失败：" + ex.getMessage()));
+            }
+            if (formeTask != null) {
+                log.info("残版制版任务已入队，manufacturerMetaId={}, sourceIds={}, resultId={}, graphicsTaskId={}",
+                        preview.manufacturerMetaId(), boards.stream().map(Board::id).toList(),
+                        formeTask.recordId(), formeTask.graphicsTaskId());
             }
             Board anchor = boards.getFirst();
             groups.add(new GangedBoard(svgUrl, mirrorUrl, anchor.materialType(), anchor.materialId(), geometry.widthMm(),

@@ -46,6 +46,9 @@ public class NormalizedLayoutService {
         record OrderKey(String orderId, String factory) {}
         var ready = tasks.findReadyLayouts(orderId).stream()
                 .map(task -> new OrderKey(task.getOrderId(), task.getManufacturerMetaId())).distinct().toList();
+        if (orderId == null) {
+            log.info("规范化订单补扫，待处理订单数={}", ready.size());
+        }
         for (OrderKey key : ready) {
             try {
                 submit(key.orderId(), key.factory(), true);
@@ -80,6 +83,7 @@ public class NormalizedLayoutService {
         List<String> taskIds = generation.stream().filter(ProductionPieceGenerationTask::isAutoLayoutPending)
                 .map(ProductionPieceGenerationTask::getId).toList();
         if (automatic && taskIds.isEmpty()) {
+            log.info("跳过规范化排版，已无待提交任务，orderId={}, manufacturerMetaId={}", id, factory);
             return null;
         }
         OrderInfo order = orders.findByOrderIdAndManufacturerId(id, factory);
@@ -98,6 +102,8 @@ public class NormalizedLayoutService {
         if (generating || order.getStatus() == OrderStatus.FAILED
                 || items.stream().anyMatch(item -> item.getStatus() != OrderStatus.IN_PRODUCTION)) {
             if (automatic) {
+                log.info("跳过规范化排版，orderId={}, manufacturerMetaId={}, reason={}", id, factory,
+                        generating ? "零件仍在生成" : order.getStatus() == OrderStatus.FAILED ? "订单处理失败" : "订单项不在生产中");
                 return null;
             }
             throw new IllegalArgumentException("订单项尚未全部预处理成功");

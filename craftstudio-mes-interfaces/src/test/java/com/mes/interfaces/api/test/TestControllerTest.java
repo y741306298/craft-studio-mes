@@ -1,5 +1,8 @@
 package com.mes.interfaces.api.test;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
 import com.mes.application.command.graphics.GraphicsWorkflowService;
@@ -24,6 +27,7 @@ import com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.Typese
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -36,6 +40,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Set;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -332,6 +337,50 @@ class TestControllerTest {
         assertEquals("single", input.getSections().getFirst().getSourceResultId());
         assertEquals(input.getSections(), input.getMirrorSections());
         assertTrue(input.getMirrorSvgUrl().endsWith("-Mirror.svg"));
+    }
+
+    @Test
+    void batchLogsEachDecisionAndActualWaitEvenWhenNoSvgCanBeUploaded() throws Exception {
+        var compbus = mock(CompbusGangingService.class);
+        var cutoff = Date.from(Instant.parse("2026-12-22T04:40:00Z"));
+        var old = remainder("expired", cutoff.getTime() - 55 * 60_000L, "800.0");
+        old.setPendingGangingSince(Date.from(Instant.parse("2026-12-22T03:55:48.964Z")));
+        var fresh = remainder("fresh", cutoff.getTime() - 60_000, "1700");
+        var mixed = remainder("mixed", 1, "800");
+        var missing = remainder("missing", 2, "800");
+        var invalid = remainder("invalid", 3, "800");
+        invalid.getElement().setNestedSvg(null);
+        when(results.findPendingRemainderBoards("factory", new Date(0), cutoff))
+                .thenReturn(List.of(old, fresh, mixed, missing, invalid));
+        when(items.findLayoutItems(eq("factory"), any())).thenReturn(List.of(
+                item("expired-order", "写真板材直喷(水性)"), item("fresh-order", "平板户内写真"),
+                item("mixed-order", "其他工艺"), item("missing-order", "平板户内写真"),
+                item("invalid-order", "平板户内写真")));
+        when(orders.findByOrderIds(any())).thenReturn(List.of(
+                order("expired-order", 1), order("fresh-order", 2), order("invalid-order", 3)));
+        when(compbus.gangUpVertically(any(), eq(1600))).thenThrow(new IllegalStateException("SVG unavailable"));
+
+        var logger = (Logger) LoggerFactory.getLogger(RemainderBoardGangingService.class);
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            assertTrue(ganging.gangUpBatch("factory", cutoff, compbus).formeTasks().isEmpty());
+        } finally {
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+        var lines = logs.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .filter(line -> line.startsWith("残版选板")).toList();
+        assertThat(lines).hasSize(5)
+                .anySatisfy(s -> assertThat(s).contains("resultId=expired", "waitMinutes=44", "decision=超时扩版",
+                        "targetWidthMm=1200", "targetHeightMm=1600", "cutoff=2026-12-22T04:40:00Z"))
+                .anySatisfy(s -> assertThat(s).contains("resultId=fresh", "waitMinutes=1", "decision=未匹配"))
+                .anySatisfy(s -> assertThat(s).contains("resultId=mixed", "decision=跳过", "订单项工艺"))
+                .anySatisfy(s -> assertThat(s).contains("resultId=missing", "未查到本厂有效订单"))
+                .anySatisfy(s -> assertThat(s).contains("resultId=invalid", "缺少正面 SVG"))
+                .allSatisfy(s -> assertThat(s).doesNotContain("https://"));
+        verifyNoInteractions(typesettingService);
     }
 
     @Test

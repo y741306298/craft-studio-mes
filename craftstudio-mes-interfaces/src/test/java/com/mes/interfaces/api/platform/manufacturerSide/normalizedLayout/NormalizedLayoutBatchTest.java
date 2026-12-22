@@ -1,5 +1,8 @@
 package com.mes.interfaces.api.platform.manufacturerSide.normalizedLayout;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
 import com.mes.application.command.typesetting.NormalizedLayoutService;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
@@ -7,7 +10,9 @@ import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
 import com.mes.interfaces.api.test.CompbusGangingService;
 import com.mes.interfaces.api.test.RemainderBoardGangingService;
 import com.mes.interfaces.api.test.RemainderBoardGangingService.UploadResult;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -18,8 +23,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -32,28 +43,138 @@ class NormalizedLayoutBatchTest {
     private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
     private final UploadResult empty = new UploadResult(null, List.of(), List.of());
 
-    @Test
+    private final Logger logger = (Logger) LoggerFactory.getLogger(NormalizedLayoutBatch.class);
+    private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
     @SuppressWarnings("unchecked")
+    private final ValueOperations<String, Object> values = mock(ValueOperations.class);
+    private NormalizedLayoutBatch batch;
+
+    @SuppressWarnings("unchecked")
+    private void startBatch(long timeoutMs) {
+        logs.list = new CopyOnWriteArrayList<>();
+        logs.start();
+        logger.addAppender(logs);
+        RedisTemplate<String, Object> redis = mock(RedisTemplate.class);
+        when(redis.opsForValue()).thenReturn(values);
+        beans.addBean("compbus", compbus);
+        batch = new NormalizedLayoutBatch(layouts, results, ganging,
+                beans.getBeanProvider(CompbusGangingService.class), redis, timeoutMs);
+    }
+
+    @AfterEach
+    void cleanup() {
+        if (batch != null) {
+            batch.shutdown();
+        }
+        logger.detachAppender(logs);
+        logs.stop();
+    }
+
+    private List<String> messages(String part) {
+        return logs.list.stream().map(ILoggingEvent::getFormattedMessage).filter(s -> s.contains(part)).toList();
+    }
+
+    private void waitForRuns(int count) {
+        await().atMost(Duration.ofSeconds(5)).until(() -> messages("规范化排版批处理结束").size() == count);
+    }
+
+    @Test
     void scheduledRunIncludesOlderRemaindersIsolatesFactoriesAndSkipsDuplicateTicks() throws Exception {
         var scheduled = NormalizedLayoutBatch.class.getMethod("schedule").getAnnotation(Scheduled.class);
         assertEquals("0 */10 * * * *", scheduled.cron());
-        RedisTemplate<String, Object> redis = mock(RedisTemplate.class);
-        ValueOperations<String, Object> values = mock(ValueOperations.class);
-        when(redis.opsForValue()).thenReturn(values);
-        when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true, false);
-        beans.addBean("compbus", compbus);
-        var batch = new NormalizedLayoutBatch(layouts, results, ganging,
-                beans.getBeanProvider(CompbusGangingService.class), redis);
-        Date end = new Date();
+        startBatch(600_000);
+        Date end = new Date(1_200_000);
+        for (String key : List.of("mes:normalized-layout:batch:2", "mes:normalized-layout:orders:2")) {
+            when(values.setIfAbsent(key, "1", Duration.ofMinutes(20))).thenReturn(true, false);
+        }
         when(results.findPendingRemainderManufacturers()).thenReturn(List.of("first", "second"));
         when(ganging.gangUpBatch("first", end, compbus)).thenThrow(new IllegalStateException("failed"));
         when(ganging.gangUpBatch("second", end, compbus)).thenReturn(empty);
         batch.runBatch(end);
+        waitForRuns(2);
         batch.runBatch(end);
+        waitForRuns(4);
         verify(layouts).submitReadyOrders(null);
         verify(ganging).gangUpBatch("first", end, compbus);
         verify(ganging).gangUpBatch("second", end, compbus);
-        batch.shutdown();
+        assertThat(messages("acquired=true")).hasSize(2);
+        assertThat(messages("acquired=false")).hasSize(2);
+        assertThat(messages("批处理触发")).hasSize(2).last().asString()
+                .doesNotContain("previousOrderMs=null", "previousGangingMs=null");
+    }
+
+    @Test
+    void blockedOrderScanDoesNotDelayGangingOrRestartOnTimeout() throws Exception {
+        startBatch(500);
+        var release = new CountDownLatch(1);
+        when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(results.findPendingRemainderManufacturers()).thenReturn(List.of("factory"));
+        when(ganging.gangUpBatch(eq("factory"), any(), eq(compbus))).thenReturn(empty);
+        doAnswer(call -> {
+            release.await();
+            return null;
+        }).when(layouts).submitReadyOrders(null);
+
+        batch.runBatch(new Date(0));
+        waitForRuns(1);
+        await().atMost(Duration.ofSeconds(5)).until(() -> !messages("批处理超时，task=订单补扫").isEmpty());
+        assertThat(messages("批处理超时，task=订单补扫")).singleElement().asString()
+                .contains("thread=normalized-order-scan", "CountDownLatch.await");
+        batch.runBatch(new Date(600_000));
+        waitForRuns(2);
+        verify(ganging, times(2)).gangUpBatch(eq("factory"), any(), eq(compbus));
+        verify(layouts).submitReadyOrders(null);
+        assertThat(messages("跳过订单补扫，上一轮仍在运行")).hasSize(1);
+        release.countDown();
+        waitForRuns(3);
+    }
+
+    @Test
+    void timedOutGangingStaysReservedUntilWorkerExitsWhileOrdersContinue() throws Exception {
+        startBatch(500);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(results.findPendingRemainderManufacturers()).thenReturn(List.of("factory"));
+        when(ganging.gangUpBatch(eq("factory"), any(), eq(compbus))).thenAnswer(call -> {
+            entered.countDown();
+            release.await();
+            return empty;
+        });
+
+        batch.runBatch(new Date(0));
+        assertTrue(entered.await(5, TimeUnit.SECONDS));
+        waitForRuns(1);
+        await().atMost(Duration.ofSeconds(5)).until(() -> !messages("批处理超时，task=残版拼版").isEmpty());
+        batch.runBatch(new Date(600_000));
+        waitForRuns(2);
+        verify(layouts, times(2)).submitReadyOrders(null);
+        verify(ganging).gangUpBatch(eq("factory"), any(), eq(compbus));
+        verify(values, never()).setIfAbsent(eq("mes:normalized-layout:batch:1"), any(), any(Duration.class));
+        assertThat(messages("跳过残版拼版，上一轮仍在运行")).hasSize(1);
+        release.countDown();
+        waitForRuns(3);
+        batch.runBatch(new Date(1_200_000));
+        waitForRuns(5);
+        verify(ganging).gangUpBatch("factory", new Date(1_200_000), compbus);
+        assertThat(messages("批处理超时，task=残版拼版")).hasSize(1);
+    }
+
+    @Test
+    void redisFailureDoesNotBlockOtherJobOrNextSlot() {
+        startBatch(600_000);
+        when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
+        when(values.setIfAbsent("mes:normalized-layout:batch:0", "1", Duration.ofMinutes(20)))
+                .thenThrow(new IllegalStateException("redis unavailable"));
+        batch.runBatch(new Date(0));
+        waitForRuns(2);
+        batch.runBatch(new Date(600_000));
+        waitForRuns(4);
+        verify(layouts, times(2)).submitReadyOrders(null);
+        verify(results).findPendingRemainderManufacturers();
+        assertThat(messages("批处理异常")).singleElement().asString()
+                .contains("stage=获取 Redis 时段锁", "mes:normalized-layout:batch:0");
+        assertThat(messages("未找到有待拼残版的工厂")).hasSize(1);
     }
 
     @Test
