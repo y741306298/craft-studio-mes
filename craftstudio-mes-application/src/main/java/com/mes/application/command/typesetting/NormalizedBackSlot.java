@@ -1,11 +1,12 @@
 package com.mes.application.command.typesetting;
 
+import com.mes.application.command.api.req.FormeGenerationRequest.Line;
+import com.mes.application.command.api.req.FormeGenerationRequest.MachiningItem;
+import com.mes.application.command.api.req.FormeGenerationRequest.MachiningParam;
+import com.mes.application.command.api.req.FormeGenerationRequest.Point;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachining;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningItem;
-import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningParam;
-import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Line;
-import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Point;
-import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
+import com.mes.application.command.typesetting.enums.MachiningCompType;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -13,6 +14,7 @@ import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -20,24 +22,22 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** 折叠开背和工艺开槽分别使用 SP12 和 SP21，坐标均以原板左上角为起点。 */
+/** SP12 折叠线使用印版坐标，SP21 反面开槽使用零件局部坐标。 */
 final class NormalizedBackSlot {
     private NormalizedBackSlot() {
     }
 
-    static GlobalMachining full(GlobalMachining configured, TypesettingResultInfo board,
-                                Map<String, ProductionPiece> pieces) {
+    static GlobalMachining full(GlobalMachining configured, TypesettingResultInfo board) {
         List<Line> lines = new ArrayList<>();
         addLines(lines, board, board.getBackFold(), BigDecimal.ZERO);
-        return withSlots(configured, lines, procedureSlots(board, BigDecimal.ZERO, pieces));
+        return withFolds(configured, lines);
     }
 
     static GlobalMachining ganged(GlobalMachining configured, List<GangedFormeSection> sections,
-                                  List<TypesettingResultInfo> sources, Map<String, ProductionPiece> pieces) {
+                                  List<TypesettingResultInfo> sources) {
         Map<String, TypesettingResultInfo> byId = sources.stream()
                 .collect(Collectors.toMap(TypesettingResultInfo::getId, Function.identity()));
         List<Line> lines = new ArrayList<>();
-        List<GlobalMachiningParam> slots = new ArrayList<>();
         for (GangedFormeSection section : sections) {
             TypesettingResultInfo source = byId.get(section.sourceResultId());
             if (source == null || source.getElement() == null) {
@@ -49,78 +49,73 @@ final class NormalizedBackSlot {
                 fold = BackFold.forRemainder(source.getElement().getHeight(), "1/1".equals(source.getTemplateCode()));
             }
             addLines(lines, source, fold, section.topMm());
-            slots.addAll(procedureSlots(source, section.topMm(), pieces));
         }
-        return withSlots(configured, lines, slots);
+        return withFolds(configured, lines);
     }
 
-    private static List<GlobalMachiningParam> procedureSlots(TypesettingResultInfo board, BigDecimal topMm,
-                                                            Map<String, ProductionPiece> pieces) {
-        // 排版只保留公共工艺前缀。优先读取本板实际零件，避免混排时遗漏开槽或套用其他板的参数。
-        Set<GlobalMachiningParam> params = new LinkedHashSet<>();
-        if (board.getTypesettingCells() != null) {
-            for (var cell : board.getTypesettingCells()) {
-                if (cell == null || cell.getSourceId() == null) {
-                    continue;
-                }
-                ProductionPiece piece = pieces.get(cell.getSourceId());
-                if (piece != null) {
-                    addProcedureSlots(params, piece.getProcedureFlow(), topMm, board.getId());
-                }
-            }
-        }
-        if (params.isEmpty()) {
-            addProcedureSlots(params, board.getProcedureFlow(), topMm, board.getId());
-        }
-        return List.copyOf(params);
-    }
-
-    private static void addProcedureSlots(Set<GlobalMachiningParam> params, ProcedureFlow flow,
-                                          BigDecimal topMm, String boardId) {
-        if (flow == null || flow.getNodes() == null) {
-            return;
-        }
-        for (var node : flow.getNodes()) {
-            if (node == null || !"反面开槽".equals(node.getNodeName()) || node.getParamConfigs() == null) {
+    static List<MachiningItem> procedureSlots(Collection<ProductionPiece> pieces) {
+        List<MachiningItem> items = new ArrayList<>();
+        for (ProductionPiece piece : pieces) {
+            String pieceId = piece.getId();
+            var flow = piece.getProcedureFlow();
+            if (pieceId == null || pieceId.isBlank() || flow == null || flow.getNodes() == null) {
                 continue;
             }
-            for (var config : node.getParamConfigs()) {
-                var param = config == null ? null : config.getParam();
-                if (param == null || !"LINES".equals(param.get("type"))) {
+            // 同一零件的多组槽线合并到一个 param，不跨零件去重，也不叠加拼版偏移。
+            Set<Line> lines = new LinkedHashSet<>();
+            for (var node : flow.getNodes()) {
+                if (node == null || !"反面开槽".equals(node.getNodeName()) || node.getParamConfigs() == null) {
                     continue;
                 }
-                if (!(param.get("lines") instanceof List<?> lines) || lines.isEmpty()) {
-                    throw new IllegalArgumentException("反面开槽缺少线段：" + boardId);
-                }
-                List<Line> converted = new ArrayList<>();
-                for (Object value : lines) {
-                    if (!(value instanceof Map<?, ?> line)) {
-                        throw new IllegalArgumentException("反面开槽线段格式错误：" + boardId);
+                for (var config : node.getParamConfigs()) {
+                    var param = config == null ? null : config.getParam();
+                    if (param != null && "LINES".equals(param.get("type"))) {
+                        addSlotLines(lines, param.get("lines"), pieceId);
                     }
-                    Line slot = new Line();
-                    slot.setStart(slotPoint(line.get("start"), topMm, boardId));
-                    slot.setEnd(slotPoint(line.get("end"), topMm, boardId));
-                    converted.add(slot);
                 }
-                params.add(lineParam(converted));
+            }
+            if (!lines.isEmpty()) {
+                MachiningItem item = new MachiningItem();
+                item.setCompId(pieceId);
+                item.setCompType(MachiningCompType.SLOT.getCode());
+                item.setMachiningType("SLOT");
+                item.setKnife("SP21");
+                item.setParam(lineParam(List.copyOf(lines)));
+                items.add(item);
             }
         }
+        return items;
     }
 
-    private static Point slotPoint(Object value, BigDecimal topMm, String boardId) {
-        if (!(value instanceof Map<?, ?> point)) {
-            throw new IllegalArgumentException("反面开槽缺少端点：" + boardId);
+    private static void addSlotLines(Set<Line> lines, Object value, String pieceId) {
+        if (!(value instanceof List<?> segments) || segments.isEmpty()) {
+            throw new IllegalArgumentException("反面开槽缺少线段：" + pieceId);
         }
-        return point(toMm(point.get("x"), boardId), toMm(point.get("y"), boardId).add(topMm));
+        for (Object segment : segments) {
+            if (!(segment instanceof Map<?, ?> line)) {
+                throw new IllegalArgumentException("反面开槽线段格式错误：" + pieceId);
+            }
+            Line slot = new Line();
+            slot.setStart(slotPoint(line.get("start"), pieceId));
+            slot.setEnd(slotPoint(line.get("end"), pieceId));
+            lines.add(slot);
+        }
     }
 
-    private static BigDecimal toMm(Object value, String boardId) {
+    private static Point slotPoint(Object value, String pieceId) {
+        if (!(value instanceof Map<?, ?> point)) {
+            throw new IllegalArgumentException("反面开槽缺少端点：" + pieceId);
+        }
+        return point(toMm(point.get("x"), pieceId), toMm(point.get("y"), pieceId));
+    }
+
+    private static BigDecimal toMm(Object value, String pieceId) {
         // 兼容 MongoDB 数值和导出的扩展 JSON，避免经由 float 丢失小数精度。
         Object cm = value instanceof Map<?, ?> decimal ? decimal.get("$numberDecimal") : value;
         try {
             return new BigDecimal(String.valueOf(cm)).movePointRight(1);
         } catch (NumberFormatException ex) {
-            throw new IllegalArgumentException("反面开槽坐标无效：" + boardId, ex);
+            throw new IllegalArgumentException("反面开槽坐标无效：" + pieceId, ex);
         }
     }
 
@@ -156,35 +151,26 @@ final class NormalizedBackSlot {
         return point;
     }
 
-    private static GlobalMachiningParam lineParam(List<Line> lines) {
-        GlobalMachiningParam param = new GlobalMachiningParam();
+    private static MachiningParam lineParam(List<Line> lines) {
+        MachiningParam param = new MachiningParam();
         param.setType("LINES");
         param.setLines(lines);
         return param;
     }
 
-    private static GlobalMachiningItem slotItem(String knife, List<GlobalMachiningParam> params) {
-        GlobalMachiningItem item = new GlobalMachiningItem();
-        item.setMachiningType("SLOT");
-        item.setKnife(knife);
-        item.setParams(params);
-        return item;
-    }
-
-    private static GlobalMachining withSlots(GlobalMachining configured, List<Line> folds,
-                                             List<GlobalMachiningParam> slots) {
-        if (folds.isEmpty() && slots.isEmpty()) {
+    private static GlobalMachining withFolds(GlobalMachining configured, List<Line> folds) {
+        if (folds.isEmpty()) {
             return configured;
         }
+        GlobalMachiningItem item = new GlobalMachiningItem();
+        item.setMachiningType("CUTTING");
+        item.setKnife("SP12");
+        item.setParams(List.of(lineParam(folds)));
+
         // 配置是跨订单共享的，每次制版独立追加，重试时不会累加上一次的开背线。
         GlobalMachining machining = new GlobalMachining();
         List<GlobalMachiningItem> items = new ArrayList<>(configured.getItems());
-        if (!folds.isEmpty()) {
-            items.add(slotItem("SP12", List.of(lineParam(folds))));
-        }
-        if (!slots.isEmpty()) {
-            items.add(slotItem("SP21", slots));
-        }
+        items.add(item);
         machining.setItems(items);
         return machining;
     }

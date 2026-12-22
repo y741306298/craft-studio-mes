@@ -1,5 +1,6 @@
 package com.mes.application.command.api.req;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.mes.application.command.api.vo.CallbackConfig;
 import com.mes.application.command.api.vo.UploadConfig;
 import lombok.AllArgsConstructor;
@@ -39,7 +40,7 @@ public class FormeGenerationRequest {
     @Data
     public static class MachiningItem {
         private String compId;
-        /** 加工对象类型编码：FORME 或 PART，目前仅支持 PART。 */
+        /** 加工对象类型编码，见 MachiningCompType。 */
         private String compType;
         /** 加工类型，例如 CUTTING 或 SLOT。 */
         private String machiningType;
@@ -48,10 +49,24 @@ public class FormeGenerationRequest {
     }
 
     @Data
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class MachiningParam {
         private String type;
         private List<BigDecimal> xs;
         private List<BigDecimal> ys;
+        private List<Line> lines;
+    }
+
+    @Data
+    public static class Line {
+        private Point start;
+        private Point end;
+    }
+
+    @Data
+    public static class Point {
+        private BigDecimal x = BigDecimal.ZERO;
+        private BigDecimal y = BigDecimal.ZERO;
     }
 
     @Data

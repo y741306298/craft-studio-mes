@@ -1,6 +1,7 @@
 package com.mes.application.command.api.req;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.mes.application.command.api.req.FormeGenerationRequest.Point;
 import com.mes.application.command.api.vo.CallbackConfig;
 import com.mes.application.command.api.vo.UploadConfig;
 import lombok.Data;
@@ -39,28 +40,7 @@ public class NormalizedFormeGenerationRequest {
     public static class GlobalMachiningItem {
         private String machiningType;
         private String knife;
-        private List<GlobalMachiningParam> params;
-    }
-
-    @Data
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public static class GlobalMachiningParam {
-        private String type;
-        private List<BigDecimal> xs;
-        private List<BigDecimal> ys;
-        private List<Line> lines;
-    }
-
-    @Data
-    public static class Line {
-        private Point start;
-        private Point end;
-    }
-
-    @Data
-    public static class Point {
-        private BigDecimal x = BigDecimal.ZERO;
-        private BigDecimal y = BigDecimal.ZERO;
+        private List<FormeGenerationRequest.MachiningParam> params;
     }
 
     @Data

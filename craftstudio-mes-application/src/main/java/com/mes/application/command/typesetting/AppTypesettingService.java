@@ -1,6 +1,7 @@
 package com.mes.application.command.typesetting;
 
 import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 import com.mes.application.command.api.AlgorithmCoreApiService;
 import com.mes.application.command.graphics.GraphicsWorkflowService;
 import com.mes.domain.shared.graphics.GraphicsWorkflow;
@@ -2467,13 +2468,13 @@ public class AppTypesettingService {
 
     private List<FormeGenerationRequest.MachiningItem> buildMachiningItems(TypesettingInfo typesettingInfo) {
         var cells = typesettingInfo == null ? null : typesettingInfo.getTypesettingCells();
-        return buildSliceItems(machiningPieces(cells).values());
+        return buildSliceItems(machiningPieces(cells));
     }
 
     /** 小块裁切和反面开槽共用同一批零件，保留来源顺序。 */
-    private Map<String, ProductionPiece> machiningPieces(List<TypesettingSourceCell> cells) {
+    private List<ProductionPiece> machiningPieces(List<TypesettingSourceCell> cells) {
         if (CollectionUtils.isEmpty(cells)) {
-            return Map.of();
+            return List.of();
         }
         Set<String> partIds = cells.stream()
                 .filter(Objects::nonNull)
@@ -2482,17 +2483,10 @@ public class AppTypesettingService {
                 .filter(StringUtils::isNotBlank)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         if (partIds.isEmpty()) {
-            return Map.of();
+            return List.of();
         }
         Map<String, ProductionPiece> pieces = productionPieceService.findByIds(partIds);
-        Map<String, ProductionPiece> ordered = new LinkedHashMap<>();
-        for (String partId : partIds) {
-            ProductionPiece piece = pieces.get(partId);
-            if (piece != null) {
-                ordered.put(partId, piece);
-            }
-        }
-        return ordered;
+        return partIds.stream().map(pieces::get).filter(Objects::nonNull).toList();
     }
 
     private List<FormeGenerationRequest.MachiningItem> buildSliceItems(Collection<ProductionPiece> pieces) {
@@ -2512,14 +2506,14 @@ public class AppTypesettingService {
                         continue;
                     }
                     // 仅映射 xs/ys，兼容参数 DTO 与 Map，不透传工艺元数据。
-                    FormeGenerationRequest.MachiningParam param = JSON.parseObject(
-                            JSON.toJSONString(config.getParam()), FormeGenerationRequest.MachiningParam.class);
-                    if (param.getXs() == null && param.getYs() == null) {
+                    var grid = new JSONObject(config.getParam());
+                    if (grid.get("xs") == null && grid.get("ys") == null) {
                         continue;
                     }
                     // 数据库存储 cm，印版生成算法使用 mm；只转换请求副本。
-                    param.setXs(convertSliceCoordinatesToMm(param.getXs()));
-                    param.setYs(convertSliceCoordinatesToMm(param.getYs()));
+                    var param = new FormeGenerationRequest.MachiningParam();
+                    param.setXs(convertSliceCoordinatesToMm(grid.getList("xs", BigDecimal.class)));
+                    param.setYs(convertSliceCoordinatesToMm(grid.getList("ys", BigDecimal.class)));
                     param.setType("GRID");
                     FormeGenerationRequest.MachiningItem machiningConfig = new FormeGenerationRequest.MachiningItem();
                     machiningConfig.setCompId(piece.getId());
@@ -4246,24 +4240,22 @@ public class AppTypesettingService {
         String callbackUrl = normalizedFormeCallbackUrl();
         String manufacturerMetaId = result.getManufacturerMetaId();
         String knife;
-        List<FormeGenerationRequest.MachiningItem> machiningItems;
+        List<TypesettingSourceCell> sourceCells;
         var globalMachining = normalizedFormeProperties.getGlobalMachining();
         List<TypesettingResultInfo> sources = List.of();
         if (ganged) {
             List<String> sourceIds = sections.stream().map(GangedFormeSection::sourceResultId).toList();
             sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
             knife = resolveGangedFormeKnife(sources);
-            List<TypesettingSourceCell> sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
+            sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
                     .filter(Objects::nonNull).flatMap(Collection::stream)
+                    .filter(Objects::nonNull)
                     .filter(cell -> !PrintSource.isMirror(result.getId(), null) || !Boolean.FALSE.equals(cell.getMirrorRequired()))
                     .toList();
-            var pieces = machiningPieces(sourceCells);
-            machiningItems = buildSliceItems(pieces.values());
-            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources, pieces);
+            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources);
         } else {
             knife = resolveFormeKnife(result);
-            var pieces = machiningPieces(result.getTypesettingCells());
-            machiningItems = buildSliceItems(pieces.values());
+            sourceCells = result.getTypesettingCells();
             if (result.getBackFold() == null) {
                 // 旧的待制版记录没有保存折叠方案，按原排版批次恢复。
                 BigDecimal remainderHeight = typesettingResultService.findResults(manufacturerMetaId, result.getTypesettingId())
@@ -4271,8 +4263,11 @@ public class AppTypesettingService {
                         .map(board -> board.getElement().getHeight()).max(BigDecimal::compareTo).orElse(null);
                 result.setBackFold(BackFold.forFullBoard(remainderHeight));
             }
-            globalMachining = NormalizedBackSlot.full(globalMachining, result, pieces);
+            globalMachining = NormalizedBackSlot.full(globalMachining, result);
         }
+        var pieces = machiningPieces(sourceCells);
+        var machiningItems = buildSliceItems(pieces);
+        machiningItems.addAll(NormalizedBackSlot.procedureSlots(pieces));
         FormeBuildContext context = new FormeBuildContext();
         context.setTypesettingInfo(result);
         context.setBusinessId(result.getId());

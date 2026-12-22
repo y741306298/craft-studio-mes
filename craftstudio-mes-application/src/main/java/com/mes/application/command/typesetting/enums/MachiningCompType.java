@@ -4,8 +4,10 @@ package com.mes.application.command.typesetting.enums;
 public enum MachiningCompType {
     /** 印版，预留类型。 */
     FORME("FORME"),
-    /** 零件，目前支持的加工对象。 */
-    PART("PART");
+    /** 小块裁切零件。 */
+    PART("PART"),
+    /** 反面开槽零件。 */
+    SLOT("SLOT");
 
     private final String code;
 

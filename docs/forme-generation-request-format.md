@@ -94,11 +94,12 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 开背线使用原排版 SVG 的坐标，不计左侧 20 mm 标签条。
 `gangUpRemainderBoards` 纵向拼版后按 `sourceResultId` 找回来源残版。横线从 x=0 到原板宽，y 加上对应的 `topMm`。竖线的 x 取四折位置，y 从 `topMm` 到 `topMm + 原板高度`，保留来源画布留白。
 例如一张 1200 × 1000 mm 的二折残版位于 y=800.003 mm，开背线位于 y=1300.003 mm。
-以下折叠开背加工项追加到 `forme.machiningManifest.globalMachining.items`，所有来源均不折时省略此项。
+二折、三折、横向四折和竖向四折都使用 `machiningType=CUTTING`、`knife=SP12`。
+折叠开背加工项追加到 `forme.machiningManifest.globalMachining.items`，保留原有全局配置。所有来源均不折时省略此项。
 
 ```json
 {
-  "machiningType": "SLOT",
+  "machiningType": "CUTTING",
   "knife": "SP12",
   "params": [{
     "type": "LINES",
@@ -112,22 +113,25 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 
 ### 反面开槽工艺
 
-`autoLayout` 满版与 `gangUpRemainderBoards` 拼版生成印版时，按本面实际来源零件查找名称为“反面开槽”的工艺节点，未找到有效参数时再查来源板的工艺快照。读取 `paramConfigs[].param` 中的 `LINES`，把同一来源板内相同的参数合并，作为独立的 `SP21` 加工项追加到 `forme.machiningManifest.globalMachining.items`。原有配置和 `SP12` 折叠开背项均保留。即使不折叠也可以开槽。
+`autoLayout` 满版直接读取本面排版单元，`gangUpRemainderBoards` 拼版先展开本面的来源残版。两者均按零件 ID 去重后批量查询，镜像面排除明确无需镜像的零件。小块裁切和反面开槽共用这批零件。
 
-端点坐标按来源板坐标处理，单位从 cm 转为 mm。纵向拼版时，起点和终点的 y 均加上该段 `topMm`，x 保持换算后的值。这里不再做单个零件的平移或旋转。若 `LINES` 缺少线段或端点坐标无效，制版会报错，避免发出错误的刀线。
+只读取零件自身“反面开槽”节点的 `paramConfigs[].param`。同一零件的多组 `LINES` 按原顺序合并去重，在 `forme.machiningManifest.items` 中生成一个 `SP21` 组件项，`compId` 取零件的 `_id`。不同零件即使槽线相同也分别发送。无此工艺的零件跳过，不使用整板工艺快照补充。开槽可与同一零件的 `SP7` 小块裁切并存，也可用于不折叠的印版。
 
-例如原板两条槽线位于 x = 25 cm 和 12.5 cm，均从 y = 0 延伸到 49.99 cm。未加拼版偏移时，新增项为
+端点使用零件局部坐标，从 cm 转为 mm。拼版时不加分段的 `topMm`，由算法根据 `compId` 定位。若 `LINES` 缺少线段或端点坐标无效，制版会报错并指明零件 ID。
+
+例如零件上的槽线从 (2.2, 1.2) cm 延伸到 (22, 1.2) cm，组件项如下。
 
 ```json
 {
+  "compId": "6ae05980a36fe728113c40fd",
+  "compType": "SLOT",
   "machiningType": "SLOT",
   "knife": "SP21",
-  "params": [{
+  "param": {
     "type": "LINES",
     "lines": [
-      {"start": {"x": 250, "y": 0}, "end": {"x": 250, "y": 499.9}},
-      {"start": {"x": 125, "y": 0}, "end": {"x": 125, "y": 499.9}}
+      {"start": {"x": 22, "y": 12}, "end": {"x": 220, "y": 12}}
     ]
-  }]
+  }
 }
 ```
