@@ -206,6 +206,7 @@ class NormalizedMirrorTest {
         generated.setUploadPath("plate/");
         when(layouts.reserveConfirmation(any(TypesettingResultInfo.class), anyString(), anyString(), anyString())).thenReturn(true);
         var front = board("a");
+        front.getElement().setWidth(BigDecimal.valueOf(1030));
         var pieces = mock(ProductionPieceService.class);
         setField(service, "productionPieceService", pieces);
         var part = new ProductionPiece();
@@ -285,6 +286,9 @@ class NormalizedMirrorTest {
             assertEquals(270, forme.at("/printMode/rotation").intValue());
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
+            int extraWidth = ganged ? 30 : 200;
+            assertEquals(extraWidth, forme.at("/machiningMode/expand/x").intValue());
+            assertEquals(request == first ? 0 : extraWidth, forme.at("/machiningMode/translation/x").intValue());
             var items = forme.at("/machiningManifest/globalMachining/items");
             assertEquals(fold == BackFold.NONE ? 0 : 1, items.size());
             if (fold == BackFold.FOUR_VERTICAL) {
@@ -306,13 +310,13 @@ class NormalizedMirrorTest {
             assertFalse(components.at("/0/param").has("lines"));
             if (request == first) {
                 assertEquals("front-only", components.at("/1/compId").asString());
-                assertEquals("SP21", components.at("/1/knife").asString());
+                assertEquals("SP10", components.at("/1/knife").asString());
             }
             var procedure = components.get(components.size() - 1);
             assertEquals("part", procedure.path("compId").asString());
             assertEquals("SLOT", procedure.path("compType").asString());
             assertEquals("SLOT", procedure.path("machiningType").asString());
-            assertEquals("SP21", procedure.path("knife").asString());
+            assertEquals("SP10", procedure.path("knife").asString());
             assertFalse(procedure.has("params"));
             var param = procedure.path("param");
             assertEquals(2, param.size());
@@ -333,6 +337,7 @@ class NormalizedMirrorTest {
         service.generateNormalizedForme("a");
         verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
         assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
+        assertEquals(last.getForme().getMachiningMode(), requests.getValue().getForme().getMachiningMode());
         assertEquals(last.getForme().getMachiningManifest(), requests.getValue().getForme().getMachiningManifest());
         verify(pieces).findByIds(frontIds);
         verify(pieces, times(2)).findByIds(mirrorIds);
@@ -349,6 +354,7 @@ class NormalizedMirrorTest {
         verify(results).saveNormalizedPlate(same(back), eq(PrintingPlateStatus.PENDING_GROUPING), anyString());
         assertNull(front.getElement().getJson());
         assertEquals("back.json", back.getElement().getJson());
+        assertEquals(BigDecimal.valueOf(ganged ? 1220 : 1050), back.getElement().getWidth());
     }
 
     private TypesettingSourceCell cell(String id) {

@@ -37,6 +37,10 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         this.results = results;
     }
 
+    public static BigDecimal formeWidthMm(BigDecimal nestedWidth) {
+        return nestedWidth.add(BigDecimal.valueOf(LABEL_WIDTH_MM));
+    }
+
     @Override
     public TypesettingLayoutMode supportMode() {
         return TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING;

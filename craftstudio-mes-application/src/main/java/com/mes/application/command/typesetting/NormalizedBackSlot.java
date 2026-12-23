@@ -22,7 +22,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** SP12 折叠线使用印版坐标，SP21 反面开槽使用零件局部坐标。 */
+/** SP12 折叠线使用印版坐标，SP10 反面开槽使用零件局部坐标。 */
 final class NormalizedBackSlot {
     private NormalizedBackSlot() {
     }
@@ -79,7 +79,7 @@ final class NormalizedBackSlot {
                 item.setCompId(pieceId);
                 item.setCompType(MachiningCompType.SLOT.getCode());
                 item.setMachiningType("SLOT");
-                item.setKnife("SP21");
+                item.setKnife("SP10");
                 item.setParam(lineParam(List.copyOf(lines)));
                 items.add(item);
             }

@@ -4288,7 +4288,9 @@ public class AppTypesettingService {
         forme.setAnchorPoints(layout.getAnchorPoints());
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
-        forme.setMachiningMode(normalizedFormeProperties.getMachiningMode());
+        forme.setMachiningMode(normalizedFormeProperties.machiningModeFor(
+                NormalizedFormeLayoutBuildService.formeWidthMm(element.getWidth()),
+                PrintSource.isMirror(result.getId(), result.getTypesettingId())));
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
         UploadConfig upload = new UploadConfig();
@@ -4366,7 +4368,7 @@ public class AppTypesettingService {
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
             applyFormeGenerationResult(result, files);
             TypesettingElement element = result.getElement();
-            element.setWidth(element.getWidth().add(BigDecimal.valueOf(NormalizedFormeLayoutBuildService.LABEL_WIDTH_MM)));
+            element.setWidth(NormalizedFormeLayoutBuildService.formeWidthMm(element.getWidth()));
             typesettingResultService.saveNormalizedPlate(result, status, workflowId);
             log.info("规范化制版回调已落库，orderId={}, typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}, plateStatus={}",
                     result.getOrderId(), result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId, status.getCode());

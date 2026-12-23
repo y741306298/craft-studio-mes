@@ -16,6 +16,8 @@
 
 `autoLayout` 满版和 `gangUpRemainderBoards` 拼版在调用生成印版算法时，正反面的 `forme.printMode.rotation` 均默认为数字 `270`（度）。可通过 `typesetting.normalized-forme.print-mode.rotation` 覆盖。打印外扩 `forme.printMode.expand` 和加工旋转 `forme.machiningMode.rotation` 仍使用各自的配置。
 
+两种流程的加工宽度都补至 1250 mm。当前宽度为排版 SVG 宽度加左侧 20 mm 标签条和已配置的 `machiningMode.expand.x`。不足时，正面将差值加到 `expand.x`，向右扩展。反面将同一差值同时加到 `expand.x` 和 `translation.x`，向左扩展。已达或超过 1250 mm 时保留原配置。加工外扩不改变打印尺寸和回调记录的印版宽度。
+
 拼版以正面选板一次。反面取来源的 `element.nestedMirrorSvg`，也兼容同厂同订单、同版序的独立 `-Mirror` 批次残版。只要一张有反面，就按原顺序拼反面，单面位置用原宽高的透明矩形占位。占位段不生成标签和开背线。正反画布尺寸或分段起点不一致时，整组不提交制版，原因记录在清单的 `failedGroups` 中。
 
 ## 每十分钟处理一次
