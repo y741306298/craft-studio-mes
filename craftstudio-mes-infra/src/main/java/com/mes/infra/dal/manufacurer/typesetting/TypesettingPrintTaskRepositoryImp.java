@@ -15,6 +15,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +55,12 @@ public class TypesettingPrintTaskRepositoryImp extends BaseRepositoryImp<Typeset
     @Override
     public List<TypesettingPrintTask> findPltByCode(String typesettingCode) {
         return readDownloads(withDownloadFiles(Criteria.where("typesettingCode").is(typesettingCode),
+                TypesettingPrintTaskType.PLT));
+    }
+
+    @Override
+    public List<TypesettingPrintTask> findPltByCodes(Collection<String> typesettingCodes) {
+        return readDownloads(withDownloadFiles(Criteria.where("typesettingCode").in(typesettingCodes),
                 TypesettingPrintTaskType.PLT));
     }
 

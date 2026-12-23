@@ -4,10 +4,13 @@ import com.mes.domain.base.repository.BaseRepository;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingPrintTask;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingPrintTaskType;
 
+import java.util.Collection;
 import java.util.List;
 
 public interface TypesettingPrintTaskRepository extends BaseRepository<TypesettingPrintTask> {
     List<TypesettingPrintTask> findPltByCode(String typesettingCode);
+
+    List<TypesettingPrintTask> findPltByCodes(Collection<String> typesettingCodes);
 
     List<TypesettingPrintTask> findForPlates(String manufacturerMetaId, List<String> plateIds,
                                              TypesettingPrintTaskType type);

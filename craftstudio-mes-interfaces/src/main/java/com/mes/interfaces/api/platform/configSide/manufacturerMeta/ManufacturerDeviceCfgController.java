@@ -255,4 +255,12 @@ public class ManufacturerDeviceCfgController {
         logger.info("轮询领取任务结束，出参为"+ JsonLogUtil.toJSONString(apiResponse));
         return apiResponse;
     }
+
+    /** 按印版编码批量下载 PLT 文件，可重复调用。 */
+    @PostMapping("/factory/task/plt/download/batch")
+    public ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> batchDownloadPlatePlt(
+            @RequestBody(required = false) List<String> codes) {
+        return ApiResponse.success(appDeviceCfgService.downloadPltsByCodes(codes).stream()
+                .map(ManufacturerFactoryDownloadTaskResp::fromPlt).toList());
+    }
 }

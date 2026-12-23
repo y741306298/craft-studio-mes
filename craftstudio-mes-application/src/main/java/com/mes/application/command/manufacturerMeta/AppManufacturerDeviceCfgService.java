@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -348,6 +349,36 @@ public class AppManufacturerDeviceCfgService {
         merged.setDeviceInfoIds(new ArrayList<String>(deviceInfoIds));
         merged.setDeviceCodes(new ArrayList<String>(deviceCodes));
         return merged;
+    }
+
+    /** 按请求顺序合并每张印版的 PLT 文件，重复下载不改变任务领取状态。 */
+    public List<TypesettingDownloadTaskData> downloadPltsByCodes(List<String> codes) {
+        if (codes == null || codes.isEmpty()) {
+            throw new IllegalArgumentException("印版编码列表不能为空");
+        }
+        Map<String, LinkedHashSet<String>> filesByCode = new LinkedHashMap<>();
+        for (String code : codes) {
+            if (StringUtils.isBlank(code)) {
+                throw new IllegalArgumentException("印版编码不能为空");
+            }
+            filesByCode.computeIfAbsent(code.trim(), key -> new LinkedHashSet<>());
+        }
+        for (TypesettingPrintTask task : typesettingPrintTaskRepository.findPltByCodes(filesByCode.keySet())) {
+            LinkedHashSet<String> files = filesByCode.get(task.getTypesettingCode());
+            if (files != null && task.getData() != null) {
+                addAllNotBlank(files, task.getData().getPlts());
+            }
+        }
+        List<TypesettingDownloadTaskData> downloads = new ArrayList<>();
+        filesByCode.forEach((code, files) -> {
+            if (!files.isEmpty()) {
+                TypesettingDownloadTaskData item = new TypesettingDownloadTaskData();
+                item.setId(code);
+                item.setPlts(List.copyOf(files));
+                downloads.add(item);
+            }
+        });
+        return downloads;
     }
 
     private void addAllNotBlank(LinkedHashSet<String> target, List<String> source) {

@@ -242,6 +242,14 @@ public class ManufacturerDeviceCfgController {
         return apiResponse;
     }
 
+    /** 按印版编码批量下载 PLT 文件，可重复调用。 */
+    @PostMapping("/factory/task/plt/download/batch")
+    public ApiResponse<List<ManufacturerFactoryDownloadTaskResp>> batchDownloadPlatePlt(
+            @RequestBody(required = false) List<String> codes) {
+        return ApiResponse.success(appDeviceCfgService.downloadPltsByCodes(codes).stream()
+                .map(ManufacturerFactoryDownloadTaskResp::fromPlt).toList());
+    }
+
     @GetMapping("/factory/task/download")
     public ApiResponse<ManufacturerFactoryDownloadTaskResp> downloadFactoryTask(@RequestParam String id) {
         TypesettingDownloadTaskData task = appDeviceCfgService.listDownloadTasksByTypesettingCode(id);
