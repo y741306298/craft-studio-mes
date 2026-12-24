@@ -3984,6 +3984,18 @@ public class AppTypesettingService {
     }
 
     public GangedFormeTask submitGangedForme(String manufacturerMetaId, GangedFormeInput input) {
+        return enqueueRemainderForme(manufacturerMetaId, input);
+    }
+
+    public GangedFormeTask submitDirectForme(String manufacturerMetaId, String sourceId, String svgUrl) {
+        // 沿用工作流的来源占用字段。执行时从来源记录读取原图和尺寸。
+        var input = new GangedFormeInput();
+        input.setSvgUrl(svgUrl);
+        input.setSections(List.of(new GangedFormeInput.Section(sourceId, sourceId, BigDecimal.ZERO, null)));
+        return enqueueRemainderForme(manufacturerMetaId, input);
+    }
+
+    private GangedFormeTask enqueueRemainderForme(String manufacturerMetaId, GangedFormeInput input) {
         String recordId = UUID.randomUUID().toString();
         var job = graphicsWorkflowService.submit(GraphicsWorkflowService.NORMALIZED_FORME,
                 Map.of("id", recordId, "manufacturerMetaId", manufacturerMetaId, "ganging", input),
@@ -4013,7 +4025,7 @@ public class AppTypesettingService {
         }
         List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
         if (sourceIds.size() == 1) {
-            validateTimeoutExpansion(sources.getFirst(), input, new Date());
+            input = directFormeInput(sources.getFirst(), new Date());
         }
         resolveGangedFormeKnife(sources);
         for (TypesettingResultInfo source : sources) {
@@ -4078,18 +4090,19 @@ public class AppTypesettingService {
         }
     }
 
-    // 单来源仅允许超时补成最小满版。工作流执行时按数据库中的来源重新校验。
-    static void validateTimeoutExpansion(TypesettingResultInfo source, GangedFormeInput input, Date now) {
+    // 单来源直接制版。即使旧任务携带扩大的画布，也只使用数据库中的原图和原始尺寸。
+    static GangedFormeInput directFormeInput(TypesettingResultInfo source, Date now) {
         var element = source.getElement();
-        if (element == null || element.getWidth() == null || input.getWidthMm() == null
-                || input.getWidthMm().compareTo(element.getWidth()) != 0 || input.getHeightMm() == null) {
-            throw new IllegalArgumentException("超时扩版缺少尺寸或改变了来源宽度：" + source.getId());
+        if (element == null || StringUtils.isBlank(element.getNestedSvg())
+                || element.getWidth() == null || element.getWidth().signum() <= 0
+                || !TypesettingResult.readyForDirectForme(element.getHeight(), source.getPendingGangingSince(),
+                        source.getCreateTime(), now)) {
+            throw new IllegalArgumentException("来源残版尚未超时或图纸尺寸无效：" + source.getId());
         }
-        var target = TypesettingResult.timeoutFullHeight(element.getHeight(), source.getPendingGangingSince(),
-                source.getCreateTime(), now);
-        if (target.isEmpty() || input.getHeightMm().compareTo(BigDecimal.valueOf(target.getAsInt())) != 0) {
-            throw new IllegalArgumentException("来源残版尚未超时或未扩至最小满版：" + source.getId());
-        }
+        var sections = List.of(new GangedFormeInput.Section(source.getId(), source.getId(),
+                BigDecimal.ZERO, element.getHeight()));
+        return new GangedFormeInput(element.getNestedSvg(), element.getWidth(), element.getHeight(), sections,
+                element.getNestedMirrorSvg(), hasMirrorSvg(source) ? sections : null);
     }
 
     static List<GangedFormeSection> mirrorSections(GangedFormeInput input, List<TypesettingResultInfo> sources,

@@ -85,28 +85,8 @@ class CompbusGangingServiceTest {
     }
 
     @Test
-    void expansionPreservesAllPartsAndOriginalCoordinates() throws Exception {
-        var data = service.gangUpVertically(List.of("second.svg"), 1600);
-        var svg = parse(data);
-        assertSize(svg, 1200, 1600);
-        assertStart(svg, 0, 35, 15);
-        assertStart(svg, 1, 65, 25);
-        var groups = svg.getElementsByTagName("g");
-        assertEquals(2, groups.getLength());
-        assertEquals("first", ((Element) groups.item(0)).getAttribute("id"));
-        assertEquals("other", ((Element) groups.item(1)).getAttribute("id"));
-        assertEquals(1, GangedSvgGeometry.read(data, List.of("only")).sections().size());
-    }
-
-    @Test
-    void singleSourcePadsOnlyTheCanvasWithoutAddingAnotherSectionOrCut() throws Exception {
-        var data = service.gangUpVertically(List.of("first.svg"), 1600);
-        var svg = parse(data);
-        assertSize(svg, 1200, 1600);
-        assertEquals(1, svg.getElementsByTagName("path").getLength());
-        var section = GangedSvgGeometry.read(data, List.of("only")).sections().getFirst();
-        assertEquals(0, section.getTopMm().signum());
-        assertEquals(30, section.getHeightMm().intValueExact());
+    void singleSourceCannotBeSentForGanging() {
+        assertThrows(IllegalArgumentException.class, () -> service.gangUpVertically(List.of("first.svg"), 1600));
     }
 
     @Test

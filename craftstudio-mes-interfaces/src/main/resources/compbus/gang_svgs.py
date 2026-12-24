@@ -43,7 +43,6 @@ def gang_svgs(output, direction_name, max_height, *sources):
     bus = ComponentBus("", Decimal(0), Decimal(0), [])
     parser = SvgBusParser()
     source_ids = Counter()
-    expanding = bool(max_height) and len(sources) == 1 and direction == GangingStepDirection.VERTICAL
     blanks = []
     output_index = 0
     for index, source in enumerate(sources):
@@ -76,9 +75,7 @@ def gang_svgs(output, direction_name, max_height, *sources):
             metadata["data-ganging-top-mm"] = str(y)
             metadata["data-ganging-height-mm"] = str(Decimal(str(height)).quantize(Decimal("0.000001")))
         for comp in components:
-            # 拼版时整段一起归位；扩版只增加底部留白，不移动原图。
-            if not expanding:
-                comp.translate(Vector2(float(x) - float(left), float(y) - float(top)))
+            comp.translate(Vector2(float(x) - float(left), float(y) - float(top)))
             comp.custom_attribs.update(metadata)
             bus.add_component(comp)
         output_index += len(components)
@@ -86,12 +83,6 @@ def gang_svgs(output, direction_name, max_height, *sources):
 
     if max_height and bus.size().height > Decimal(max_height):
         sys.exit(3)
-
-    # 超时残版只有一个来源。画布底部补白，不新增分组、标签或刀线。
-    if expanding:
-        padding = Decimal(max_height) - bus.size().height
-        if padding > 0:
-            bus.expand_size(0, padding)
 
     BusSvgParser().parse_to_svg_file(bus, output)
     tree = ET.parse(output)

@@ -292,7 +292,7 @@ class TestControllerTest {
     }
 
     @Test
-    void scheduledBatchExpandsOnlyUnmatchedExpiredBoardsAndKeepsBothFaces() throws Exception {
+    void scheduledBatchGangsMatchesAndDirectlySubmitsOnlyExpiredUnmatchedBoards() throws Exception {
         var compbus = mock(CompbusGangingService.class);
         var old = remainder("old", 1, "700");
         var fresh = remainder("fresh", 120_000, "900");
@@ -314,29 +314,20 @@ class TestControllerTest {
                           <g id="b" data-ganging-top-mm="700" data-ganging-height-mm="900"/>
                         </svg>
                         """.getBytes(StandardCharsets.UTF_8));
-        var expanded = """
-                <svg width="1200" height="1800">
-                  <g id="c" data-ganging-top-mm="0" data-ganging-height-mm="1600.01"/>
-                </svg>
-                """;
-        when(compbus.gangUpVertically(List.of("https://files.test/single.svg"), 1800))
-                .thenReturn(expanded.getBytes(StandardCharsets.UTF_8));
-        when(compbus.gangUpMirrorVertically(any(), eq(1800))).thenReturn(expanded.getBytes(StandardCharsets.UTF_8));
+        when(typesettingService.submitDirectForme("factory", "single", "https://files.test/single.svg"))
+                .thenReturn(new GangedFormeTask("direct", "layout", "job", "single.svg"));
         when(uploads.uploadFile(anyString(), anyString(), any(), anyString())).thenAnswer(c -> "oss/" + c.getArgument(1));
         when(typesettingService.submitGangedForme(eq("factory"), any()))
                 .thenReturn(new GangedFormeTask("id", "layout", "job", "svg"));
         var result = ganging.gangUpBatch("factory", end, compbus);
         assertEquals(2, result.formeTasks().size());
         var inputs = ArgumentCaptor.forClass(GangedFormeInput.class);
-        verify(typesettingService, times(2)).submitGangedForme(eq("factory"), inputs.capture());
-        assertEquals(List.of("old", "fresh"), inputs.getAllValues().getFirst().getSections().stream()
+        verify(typesettingService).submitGangedForme(eq("factory"), inputs.capture());
+        assertEquals(List.of("old", "fresh"), inputs.getValue().getSections().stream()
                 .map(GangedFormeInput.Section::getSourceResultId).toList());
-        var input = inputs.getValue();
-        assertEquals(BigDecimal.valueOf(1800), input.getHeightMm());
-        assertEquals(1, input.getSections().size());
-        assertEquals("single", input.getSections().getFirst().getSourceResultId());
-        assertEquals(input.getSections(), input.getMirrorSections());
-        assertTrue(input.getMirrorSvgUrl().endsWith("-Mirror.svg"));
+        verify(typesettingService).submitDirectForme("factory", "single", "https://files.test/single.svg");
+        verify(compbus).gangUpVertically(List.of("https://files.test/old.svg", "https://files.test/fresh.svg"), 1600);
+        verifyNoMoreInteractions(compbus, typesettingService);
     }
 
     @Test
@@ -358,7 +349,8 @@ class TestControllerTest {
                 item("invalid-order", "平板户内写真")));
         when(orders.findByOrderIds(any())).thenReturn(List.of(
                 order("expired-order", 1), order("fresh-order", 2), order("invalid-order", 3)));
-        when(compbus.gangUpVertically(any(), eq(1600))).thenThrow(new IllegalStateException("SVG unavailable"));
+        when(typesettingService.submitDirectForme(eq("factory"), eq("expired"), anyString()))
+                .thenThrow(new IllegalStateException("queue unavailable"));
 
         var logger = (Logger) LoggerFactory.getLogger(RemainderBoardGangingService.class);
         var logs = new ListAppender<ILoggingEvent>();
@@ -373,14 +365,14 @@ class TestControllerTest {
         var lines = logs.list.stream().map(ILoggingEvent::getFormattedMessage)
                 .filter(line -> line.startsWith("残版选板")).toList();
         assertThat(lines).hasSize(5)
-                .anySatisfy(s -> assertThat(s).contains("resultId=expired", "waitMinutes=44", "decision=超时扩版",
-                        "targetWidthMm=1200", "targetHeightMm=1600", "cutoff=2026-12-22T04:40:00Z"))
+                .anySatisfy(s -> assertThat(s).contains("resultId=expired", "waitMinutes=44", "decision=直接制版",
+                        "widthMm=1200", "heightMm=800", "cutoff=2026-12-22T04:40:00Z"))
                 .anySatisfy(s -> assertThat(s).contains("resultId=fresh", "waitMinutes=1", "decision=未匹配"))
                 .anySatisfy(s -> assertThat(s).contains("resultId=mixed", "decision=跳过", "订单项工艺"))
                 .anySatisfy(s -> assertThat(s).contains("resultId=missing", "未查到本厂有效订单"))
                 .anySatisfy(s -> assertThat(s).contains("resultId=invalid", "缺少正面 SVG"))
                 .allSatisfy(s -> assertThat(s).doesNotContain("https://"));
-        verifyNoInteractions(typesettingService);
+        verifyNoInteractions(compbus, uploads);
     }
 
     @Test
@@ -395,19 +387,13 @@ class TestControllerTest {
         ganging.gangUpBatch("factory", boundary, compbus);
         ganging.gangUpEligible("factory", new Date(0), expired, compbus);
         verifyNoInteractions(compbus, uploads, typesettingService);
-        var svg = """
-                <svg width="1200" height="1600">
-                  <g id="a" data-ganging-top-mm="0" data-ganging-height-mm="700"/>
-                </svg>
-                """;
-        when(compbus.gangUpVertically(List.of("https://files.test/a.svg"), 1600))
-                .thenReturn(svg.replace("1600", "700").getBytes(StandardCharsets.UTF_8), svg.getBytes(StandardCharsets.UTF_8));
-        when(uploads.uploadFile(anyString(), anyString(), any(), anyString())).thenReturn("oss/file");
-        when(typesettingService.submitGangedForme(eq("factory"), any()))
+        when(typesettingService.submitDirectForme("factory", "a", "https://files.test/a.svg"))
                 .thenReturn(new GangedFormeTask("id", "layout", "job", "svg"));
-        assertTrue(ganging.gangUpBatch("factory", expired, compbus).formeTasks().isEmpty());
-        verifyNoInteractions(typesettingService);
-        assertEquals(1, ganging.gangUpBatch("factory", expired, compbus).formeTasks().size());
+        var result = ganging.gangUpBatch("factory", expired, null);
+        assertEquals(1, result.formeTasks().size());
+        assertTrue(result.svgUrls().isEmpty());
+        assertThat(result.manifestUrl()).isNull();
+        verifyNoInteractions(compbus, uploads);
     }
 
     @Test

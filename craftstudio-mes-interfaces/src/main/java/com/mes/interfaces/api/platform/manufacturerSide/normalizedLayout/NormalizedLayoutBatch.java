@@ -75,10 +75,6 @@ public class NormalizedLayoutBatch {
 
     private void gangRemainders(Date cutoff) {
         CompbusGangingService service = compbus.getIfAvailable();
-        if (service == null) {
-            log.warn("未配置 mes.compbus.python，跳过残版自动拼版");
-            return;
-        }
         var factories = results.findPendingRemainderManufacturers();
         if (factories.isEmpty()) {
             log.info("跳过残版自动拼版，未找到有待拼残版的工厂，cutoff={}", cutoff.toInstant());

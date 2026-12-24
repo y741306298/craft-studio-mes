@@ -326,7 +326,7 @@ class BoardPackingTest {
     }
 
     @Test
-    void oneResultWithSeveralPiecesUsesFourFoldsEvenWhenExpandedAlone() {
+    void oneResultWithSeveralPiecesUsesFourFoldsOnDirectForme() {
         var board = remainder(1200, "800");
         board.setSingleBoard(false);
         board.setTemplateCode("1/1");
@@ -334,9 +334,9 @@ class BoardPackingTest {
                 () -> List.of(box("s", 400, 1000, 20)));
         assertEquals(FOUR_VERTICAL, board.getBackFold());
         assertEquals(42, board.getParcelNumber());
-        var section = new GangedFormeSection(board.getId(), "piece", BigDecimal.ZERO, BigDecimal.valueOf(780),
+        var section = new GangedFormeSection(board.getId(), "piece", BigDecimal.ZERO, BigDecimal.valueOf(800),
                 "order", 42, "1/1", board.getBoardParcel());
-        // 超时扩到 1600 后只切原板的 800 mm。正反面的左边距不同。
+        // 直接制版保留原板的 800 mm。正反面的左边距不同。
         for (var fold : new BackFold[]{FOUR_VERTICAL, NONE, TWO, null}) {
             board.setBackFold(fold);
             for (int left : List.of(20, 30)) {
@@ -356,7 +356,7 @@ class BoardPackingTest {
     }
 
     @Test
-    void multiBoardTailExpandedAloneKeepsItsOriginalFold() {
+    void multiBoardTailOnDirectFormeKeepsItsOriginalFold() {
         var board = remainder(1200, "600");
         board.setTemplateCode("2/2");
         board.setBackFold(NONE);

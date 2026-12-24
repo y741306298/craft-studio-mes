@@ -92,6 +92,9 @@ public class CompbusGangingService {
 
     private <T> T gangUp(List<SvgSource> sources, String direction, Integer maxHeight,
                          SvgOutput<T> readOutput) throws IOException, InterruptedException {
+        if (sources.size() < 2) {
+            throw new IllegalArgumentException("拼版至少需要两张来源图");
+        }
         if (!Files.isRegularFile(python) || !Files.isExecutable(python)) {
             throw new IOException("compbus 的 Python 解释器不可执行，请检查 mes.compbus.python");
         }

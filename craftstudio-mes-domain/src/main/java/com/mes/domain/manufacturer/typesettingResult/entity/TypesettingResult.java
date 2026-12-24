@@ -15,7 +15,6 @@ import lombok.EqualsAndHashCode;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.Date;
-import java.util.OptionalInt;
 import java.util.List;
 import java.util.Map;
 
@@ -26,15 +25,12 @@ public class TypesettingResult extends BaseEntity {
     public static final String REMAINDER_BOARD = "残版";
     public static final List<Integer> NORMALIZED_BOARD_HEIGHTS_MM = List.of(2400, 1800, 1600);
 
-    /** 新残版从排版回调起计时，旧数据用结果创建时间。只扩大画布，不裁切原板。 */
-    public static OptionalInt timeoutFullHeight(BigDecimal height, Date pendingSince, Date created, Date cutoff) {
+    /** 新残版从排版回调起计时，旧数据用结果创建时间。 */
+    public static boolean readyForDirectForme(BigDecimal height, Date pendingSince, Date created, Date cutoff) {
         Date since = pendingSince != null ? pendingSince : created;
-        if (since == null || height == null || height.signum() <= 0
-                || since.toInstant().plus(Duration.ofMinutes(2)).isAfter(cutoff.toInstant())) {
-            return OptionalInt.empty();
-        }
-        return NORMALIZED_BOARD_HEIGHTS_MM.stream().mapToInt(Integer::intValue)
-                .filter(h -> BigDecimal.valueOf(h).compareTo(height) >= 0).min();
+        return cutoff != null && since != null && height != null && height.signum() > 0
+                && !since.toInstant().plus(Duration.ofMinutes(2)).isAfter(cutoff.toInstant())
+                && NORMALIZED_BOARD_HEIGHTS_MM.stream().anyMatch(h -> height.compareTo(BigDecimal.valueOf(h)) <= 0);
     }
 
     private String manufacturerMetaId;

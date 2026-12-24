@@ -55,7 +55,7 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 class NormalizedMirrorTest {
     @Test
-    void timeoutCreatesOneFullResultAndPassesTheOriginalParcelToBothFaces() {
+    void timeoutUsesOriginalResultGeometryAndPassesTheOriginalParcelToBothFaces() {
         var service = spy(new AppTypesettingService());
         var results = mock(TypesettingResultService.class);
         setField(service, "typesettingResultService", results);
@@ -77,7 +77,7 @@ class NormalizedMirrorTest {
         var saved = ArgumentCaptor.forClass(TypesettingResultInfo.class);
         verify(results).add(saved.capture());
         var full = saved.getValue();
-        assertEquals(TypesettingResult.FULL_BOARD, full.getBoardType());
+        assertEquals(TypesettingResult.REMAINDER_BOARD, full.getBoardType());
         assertEquals(TypesettingResultStatus.PENDING_FORME.getCode(), full.getStatus());
         assertEquals(1, full.getTypesettingCells().size());
         assertEquals("source", full.getTypesettingCells().getFirst().getSourceId());
@@ -85,34 +85,29 @@ class NormalizedMirrorTest {
         assertEquals(37, full.getGangedSections().getFirst().parcelNumber());
         assertEquals(source.getBoardParcel(), full.getGangedSections().getFirst().boardParcel());
         assertEquals(BigDecimal.valueOf(800), source.getElement().getHeight());
-        assertEquals(BigDecimal.valueOf(1600), full.getElement().getHeight());
+        assertEquals(BigDecimal.valueOf(800), full.getElement().getHeight());
+        assertEquals("front.svg", full.getElement().getNestedSvg());
+        assertEquals("back.svg", full.getElement().getNestedMirrorSvg());
+        assertEquals(BigDecimal.ZERO, full.getGangedSections().getFirst().topMm());
         verify(service).generateNormalizedForme("expanded");
     }
 
     @Test
-    void oneSourceRequiresExpiredWaitAndSmallestFullCanvas() {
+    void directFormeUsesOriginalSizeOnlyAfterWait() {
         var source = board("old");
         source.setCreateTime(new Date(0));
         source.setPendingGangingSince(new Date(10));
-        source.getElement().setWidth(BigDecimal.valueOf(1200));
-        var input = new GangedFormeInput();
-        input.setWidthMm(BigDecimal.valueOf(1200));
-        var now = new Date(120_010);
-        for (var example : Map.of("700", 1600, "1600.001", 1800, "1800.001", 2400).entrySet()) {
-            source.getElement().setHeight(new BigDecimal(example.getKey()));
-            input.setHeightMm(BigDecimal.valueOf(example.getValue()));
-            AppTypesettingService.validateTimeoutExpansion(source, input, now);
-            assertThrows(IllegalArgumentException.class, () ->
-                    AppTypesettingService.validateTimeoutExpansion(source, input, new Date(120_009)));
-        }
-        input.setHeightMm(BigDecimal.valueOf(2400));
-        source.getElement().setHeight(BigDecimal.valueOf(700));
-        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateTimeoutExpansion(source, input, now));
+        source.getElement().setNestedMirrorSvg(null);
+        source.getElement().setHeight(new BigDecimal("1600.001"));
+        assertThrows(IllegalArgumentException.class, () ->
+                AppTypesettingService.directFormeInput(source, new Date(120_009)));
+        var input = AppTypesettingService.directFormeInput(source, new Date(120_010));
+        assertEquals(new BigDecimal("1600.001"), input.getHeightMm());
+        assertEquals(input.getHeightMm(), input.getSections().getFirst().getHeightMm());
+        assertNull(input.getMirrorSections());
         source.getElement().setHeight(new BigDecimal("2400.001"));
-        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateTimeoutExpansion(source, input, now));
-        source.getElement().setHeight(BigDecimal.valueOf(2000));
-        input.setWidthMm(BigDecimal.valueOf(1000));
-        assertThrows(IllegalArgumentException.class, () -> AppTypesettingService.validateTimeoutExpansion(source, input, now));
+        assertThrows(IllegalArgumentException.class, () ->
+                AppTypesettingService.directFormeInput(source, new Date(120_010)));
     }
 
     @Test
