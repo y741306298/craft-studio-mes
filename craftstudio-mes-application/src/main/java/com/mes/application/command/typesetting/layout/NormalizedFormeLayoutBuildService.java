@@ -57,7 +57,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark mark = renderLabel(context,
                 labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),
                         boxLabel(parcel, position, resultInfo.getManufacturerMetaId(), new HashMap<>())),
-                context.getNestedHeight(), 0, multipleBoards ? context.getQrDataUriGenerator().apply(normalPlt) : null,
+                context.getNestedHeight(), BigDecimal.ZERO, multipleBoards ? context.getQrDataUriGenerator().apply(normalPlt) : null,
                 redoResolver.hasRedoProductionPiece(resultInfo));
         return buildLayout(context, normalPlt, reversePlt, List.of(mark));
     }
@@ -79,7 +79,6 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         Map<String, Integer> positions = multiple.isEmpty() ? Map.of() : results.parcelBoardPositions(manufacturerId,
                 multiple.stream().map(GangedFormeSection::orderId).distinct().toList(),
                 multiple.stream().map(GangedFormeSection::parcelNumber).distinct().toList());
-        // 制版算法的 position 使用整数毫米，标签尺寸保留 SVG 分组的实际高度。
         List<FormeGenerationRequest.Mark> marks = sections.stream()
                 .map(section -> {
                     var parcel = section.boardParcel();
@@ -89,8 +88,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                     }
                     String text = labelText(section.parcelNumber(), section.orderId(), section.templateCode(),
                             boxLabel(parcel, position, manufacturerId, names));
-                    return renderLabel(context, text, section.heightMm(),
-                            section.topMm().setScale(0, RoundingMode.HALF_UP).intValueExact(), section == top ? qrData : null,
+                    return renderLabel(context, text, section.heightMm(), section.topMm(), section == top ? qrData : null,
                             redoIds.contains(section.sourceResultId()));
                 })
                 .toList();
@@ -126,7 +124,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
     }
 
     private FormeGenerationRequest.Mark renderLabel(FormeBuildContext context, String text, BigDecimal height,
-                                                     int topMm, String qrData, boolean redo) {
+                                                     BigDecimal topMm, String qrData, boolean redo) {
         var resultInfo = context.getTypesettingInfo();
         BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
         // 圆码渲染器先把每段文字倒转。整条翻转后文字恢复横向，二维码位于文字之后。
@@ -140,8 +138,11 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark label = new FormeGenerationRequest.Mark();
         label.setImg(RemoteGraphics.transform(horizontal, -90, 0).url());
         label.setSize(createSize(labelWidth, height));
-        // 算法会把标签、原图和整板折叠线一起平移，标签右边缘在原图 x=0 处。
-        label.setPosition(createPosition(-LABEL_WIDTH_MM, topMm));
+        // Mark 使用印版绝对坐标，紧贴原图左边缘。先叠加分段位置，再按接口要求取整。
+        var margin = context.getNormalizedMargin();
+        int x = margin.left().subtract(labelWidth).setScale(0, RoundingMode.HALF_UP).intValueExact();
+        int y = margin.top().add(topMm).setScale(0, RoundingMode.HALF_UP).intValueExact();
+        label.setPosition(createPosition(x, y));
         return label;
     }
 

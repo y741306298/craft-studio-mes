@@ -4268,7 +4268,9 @@ public class AppTypesettingService {
         var pieces = machiningPieces(sourceCells);
         var machiningItems = buildSliceItems(pieces);
         machiningItems.addAll(NormalizedBackSlot.procedureSlots(pieces));
+        var machiningMode = normalizedMachiningMode(result);
         FormeBuildContext context = new FormeBuildContext();
+        context.setNormalizedMargin(NormalizedFormeGenerationRequest.Margin.from(machiningMode));
         context.setTypesettingInfo(result);
         context.setBusinessId(result.getId());
         context.setNestedWidth(element.getWidth());
@@ -4283,11 +4285,12 @@ public class AppTypesettingService {
         NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();
         forme.setSvgUrl(buildCompleteOssUrl(element.getNestedSvg()));
         forme.setKnife(knife);
+        forme.setMargin(context.getNormalizedMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
-        forme.setMachiningMode(normalizedMachiningMode(result));
+        forme.setMachiningMode(machiningMode);
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
         UploadConfig upload = new UploadConfig();

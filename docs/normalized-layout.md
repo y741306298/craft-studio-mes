@@ -16,9 +16,18 @@
 
 `autoLayout` 满版和 `gangUpRemainderBoards` 拼版在调用生成印版算法时，正反面的 `forme.printMode.rotation` 均默认为数字 `270`（度）。可通过 `typesetting.normalized-forme.print-mode.rotation` 覆盖。打印外扩 `forme.printMode.expand` 和加工旋转 `forme.machiningMode.rotation` 仍使用各自的配置。
 
-两种流程都省略 `forme.margin`，用 `forme.machiningMode` 表示四边外扩。单位为 mm，`expand = (左 + 右, 上 + 下)`，`translation = (左, 上)`。在已有配置上，两面都给原图左侧的标签留 20 mm，计入 `expand.x` 和 `translation.x`。原图宽度加标签和配置的外扩后仍不足 1250 mm 时，正面向右补足，只增加 `expand.x`，反面向左补足，同时增加 `expand.x` 和 `translation.x`。超宽不缩小。上下扩展沿用配置，默认均为 0。
+两种流程同时发送印版的 `forme.margin` 和 PLT 的 `forme.machiningMode`。两者共用同一组四边外扩量，单位为 mm。印版用 `left`、`right`、`top`、`bottom` 定位原图。PLT 用 `expand = (left + right, top + bottom)` 扩展画布，用 `translation = (left, top)` 平移刀线。
 
-标签和整板折叠线都按平移前的 SVG 坐标下发。标签左上角是 `(-20, 0)`，拼版时 y 取所在分段的 `topMm`，四舍五入到整数毫米。算法将标签、折叠线和原图一起平移一次。例如原图宽 1200 mm、无其他外扩时，两面的 `expand.x` 均为 50。正面 `translation.x = 20`，标签和原图分别从 x=0 和 x=20 开始。反面 `translation.x = 50`，标签和原图分别从 x=30 和 x=50 开始。
+在已有配置上，两面都给原图左侧的标签留 20 mm。原图宽度加标签和配置的外扩后仍不足 1250 mm 时，正面向右补足，反面向左补足。超宽不缩小。上下扩展沿用配置，默认均为 0。
+
+标签 Mark 使用扩边后印版的绝对坐标。左上角为 `(left - 20, top + 分段偏移)`。满版偏移为 0，拼版用各段的 `topMm`。边距保留小数，Mark 坐标在相加后四舍五入到整数毫米。整板折叠线仍按原图坐标下发，避免 PLT 重复平移。
+
+例如原图宽 1000 mm、无其他外扩时，两面高度和 Y 坐标保持不变。
+
+| 面 | 左边距 | 右边距 | 标签 X | 原图 X | PLT expand.x | PLT translation.x |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 正面 | 20 | 230 | 0 | 20 | 250 | 20 |
+| 反面 | 250 | 0 | 230 | 250 | 250 | 250 |
 
 制版成功后，印版宽高分别保存为原图宽度加 `expand.x`、原图高度加 `expand.y`，不再叠加标签宽度或平移量。原排版尺寸保持不变。原图为 1200 × 1600 mm 且无其他外扩时，正反面印版均为 1250 × 1600 mm。
 

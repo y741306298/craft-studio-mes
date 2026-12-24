@@ -20,11 +20,22 @@ public class NormalizedFormeGenerationRequest {
     public static class FormeInfo {
         private String knife;
         private String svgUrl;
+        private Margin margin;
         private List<FormeGenerationRequest.Mark> marks;
         private List<FormeGenerationRequest.AnchorPoint> anchorPoints;
         private MachiningManifest machiningManifest;
         private MachiningMode machiningMode;
         private PrintMode printMode;
+    }
+
+    /** 印版和 PLT 分别扩边，保留拼版宽度和设备配置的小数毫米。 */
+    public record Margin(BigDecimal left, BigDecimal top, BigDecimal right, BigDecimal bottom) {
+        public static Margin from(MachiningMode mode) {
+            Point origin = mode.getTranslation();
+            Point expand = mode.getExpand();
+            return new Margin(origin.getX(), origin.getY(),
+                    expand.getX().subtract(origin.getX()), expand.getY().subtract(origin.getY()));
+        }
     }
 
     public record MachiningManifest(List<FormeGenerationRequest.MachiningItem> items, GlobalMachining globalMachining) {

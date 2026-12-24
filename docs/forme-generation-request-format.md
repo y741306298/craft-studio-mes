@@ -91,7 +91,7 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 二折取 h/2。三折令 a = (h−d)/3，除以 3 时保留六位小数，取 a、a+d、h−a。
 四折令 a = (s−2d)/4，取 a、2a、2a+2d、3a+2d。横折时 s 为原高，竖折时 s 为原宽。
 
-开背线使用原排版 SVG 的坐标，不计左侧 20 mm 标签条。规范化制版请求省略 `forme.margin`，由算法根据 [machiningMode 的四边外扩和平移](normalized-layout.md#单双面混排) 统一移动原图、标签和开背线。MES 不给线段端点额外加 `translation`。
+开背线使用原排版 SVG 的坐标，不计左侧 20 mm 标签条。规范化制版同时发送 [印版边距与 PLT 外扩参数](normalized-layout.md#单双面混排)。印版原图和标签按 `forme.margin` 定位。生成 PLT 时算法按 `forme.machiningMode.translation` 平移刀线，MES 不给线段端点再加边距或平移量。
 `gangUpRemainderBoards` 纵向拼版后按 `sourceResultId` 找回来源残版。横线从 x=0 到原板宽，y 加上对应的 `topMm`。竖线的 x 取四折位置，y 从 `topMm` 到 `topMm + 原板高度`，保留来源画布留白。
 例如一张 1200 × 1000 mm 的二折残版位于 y=800.003 mm，开背线位于 y=1300.003 mm。
 二折、三折、横向四折和竖向四折都使用 `machiningType=CUTTING`、`knife=SP12`。

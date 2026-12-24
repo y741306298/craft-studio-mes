@@ -183,9 +183,9 @@ class NormalizedMirrorTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,NONE", "true,NONE", "true,FOUR_VERTICAL"})
+    @CsvSource({"false,NONE,1000", "false,NONE,1030", "true,NONE,1200", "true,FOUR_VERTICAL,1200"})
     @SuppressWarnings("unchecked")
-    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged, BackFold fold) {
+    void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged, BackFold fold, int width) {
         var service = new AppTypesettingService();
         var results = mock(TypesettingResultService.class);
         var layouts = mock(TypesettingService.class);
@@ -202,6 +202,8 @@ class NormalizedMirrorTest {
         setField(service, "typesettingSequencePoolService", mock(TypesettingSequencePoolService.class));
         var properties = new NormalizedFormeProperties();
         if (fold == BackFold.FOUR_VERTICAL) {
+            properties.getMachiningMode().getExpand().setX(BigDecimal.TEN);
+            properties.getMachiningMode().getTranslation().setX(BigDecimal.valueOf(3));
             properties.getMachiningMode().getExpand().setY(BigDecimal.TEN);
             properties.getMachiningMode().getTranslation().setY(BigDecimal.TWO);
         }
@@ -210,7 +212,7 @@ class NormalizedMirrorTest {
         setField(service, "appPrintingPlateService", mock(AppPrintingPlateService.class));
         when(layouts.reserveConfirmation(any(TypesettingResultInfo.class), anyString(), anyString(), anyString())).thenReturn(true);
         var front = board("a");
-        front.getElement().setWidth(BigDecimal.valueOf(1030));
+        front.getElement().setWidth(BigDecimal.valueOf(width));
         var pieces = mock(ProductionPieceService.class);
         setField(service, "productionPieceService", pieces);
         var part = new ProductionPiece();
@@ -252,10 +254,9 @@ class NormalizedMirrorTest {
             second.setBoardType(TypesettingResult.REMAINDER_BOARD);
             second.setBackFold(fold);
             second.setSingleBoard(fold == BackFold.FOUR_VERTICAL);
-            second.getElement().setWidth(BigDecimal.valueOf(1200));
+            second.getElement().setWidth(front.getElement().getWidth());
             second.getElement().setHeight(BigDecimal.valueOf(800));
             firstSource.getElement().setWidth(second.getElement().getWidth());
-            front.getElement().setWidth(second.getElement().getWidth());
             front.getElement().setHeight(BigDecimal.valueOf(810));
             var sections = List.of(
                     new GangedFormeSection("s1", "g1", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, "1/1"),
@@ -287,9 +288,19 @@ class NormalizedMirrorTest {
             assertEquals(270, forme.at("/printMode/rotation").intValue());
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
-            assertFalse(forme.has("margin"));
-            int expandX = ganged ? 50 : 220;
+            int expandX = 1250 - width;
+            boolean configured = fold == BackFold.FOUR_VERTICAL;
             int left = request == first ? 20 : expandX;
+            if (configured) {
+                // 已配置左 3、右 7、上 2、下 8 mm，扣除标签后还需补 20 mm。
+                left = request == first ? 23 : 43;
+            }
+            int top = configured ? 2 : 0;
+            assertEquals(4, forme.path("margin").size());
+            assertEquals(left, forme.at("/margin/left").intValue());
+            assertEquals(expandX - left, forme.at("/margin/right").intValue());
+            assertEquals(top, forme.at("/margin/top").intValue());
+            assertEquals(configured ? 8 : 0, forme.at("/margin/bottom").intValue());
             assertEquals(expandX, forme.at("/machiningMode/expand/x").intValue());
             assertEquals(left, forme.at("/machiningMode/translation/x").intValue());
             var marks = forme.path("marks");
@@ -297,8 +308,8 @@ class NormalizedMirrorTest {
             for (int i = 0; i < marks.size(); i++) {
                 var label = marks.get(i);
                 assertEquals(20, label.at("/size/width").intValue());
-                assertEquals(-20, label.at("/position/x").intValue());
-                assertEquals(i == 0 ? 0 : 10, label.at("/position/y").intValue());
+                assertEquals(left - 20, label.at("/position/x").intValue());
+                assertEquals(top + (i == 0 ? 0 : 10), label.at("/position/y").intValue());
             }
             var items = forme.at("/machiningManifest/globalMachining/items");
             assertEquals(fold == BackFold.NONE ? 0 : 1, items.size());
@@ -350,6 +361,7 @@ class NormalizedMirrorTest {
         generateWithLabels(service, "retry");
         verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
         assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
+        assertEquals(last.getForme().getMargin(), requests.getValue().getForme().getMargin());
         assertEquals(last.getForme().getMachiningMode(), requests.getValue().getForme().getMachiningMode());
         assertEquals(last.getForme().getMarks(), requests.getValue().getForme().getMarks());
         assertEquals(last.getForme().getMachiningManifest(), requests.getValue().getForme().getMachiningManifest());
@@ -372,7 +384,7 @@ class NormalizedMirrorTest {
         int rawHeight = ganged ? 810 : 10;
         int extraHeight = fold == BackFold.FOUR_VERTICAL ? 10 : 0;
         assertEquals(BigDecimal.valueOf(rawHeight + extraHeight), back.getElement().getHeight());
-        assertEquals(BigDecimal.valueOf(ganged ? 1200 : 1030), front.getElement().getWidth());
+        assertEquals(BigDecimal.valueOf(width), front.getElement().getWidth());
     }
 
     private void generateWithLabels(AppTypesettingService service, String workflowId) {

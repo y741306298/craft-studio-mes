@@ -1,5 +1,6 @@
 package com.mes.application.command.typesetting.layout;
 
+import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import lombok.Data;
 
@@ -17,6 +18,8 @@ public class FormeBuildContext {
     private BigDecimal nestedWidth;
     /** 原始 element 高度，单位 mm。 */
     private BigDecimal nestedHeight;
+    /** 规范化制版使用的印版边距，标签按扩边后的画布定位。 */
+    private NormalizedFormeGenerationRequest.Margin normalizedMargin;
     /** 约定的上下边距高度，单位 mm。 */
     private BigDecimal marginHeight;
     /** 生成元素 B（xxx.plt 名称）的提供器。 */
