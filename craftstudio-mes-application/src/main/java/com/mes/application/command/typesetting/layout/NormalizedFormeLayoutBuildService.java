@@ -57,7 +57,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark mark = renderLabel(context,
                 labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),
                         boxLabel(parcel, position, resultInfo.getManufacturerMetaId(), new HashMap<>())),
-                context.getNestedHeight(), BigDecimal.ZERO, multipleBoards ? context.getQrDataUriGenerator().apply(normalPlt) : null,
+                context.getNestedHeight(), BigDecimal.ZERO, multipleBoards ? normalPlt : null,
                 redoResolver.hasRedoProductionPiece(resultInfo));
         return buildLayout(context, normalPlt, reversePlt, List.of(mark));
     }
@@ -70,7 +70,6 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         String normalPlt = context.getPlateNameSupplier().get();
         String reversePlt = context.getPlateNameBBSupplier().get();
         GangedFormeSection top = sections.stream().min(Comparator.comparing(GangedFormeSection::topMm)).orElseThrow();
-        String qrData = context.getQrDataUriGenerator().apply(normalPlt);
         String manufacturerId = context.getTypesettingInfo().getManufacturerMetaId();
         Map<String, String> names = new HashMap<>();
         // 同箱仅一张残版时它一定排在最后。多张时一次取回各来源箱的顺序，不能按 SVG 分段顺序重排。
@@ -88,7 +87,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                     }
                     String text = labelText(section.parcelNumber(), section.orderId(), section.templateCode(),
                             boxLabel(parcel, position, manufacturerId, names));
-                    return renderLabel(context, text, section.heightMm(), section.topMm(), section == top ? qrData : null,
+                    return renderLabel(context, text, section.heightMm(), section.topMm(), section == top ? normalPlt : null,
                             redoIds.contains(section.sourceResultId()));
                 })
                 .toList();
@@ -124,9 +123,15 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
     }
 
     private FormeGenerationRequest.Mark renderLabel(FormeBuildContext context, String text, BigDecimal height,
-                                                     BigDecimal topMm, String qrData, boolean redo) {
+                                                     BigDecimal topMm, String pltName, boolean redo) {
         var resultInfo = context.getTypesettingInfo();
         BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
+        // 文件名、二维码和本面输出共用同一个 PLT 号。
+        String qrData = null;
+        if (pltName != null) {
+            text += "  " + pltName;
+            qrData = context.getQrDataUriGenerator().apply(pltName);
+        }
         // 圆码渲染器先把每段文字倒转。整条翻转后文字恢复横向，二维码位于文字之后。
         RemoteImage horizontal = RemoteGraphics.png("CIRCLE_TAG", RemoteGraphics.params(
                 "businessId", context.getBusinessId(), "manufacturerMetaId", resultInfo.getManufacturerMetaId(),

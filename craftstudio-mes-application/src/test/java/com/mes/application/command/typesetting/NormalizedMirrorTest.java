@@ -42,6 +42,7 @@ import org.springframework.data.redis.core.RedisTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -201,7 +202,9 @@ class NormalizedMirrorTest {
         setField(service, "algorithmCoreApiService", api);
         setField(service, "aliCloudAuthService", mock(AliCloudAuthService.class));
         setField(service, "normalizedFormeLayoutBuildService", builder);
-        setField(service, "typesettingSequencePoolService", mock(TypesettingSequencePoolService.class));
+        var sequences = mock(TypesettingSequencePoolService.class);
+        when(sequences.nextSequence(eq("factory"), any())).thenReturn(123, 124, 125, 126, 127, 128);
+        setField(service, "typesettingSequencePoolService", sequences);
         var properties = new NormalizedFormeProperties();
         if (fold == BackFold.FOUR_VERTICAL) {
             properties.getMachiningMode().getExpand().setX(BigDecimal.TEN);
@@ -275,7 +278,11 @@ class NormalizedMirrorTest {
         }
         when(results.findResultInfoById("a")).thenReturn(front);
         when(results.add(any())).thenAnswer(call -> call.getArgument(0));
-        generateWithLabels(service, "initial");
+        if (!ganged) {
+            front.setTemplateCode("1/2");
+        }
+        var labels = generateWithLabels(service, "initial");
+        assertEquals(List.of("123.plt", "125.plt"), labels);
         var added = ArgumentCaptor.forClass(TypesettingResultInfo.class);
         verify(results).add(added.capture());
         var back = added.getValue();
@@ -369,7 +376,7 @@ class NormalizedMirrorTest {
         front.setStatus(TypesettingResultStatus.COMPLETED.getCode());
         back.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
         back.setConfirmationWorkflowId(null);
-        generateWithLabels(service, "retry");
+        assertEquals(List.of("127.plt"), generateWithLabels(service, "retry"));
         verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
         assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
         assertEquals(last.getForme().getMargin(), requests.getValue().getForme().getMargin());
@@ -398,12 +405,29 @@ class NormalizedMirrorTest {
         assertEquals(BigDecimal.valueOf(width), front.getElement().getWidth());
     }
 
-    private void generateWithLabels(AppTypesettingService service, String workflowId) {
+    private List<String> generateWithLabels(AppTypesettingService service, String workflowId) {
         var images = mock(ImgUtilClient.class);
-        when(images.render(anyString(), anyString(), anyMap())).thenReturn(new RemoteImage("label", "label.png", 20, 100));
+        List<String> names = new ArrayList<>();
+        when(images.render(anyString(), anyString(), anyMap())).thenAnswer(call -> {
+            Map<String, Object> params = call.getArgument(2);
+            if ("CIRCLE_TAG".equals(call.getArgument(1))) {
+                String text = (String) params.get("elementA");
+                String qr = (String) params.get("qrDataUri");
+                if (qr == null) {
+                    assertFalse(text.contains(".plt"));
+                } else {
+                    String name = text.substring(text.lastIndexOf(' ') + 1);
+                    assertEquals("qr-content:" + java.util.Base64.getEncoder().encodeToString(
+                            name.getBytes(java.nio.charset.StandardCharsets.UTF_8)), qr);
+                    names.add(name);
+                }
+            }
+            return new RemoteImage("label", "label.png", 20, 100);
+        });
         RemoteGraphics.enter(images, workflowId);
         try {
             service.generateNormalizedForme("a");
+            return names;
         } finally {
             RemoteGraphics.exit();
         }
