@@ -27,14 +27,14 @@ final class NormalizedBackSlot {
     private NormalizedBackSlot() {
     }
 
-    static GlobalMachining full(GlobalMachining configured, TypesettingResultInfo board) {
+    static GlobalMachining full(GlobalMachining configured, TypesettingResultInfo board, BigDecimal leftMm) {
         List<Line> lines = new ArrayList<>();
-        addLines(lines, board, board.getBackFold(), BigDecimal.ZERO);
+        addLines(lines, board, board.getBackFold(), leftMm, BigDecimal.ZERO);
         return withFolds(configured, lines);
     }
 
     static GlobalMachining ganged(GlobalMachining configured, List<GangedFormeSection> sections,
-                                  List<TypesettingResultInfo> sources) {
+                                  List<TypesettingResultInfo> sources, BigDecimal leftMm) {
         Map<String, TypesettingResultInfo> byId = sources.stream()
                 .collect(Collectors.toMap(TypesettingResultInfo::getId, Function.identity()));
         List<Line> lines = new ArrayList<>();
@@ -48,7 +48,7 @@ final class NormalizedBackSlot {
                 // 兼容上线前已经在待拼版队列中的来源板。
                 fold = BackFold.forRemainder(source.getElement().getHeight(), "1/1".equals(source.getTemplateCode()));
             }
-            addLines(lines, source, fold, section.topMm());
+            addLines(lines, source, fold, leftMm, section.topMm());
         }
         return withFolds(configured, lines);
     }
@@ -119,7 +119,8 @@ final class NormalizedBackSlot {
         }
     }
 
-    private static void addLines(List<Line> lines, TypesettingResultInfo board, BackFold fold, BigDecimal topMm) {
+    private static void addLines(List<Line> lines, TypesettingResultInfo board, BackFold fold,
+                                 BigDecimal leftMm, BigDecimal topMm) {
         if (fold == BackFold.NONE) {
             return;
         }
@@ -130,15 +131,16 @@ final class NormalizedBackSlot {
         }
         boolean vertical = fold == BackFold.FOUR_VERTICAL;
         for (BigDecimal offset : fold.slotOffsetsMm(vertical ? element.getWidth() : element.getHeight())) {
-            // 按来源板画布计算，分组的图形高度可能不含留白。纵向拼版只平移 y。
+            // 按本面原图在印版上的实际左缘定位，镜像由算法处理。纵向拼版保留来源板的分段偏移。
             Line line = new Line();
             if (vertical) {
-                line.setStart(point(offset, topMm));
-                line.setEnd(point(offset, topMm.add(element.getHeight())));
+                BigDecimal x = leftMm.add(offset);
+                line.setStart(point(x, topMm));
+                line.setEnd(point(x, topMm.add(element.getHeight())));
             } else {
                 BigDecimal y = topMm.add(offset);
-                line.setStart(point(BigDecimal.ZERO, y));
-                line.setEnd(point(element.getWidth(), y));
+                line.setStart(point(leftMm, y));
+                line.setEnd(point(leftMm.add(element.getWidth()), y));
             }
             lines.add(line);
         }

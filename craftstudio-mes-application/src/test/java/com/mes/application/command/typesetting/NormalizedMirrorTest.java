@@ -183,7 +183,8 @@ class NormalizedMirrorTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"false,NONE,1000", "false,NONE,1030", "true,NONE,1200", "true,FOUR_VERTICAL,1200"})
+    @CsvSource({"false,NONE,1000", "false,NONE,1030", "true,NONE,1200", "true,FOUR_VERTICAL,1200",
+            "false,TWO,1200", "true,TWO,1200", "false,TWO,1000", "true,TWO,1000"})
     @SuppressWarnings("unchecked")
     void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged, BackFold fold, int width) {
         var service = new AppTypesettingService();
@@ -267,6 +268,8 @@ class NormalizedMirrorTest {
             when(results.findGangingSourceInfos("factory", List.of("s1", "s2")))
                     .thenReturn(List.of(firstSource, second));
         } else {
+            front.setBackFold(fold);
+            front.getElement().setHeight(BigDecimal.valueOf(1600));
             front.setTypesettingCells(List.of(singleCell, plainCell, sourceCell, sourceCell));
         }
         when(results.findResultInfoById("a")).thenReturn(front);
@@ -303,6 +306,7 @@ class NormalizedMirrorTest {
             assertEquals(configured ? 8 : 0, forme.at("/margin/bottom").intValue());
             assertEquals(expandX, forme.at("/machiningMode/expand/x").intValue());
             assertEquals(left, forme.at("/machiningMode/translation/x").intValue());
+            assertEquals("x", forme.at("/machiningMode/flip/axis").asString());
             var marks = forme.path("marks");
             assertEquals(ganged ? 2 : 1, marks.size());
             for (int i = 0; i < marks.size(); i++) {
@@ -313,14 +317,23 @@ class NormalizedMirrorTest {
             }
             var items = forme.at("/machiningManifest/globalMachining/items");
             assertEquals(fold == BackFold.NONE ? 0 : 1, items.size());
+            var lines = items.at("/0/params/0/lines");
+            if (fold == BackFold.TWO) {
+                assertEquals("SP12", items.at("/0/knife").asString());
+                assertEquals(1, lines.size());
+                assertEquals(left, lines.at("/0/start/x").intValue());
+                assertEquals(left + width, lines.at("/0/end/x").intValue());
+                assertEquals(ganged ? 410 : 800, lines.at("/0/start/y").intValue());
+                assertEquals(ganged ? 410 : 800, lines.at("/0/end/y").intValue());
+            }
             if (fold == BackFold.FOUR_VERTICAL) {
                 assertEquals(10, forme.at("/machiningMode/expand/y").intValue());
                 assertEquals(2, forme.at("/machiningMode/translation/y").intValue());
                 assertEquals("SP12", items.at("/0/knife").asString());
                 assertEquals("CUTTING", items.at("/0/machiningType").asString());
-                var lines = items.at("/0/params/0/lines");
                 assertEquals(4, lines.size());
-                assertEquals(297.5, lines.at("/0/start/x").doubleValue());
+                assertEquals(left + 297.5, lines.at("/0/start/x").doubleValue());
+                assertEquals(left + 297.5, lines.at("/0/end/x").doubleValue());
                 assertEquals(10, lines.at("/0/start/y").intValue());
                 assertEquals(810, lines.at("/0/end/y").intValue());
             }
@@ -381,7 +394,7 @@ class NormalizedMirrorTest {
         assertNull(front.getElement().getJson());
         assertEquals("back.json", back.getElement().getJson());
         assertEquals(BigDecimal.valueOf(1250), back.getElement().getWidth());
-        int rawHeight = ganged ? 810 : 10;
+        int rawHeight = ganged ? 810 : 1600;
         int extraHeight = fold == BackFold.FOUR_VERTICAL ? 10 : 0;
         assertEquals(BigDecimal.valueOf(rawHeight + extraHeight), back.getElement().getHeight());
         assertEquals(BigDecimal.valueOf(width), front.getElement().getWidth());

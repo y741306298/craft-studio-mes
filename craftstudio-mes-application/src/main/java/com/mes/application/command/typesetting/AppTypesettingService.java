@@ -4241,6 +4241,8 @@ public class AppTypesettingService {
         String manufacturerMetaId = result.getManufacturerMetaId();
         String knife;
         List<TypesettingSourceCell> sourceCells;
+        var machiningMode = normalizedMachiningMode(result);
+        var margin = NormalizedFormeGenerationRequest.Margin.from(machiningMode);
         var globalMachining = normalizedFormeProperties.getGlobalMachining();
         List<TypesettingResultInfo> sources = List.of();
         if (ganged) {
@@ -4252,7 +4254,7 @@ public class AppTypesettingService {
                     .filter(Objects::nonNull)
                     .filter(cell -> !PrintSource.isMirror(result.getId(), null) || !Boolean.FALSE.equals(cell.getMirrorRequired()))
                     .toList();
-            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources);
+            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources, margin.left());
         } else {
             knife = resolveFormeKnife(result);
             sourceCells = result.getTypesettingCells();
@@ -4263,14 +4265,13 @@ public class AppTypesettingService {
                         .map(board -> board.getElement().getHeight()).max(BigDecimal::compareTo).orElse(null);
                 result.setBackFold(BackFold.forFullBoard(remainderHeight));
             }
-            globalMachining = NormalizedBackSlot.full(globalMachining, result);
+            globalMachining = NormalizedBackSlot.full(globalMachining, result, margin.left());
         }
         var pieces = machiningPieces(sourceCells);
         var machiningItems = buildSliceItems(pieces);
         machiningItems.addAll(NormalizedBackSlot.procedureSlots(pieces));
-        var machiningMode = normalizedMachiningMode(result);
         FormeBuildContext context = new FormeBuildContext();
-        context.setNormalizedMargin(NormalizedFormeGenerationRequest.Margin.from(machiningMode));
+        context.setNormalizedMargin(margin);
         context.setTypesettingInfo(result);
         context.setBusinessId(result.getId());
         context.setNestedWidth(element.getWidth());

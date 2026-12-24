@@ -134,11 +134,12 @@ class BoardPackingTest {
         assertEquals(TWO, stored.getBackFold());
         var section = new GangedFormeSection(tail.getId(), "g", new BigDecimal("800.003"),
                 BigDecimal.valueOf(680), "order", stored.getParcelNumber(), "12/12", stored.getBoardParcel());
-        var slots = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section), List.of(tail));
+        var slots = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section), List.of(tail), BigDecimal.valueOf(20));
         assertEquals("SP12", slots.getItems().getFirst().getKnife());
         var line = slots.getItems().getLast().getParams().getFirst().getLines().getFirst();
         assertEquals(new BigDecimal("1150.003"), line.getStart().getY());
-        assertEquals(BigDecimal.valueOf(1200), line.getEnd().getX());
+        assertEquals(BigDecimal.valueOf(20), line.getStart().getX());
+        assertEquals(BigDecimal.valueOf(1220), line.getEnd().getX());
     }
 
     @Test
@@ -160,7 +161,7 @@ class BoardPackingTest {
         var board = full(1200, 2400, 1).getFirst();
         board.setSingleBoard(true);
         pack(List.of(board));
-        var slots = NormalizedBackSlot.full(new GlobalMachining(), board);
+        var slots = NormalizedBackSlot.full(new GlobalMachining(), board, BigDecimal.ZERO);
         assertEquals("SP12", slots.getItems().getFirst().getKnife());
         var lines = slots.getItems().getFirst().getParams().getFirst().getLines();
         assertEquals(List.of(597.5,1195.0,1205.0,1802.5),
@@ -172,7 +173,7 @@ class BoardPackingTest {
         var board = full(1200, 2400, 1).getFirst();
         for (var fold : List.of(TWO, THREE, FOUR, FOUR_VERTICAL)) {
             board.setBackFold(fold);
-            var item = NormalizedBackSlot.full(new GlobalMachining(), board).getItems().getFirst();
+            var item = NormalizedBackSlot.full(new GlobalMachining(), board, BigDecimal.valueOf(20)).getItems().getFirst();
             assertEquals("CUTTING", item.getMachiningType(), fold.name());
             assertEquals("SP12", item.getKnife());
             assertEquals("LINES", item.getParams().getFirst().getType());
@@ -199,12 +200,12 @@ class BoardPackingTest {
                 new GangedFormeSection(first.getId(), "a", BigDecimal.ZERO, first.getElement().getHeight(), "o1", 1, "1/1"),
                 new GangedFormeSection(second.getId(), "b", new BigDecimal("800.003"), second.getElement().getHeight(), "o2", 2, "1/1"));
 
-        var items = NormalizedBackSlot.ganged(configured, sections, List.of(second, first)).getItems();
+        var items = NormalizedBackSlot.ganged(configured, sections, List.of(second, first), BigDecimal.ZERO).getItems();
         assertEquals(List.of("configured", "SP12"), items.stream().map(GlobalMachiningItem::getKnife).toList());
         assertEquals(List.of(existing), configured.getItems());
         assertEquals("CUTTING", items.getLast().getMachiningType());
         assertEquals(new BigDecimal("1300.003"), items.get(1).getParams().getFirst().getLines().getFirst().getStart().getY());
-        assertSame(configured, NormalizedBackSlot.full(configured, first));
+        assertSame(configured, NormalizedBackSlot.full(configured, first, BigDecimal.valueOf(20)));
 
         var piece = new ProductionPiece();
         piece.setId("part");
@@ -271,8 +272,9 @@ class BoardPackingTest {
                         "order-a", 2, "1/1", horizontal.getBoardParcel()),
                 new GangedFormeSection(vertical.getId(), "b", new BigDecimal("1200.001"), BigDecimal.valueOf(790),
                         "order-b", 1, "1/1", vertical.getBoardParcel()));
+        var left = new BigDecimal("20.125");
         var items = NormalizedBackSlot.ganged(new GlobalMachining(), sections,
-                List.of(vertical, horizontal)).getItems();
+                List.of(vertical, horizontal), left).getItems();
         assertEquals(1, items.size());
         assertEquals("SP12", items.getFirst().getKnife());
         var lines = items.getFirst().getParams().getFirst().getLines();
@@ -280,11 +282,11 @@ class BoardPackingTest {
         assertEquals(List.of(297.50025, 595.0005, 605.0005, 902.50075),
                 lines.subList(0, 4).stream().map(l -> l.getStart().getY().doubleValue()).toList());
         for (var line : lines.subList(0, 4)) {
-            assertEquals(BigDecimal.ZERO, line.getStart().getX());
-            assertEquals(BigDecimal.valueOf(1000), line.getEnd().getX());
+            assertEquals(left, line.getStart().getX());
+            assertEquals(new BigDecimal("1020.125"), line.getEnd().getX());
             assertEquals(line.getStart().getY(), line.getEnd().getY());
         }
-        assertEquals(List.of(247.5, 495.0, 505.0, 752.5),
+        assertEquals(List.of(267.625, 515.125, 525.125, 772.625),
                 lines.subList(4, 8).stream().map(l -> l.getStart().getX().doubleValue()).toList());
         for (var line : lines.subList(4, 8)) {
             assertEquals(line.getStart().getX(), line.getEnd().getX());
