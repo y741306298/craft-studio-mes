@@ -5710,8 +5710,9 @@ public class AppTypesettingService {
                             ? callbackResult.getNestedMirrorSvg()
                             : callbackResult.getMirrorNestedSvg();
                     if (StringUtils.isNotBlank(nestedMirrorSvg)) {
-                        String sanitizedNestedMirrorSvg = removeSpliceMarksFromNestedMirrorSvg(nestedMirrorSvg, baseTypesettingInfo);
-                        element.setNestedMirrorSvg(buildCompleteOssUrl(sanitizedNestedMirrorSvg));
+                        String mirrorPath = normalizedResult ? nestedMirrorSvg
+                                : removeSpliceMarksFromNestedMirrorSvg(nestedMirrorSvg, baseTypesettingInfo);
+                        element.setNestedMirrorSvg(buildCompleteOssUrl(mirrorPath));
                     }
                     element.setUtilization(callbackResult.getUtilization());
                     if (callbackResult.getContainerSize() != null) {
