@@ -4283,14 +4283,11 @@ public class AppTypesettingService {
         NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();
         forme.setSvgUrl(buildCompleteOssUrl(element.getNestedSvg()));
         forme.setKnife(knife);
-        forme.setMargin(layout.getMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
-        forme.setMachiningMode(normalizedFormeProperties.machiningModeFor(
-                NormalizedFormeLayoutBuildService.formeWidthMm(element.getWidth()),
-                PrintSource.isMirror(result.getId(), result.getTypesettingId())));
+        forme.setMachiningMode(normalizedMachiningMode(result));
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
         UploadConfig upload = new UploadConfig();
@@ -4311,6 +4308,11 @@ public class AppTypesettingService {
         request.setUploadConfig(upload);
         request.setCallbackConfig(callback);
         return request;
+    }
+
+    private NormalizedFormeGenerationRequest.MachiningMode normalizedMachiningMode(TypesettingResultInfo result) {
+        return normalizedFormeProperties.machiningModeFor(result.getElement().getWidth(),
+                PrintSource.isMirror(result.getId(), result.getTypesettingId()));
     }
 
     private String normalizedFormeCallbackUrl() {
@@ -4368,7 +4370,10 @@ public class AppTypesettingService {
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
             applyFormeGenerationResult(result, files);
             TypesettingElement element = result.getElement();
-            element.setWidth(NormalizedFormeLayoutBuildService.formeWidthMm(element.getWidth()));
+            // 回调读取的是原排版尺寸。expand 已含标签和四边留白，平移不再增加尺寸。
+            var expand = normalizedMachiningMode(result).getExpand();
+            element.setWidth(element.getWidth().add(expand.getX()));
+            element.setHeight(element.getHeight().add(expand.getY()));
             typesettingResultService.saveNormalizedPlate(result, status, workflowId);
             log.info("规范化制版回调已落库，orderId={}, typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}, plateStatus={}",
                     result.getOrderId(), result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId, status.getCode());

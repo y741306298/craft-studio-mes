@@ -11,16 +11,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class NormalizedFormePropertiesTest {
     @ParameterizedTest
     @CsvSource({
-            "1050, 0, 200, 200",
-            "1020.5, 30, 229.5, 199.5",
-            "1220, 30, 30, 0",
-            "1260, 30, 30, 0"
+            "1000.5, 249.5, 199.5",
+            "1200, 50, 0",
+            "1260, 50, 0"
     })
-    void onlyAddsMissingWidthAndShiftsTheBack(BigDecimal width, BigDecimal configuredExpand,
-                                               BigDecimal expectedExpand, BigDecimal extra) {
+    void preservesAllFourConfiguredSidesAndAddsLabelAndMissingWidth(
+            BigDecimal width, BigDecimal expectedExpand, BigDecimal extra) {
         var properties = new NormalizedFormeProperties();
         var configured = properties.getMachiningMode();
-        configured.getExpand().setX(configuredExpand);
+        // 左 1、右 29、上 2、下 8 mm，另加左侧 20 mm 标签。
+        configured.getExpand().setX(BigDecimal.valueOf(30));
         configured.getExpand().setY(BigDecimal.TEN);
         configured.getTranslation().setX(BigDecimal.ONE);
         configured.getTranslation().setY(BigDecimal.TWO);
@@ -31,13 +31,13 @@ class NormalizedFormePropertiesTest {
         var back = properties.machiningModeFor(width, true);
         assertEquals(expectedExpand, front.getExpand().getX());
         assertEquals(front.getExpand(), back.getExpand());
-        assertEquals(BigDecimal.ONE, front.getTranslation().getX());
-        assertEquals(BigDecimal.ONE.add(extra), back.getTranslation().getX());
+        assertEquals(BigDecimal.valueOf(21), front.getTranslation().getX());
+        assertEquals(BigDecimal.valueOf(21).add(extra), back.getTranslation().getX());
         assertEquals(BigDecimal.TEN, back.getExpand().getY());
         assertEquals(BigDecimal.TWO, back.getTranslation().getY());
         assertEquals(BigDecimal.valueOf(90), back.getRotation());
         assertEquals("y", back.getFlip().getAxis());
-        assertEquals(configuredExpand, configured.getExpand().getX());
+        assertEquals(BigDecimal.valueOf(30), configured.getExpand().getX());
         assertEquals(BigDecimal.ONE, configured.getTranslation().getX());
     }
 }

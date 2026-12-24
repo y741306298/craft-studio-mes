@@ -37,10 +37,6 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         this.results = results;
     }
 
-    public static BigDecimal formeWidthMm(BigDecimal nestedWidth) {
-        return nestedWidth.add(BigDecimal.valueOf(LABEL_WIDTH_MM));
-    }
-
     @Override
     public TypesettingLayoutMode supportMode() {
         return TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING;
@@ -144,20 +140,14 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark label = new FormeGenerationRequest.Mark();
         label.setImg(RemoteGraphics.transform(horizontal, -90, 0).url());
         label.setSize(createSize(labelWidth, height));
-        label.setPosition(createPosition(0, topMm));
+        // 算法会把标签、原图和整板折叠线一起平移，标签右边缘在原图 x=0 处。
+        label.setPosition(createPosition(-LABEL_WIDTH_MM, topMm));
         return label;
     }
 
     private FormeLayoutBuildResult buildLayout(FormeBuildContext context, String normalPlt, String reversePlt,
                                                List<FormeGenerationRequest.Mark> marks) {
-        FormeGenerationRequest.Margin margin = new FormeGenerationRequest.Margin();
-        margin.setLeft(LABEL_WIDTH_MM);
-        margin.setTop(0);
-        margin.setRight(0);
-        margin.setBottom(0);
-
         FormeLayoutBuildResult layout = new FormeLayoutBuildResult();
-        layout.setMargin(margin);
         layout.setMarks(marks);
         layout.setAnchorPoints(List.of());
         layout.setOutputs(buildDefaultOutputs(supportMode(), context, normalPlt, reversePlt));

@@ -20,16 +20,20 @@ public class NormalizedFormeProperties {
     private MachiningMode machiningMode = new MachiningMode();
     private PrintMode printMode = new PrintMode();
 
-    public MachiningMode machiningModeFor(BigDecimal formeWidthMm, boolean mirror) {
-        // 正反面和重试共用配置，按本次印版宽度补足外扩，避免修改原配置。
+    public MachiningMode machiningModeFor(BigDecimal nestedWidthMm, boolean mirror) {
+        // expand = (左 + 右, 上 + 下)，translation = (左, 上)。两面都要在原图左侧留出标签宽度。
         var expand = machiningMode.getExpand();
         var translation = machiningMode.getTranslation();
-        BigDecimal extra = MACHINING_WIDTH_MM.subtract(formeWidthMm).subtract(expand.getX()).max(BigDecimal.ZERO);
+        BigDecimal labelWidth = BigDecimal.valueOf(NormalizedFormeLayoutBuildService.LABEL_WIDTH_MM);
+        BigDecimal expandX = expand.getX().add(labelWidth);
+        BigDecimal left = translation.getX().add(labelWidth);
+        BigDecimal extra = MACHINING_WIDTH_MM.subtract(nestedWidthMm).subtract(expandX).max(BigDecimal.ZERO);
 
+        // 补宽部分正面留在右边，反面留在左边。每次请求单独计算，避免污染共享配置。
         MachiningMode mode = new MachiningMode();
-        mode.getExpand().setX(expand.getX().add(extra));
+        mode.getExpand().setX(expandX.add(extra));
         mode.getExpand().setY(expand.getY());
-        mode.getTranslation().setX(mirror ? translation.getX().add(extra) : translation.getX());
+        mode.getTranslation().setX(mirror ? left.add(extra) : left);
         mode.getTranslation().setY(translation.getY());
         mode.setRotation(machiningMode.getRotation());
         mode.setFlip(machiningMode.getFlip());

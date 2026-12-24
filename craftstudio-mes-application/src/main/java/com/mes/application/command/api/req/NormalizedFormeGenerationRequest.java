@@ -20,7 +20,6 @@ public class NormalizedFormeGenerationRequest {
     public static class FormeInfo {
         private String knife;
         private String svgUrl;
-        private FormeGenerationRequest.Margin margin;
         private List<FormeGenerationRequest.Mark> marks;
         private List<FormeGenerationRequest.AnchorPoint> anchorPoints;
         private MachiningManifest machiningManifest;

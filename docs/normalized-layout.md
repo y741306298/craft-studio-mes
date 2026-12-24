@@ -16,7 +16,11 @@
 
 `autoLayout` 满版和 `gangUpRemainderBoards` 拼版在调用生成印版算法时，正反面的 `forme.printMode.rotation` 均默认为数字 `270`（度）。可通过 `typesetting.normalized-forme.print-mode.rotation` 覆盖。打印外扩 `forme.printMode.expand` 和加工旋转 `forme.machiningMode.rotation` 仍使用各自的配置。
 
-两种流程的加工宽度都补至 1250 mm。当前宽度为排版 SVG 宽度加左侧 20 mm 标签条和已配置的 `machiningMode.expand.x`。不足时，正面将差值加到 `expand.x`，向右扩展。反面将同一差值同时加到 `expand.x` 和 `translation.x`，向左扩展。已达或超过 1250 mm 时保留原配置。加工外扩不改变打印尺寸和回调记录的印版宽度。
+两种流程都省略 `forme.margin`，用 `forme.machiningMode` 表示四边外扩。单位为 mm，`expand = (左 + 右, 上 + 下)`，`translation = (左, 上)`。在已有配置上，两面都给原图左侧的标签留 20 mm，计入 `expand.x` 和 `translation.x`。原图宽度加标签和配置的外扩后仍不足 1250 mm 时，正面向右补足，只增加 `expand.x`，反面向左补足，同时增加 `expand.x` 和 `translation.x`。超宽不缩小。上下扩展沿用配置，默认均为 0。
+
+标签和整板折叠线都按平移前的 SVG 坐标下发。标签左上角是 `(-20, 0)`，拼版时 y 取所在分段的 `topMm`，四舍五入到整数毫米。算法将标签、折叠线和原图一起平移一次。例如原图宽 1200 mm、无其他外扩时，两面的 `expand.x` 均为 50。正面 `translation.x = 20`，标签和原图分别从 x=0 和 x=20 开始。反面 `translation.x = 50`，标签和原图分别从 x=30 和 x=50 开始。
+
+制版成功后，印版宽高分别保存为原图宽度加 `expand.x`、原图高度加 `expand.y`，不再叠加标签宽度或平移量。原排版尺寸保持不变。原图为 1200 × 1600 mm 且无其他外扩时，正反面印版均为 1250 × 1600 mm。
 
 拼版以正面选板一次。反面取来源的 `element.nestedMirrorSvg`，也兼容同厂同订单、同版序的独立 `-Mirror` 批次残版。只要一张有反面，就按原顺序拼反面，单面位置用原宽高的透明矩形占位。占位段不生成标签和开背线。正反画布尺寸或分段起点不一致时，整组不提交制版，原因记录在清单的 `failedGroups` 中。
 

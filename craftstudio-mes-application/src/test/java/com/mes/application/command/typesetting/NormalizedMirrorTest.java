@@ -2,15 +2,17 @@ package com.mes.application.command.typesetting;
 
 import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.api.AlgorithmCoreApiService;
-import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.api.req.NestingRequest;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
+import com.mes.application.command.graphics.ImgUtilClient;
+import com.mes.application.command.graphics.RemoteGraphics;
+import com.mes.application.command.graphics.RemoteImage;
 import com.mes.application.command.printingPlate.AppPrintingPlateService;
-import com.mes.application.command.typesetting.layout.FormeLayoutBuildResult;
 import com.mes.application.command.typesetting.layout.NormalizedFormeLayoutBuildService;
 import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
+import com.mes.application.command.typesetting.layout.QrLayoutRedoResolver;
 import com.mes.application.command.typesetting.strategy.policy.DoubleSideMountingManifestPolicy;
 import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
@@ -20,6 +22,7 @@ import com.mes.domain.manufacturer.productionPiece.entity.MirrorConfig;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import com.mes.domain.manufacturer.typesetting.service.TypesettingSequencePoolService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell;
@@ -187,7 +190,7 @@ class NormalizedMirrorTest {
         var results = mock(TypesettingResultService.class);
         var layouts = mock(TypesettingService.class);
         var api = mock(AlgorithmCoreApiService.class);
-        var builder = mock(NormalizedFormeLayoutBuildService.class);
+        var builder = new NormalizedFormeLayoutBuildService(null, results, mock(QrLayoutRedoResolver.class));
         RedisTemplate<String, Object> redis = mock(RedisTemplate.class, RETURNS_DEEP_STUBS);
         when(redis.opsForValue().setIfAbsent(anyString(), any(), anyLong(), eq(TimeUnit.MINUTES))).thenReturn(true);
         setField(service, "redisTemplate", redis);
@@ -196,14 +199,15 @@ class NormalizedMirrorTest {
         setField(service, "algorithmCoreApiService", api);
         setField(service, "aliCloudAuthService", mock(AliCloudAuthService.class));
         setField(service, "normalizedFormeLayoutBuildService", builder);
-        setField(service, "normalizedFormeProperties", new NormalizedFormeProperties());
+        setField(service, "typesettingSequencePoolService", mock(TypesettingSequencePoolService.class));
+        var properties = new NormalizedFormeProperties();
+        if (fold == BackFold.FOUR_VERTICAL) {
+            properties.getMachiningMode().getExpand().setY(BigDecimal.TEN);
+            properties.getMachiningMode().getTranslation().setY(BigDecimal.TWO);
+        }
+        setField(service, "normalizedFormeProperties", properties);
         setField(service, "generateNormalizedFormeCallbackUrl", "https://callback.test");
         setField(service, "appPrintingPlateService", mock(AppPrintingPlateService.class));
-        var label = new FormeGenerationRequest.Mark();
-        label.setImg("label.png");
-        var generated = new FormeLayoutBuildResult();
-        generated.setMarks(List.of(label));
-        generated.setUploadPath("plate/");
         when(layouts.reserveConfirmation(any(TypesettingResultInfo.class), anyString(), anyString(), anyString())).thenReturn(true);
         var front = board("a");
         front.getElement().setWidth(BigDecimal.valueOf(1030));
@@ -261,15 +265,12 @@ class NormalizedMirrorTest {
             front.setTypesettingCells(List.of(cell("s1"), cell("s2")));
             when(results.findGangingSourceInfos("factory", List.of("s1", "s2")))
                     .thenReturn(List.of(firstSource, second));
-            generated.setMarks(List.of(label, label));
-            when(builder.buildGanged(any(), any(), any())).thenReturn(generated);
         } else {
             front.setTypesettingCells(List.of(singleCell, plainCell, sourceCell, sourceCell));
-            when(builder.build(any())).thenReturn(generated);
         }
         when(results.findResultInfoById("a")).thenReturn(front);
         when(results.add(any())).thenAnswer(call -> call.getArgument(0));
-        service.generateNormalizedForme("a");
+        generateWithLabels(service, "initial");
         var added = ArgumentCaptor.forClass(TypesettingResultInfo.class);
         verify(results).add(added.capture());
         var back = added.getValue();
@@ -286,12 +287,24 @@ class NormalizedMirrorTest {
             assertEquals(270, forme.at("/printMode/rotation").intValue());
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
-            int extraWidth = ganged ? 30 : 200;
-            assertEquals(extraWidth, forme.at("/machiningMode/expand/x").intValue());
-            assertEquals(request == first ? 0 : extraWidth, forme.at("/machiningMode/translation/x").intValue());
+            assertFalse(forme.has("margin"));
+            int expandX = ganged ? 50 : 220;
+            int left = request == first ? 20 : expandX;
+            assertEquals(expandX, forme.at("/machiningMode/expand/x").intValue());
+            assertEquals(left, forme.at("/machiningMode/translation/x").intValue());
+            var marks = forme.path("marks");
+            assertEquals(ganged ? 2 : 1, marks.size());
+            for (int i = 0; i < marks.size(); i++) {
+                var label = marks.get(i);
+                assertEquals(20, label.at("/size/width").intValue());
+                assertEquals(-20, label.at("/position/x").intValue());
+                assertEquals(i == 0 ? 0 : 10, label.at("/position/y").intValue());
+            }
             var items = forme.at("/machiningManifest/globalMachining/items");
             assertEquals(fold == BackFold.NONE ? 0 : 1, items.size());
             if (fold == BackFold.FOUR_VERTICAL) {
+                assertEquals(10, forme.at("/machiningMode/expand/y").intValue());
+                assertEquals(2, forme.at("/machiningMode/translation/y").intValue());
                 assertEquals("SP12", items.at("/0/knife").asString());
                 assertEquals("CUTTING", items.at("/0/machiningType").asString());
                 var lines = items.at("/0/params/0/lines");
@@ -334,10 +347,11 @@ class NormalizedMirrorTest {
         front.setStatus(TypesettingResultStatus.COMPLETED.getCode());
         back.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
         back.setConfirmationWorkflowId(null);
-        service.generateNormalizedForme("a");
+        generateWithLabels(service, "retry");
         verify(api, times(3)).generateNormalizedFormeAsync(requests.capture());
         assertEquals("back.svg", requests.getValue().getForme().getSvgUrl());
         assertEquals(last.getForme().getMachiningMode(), requests.getValue().getForme().getMachiningMode());
+        assertEquals(last.getForme().getMarks(), requests.getValue().getForme().getMarks());
         assertEquals(last.getForme().getMachiningManifest(), requests.getValue().getForme().getMachiningManifest());
         verify(pieces).findByIds(frontIds);
         verify(pieces, times(2)).findByIds(mirrorIds);
@@ -354,7 +368,22 @@ class NormalizedMirrorTest {
         verify(results).saveNormalizedPlate(same(back), eq(PrintingPlateStatus.PENDING_GROUPING), anyString());
         assertNull(front.getElement().getJson());
         assertEquals("back.json", back.getElement().getJson());
-        assertEquals(BigDecimal.valueOf(ganged ? 1220 : 1050), back.getElement().getWidth());
+        assertEquals(BigDecimal.valueOf(1250), back.getElement().getWidth());
+        int rawHeight = ganged ? 810 : 10;
+        int extraHeight = fold == BackFold.FOUR_VERTICAL ? 10 : 0;
+        assertEquals(BigDecimal.valueOf(rawHeight + extraHeight), back.getElement().getHeight());
+        assertEquals(BigDecimal.valueOf(ganged ? 1200 : 1030), front.getElement().getWidth());
+    }
+
+    private void generateWithLabels(AppTypesettingService service, String workflowId) {
+        var images = mock(ImgUtilClient.class);
+        when(images.render(anyString(), anyString(), anyMap())).thenReturn(new RemoteImage("label", "label.png", 20, 100));
+        RemoteGraphics.enter(images, workflowId);
+        try {
+            service.generateNormalizedForme("a");
+        } finally {
+            RemoteGraphics.exit();
+        }
     }
 
     private TypesettingSourceCell cell(String id) {
