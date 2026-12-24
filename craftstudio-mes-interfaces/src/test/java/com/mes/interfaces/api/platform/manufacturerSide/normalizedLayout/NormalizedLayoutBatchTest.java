@@ -81,10 +81,10 @@ class NormalizedLayoutBatchTest {
     @Test
     void scheduledRunIncludesOlderRemaindersIsolatesFactoriesAndSkipsDuplicateTicks() throws Exception {
         var scheduled = NormalizedLayoutBatch.class.getMethod("schedule").getAnnotation(Scheduled.class);
-        assertEquals("0 */10 * * * *", scheduled.cron());
+        assertEquals("0 * * * * *", scheduled.cron());
         startBatch(600_000);
         Date end = new Date(1_200_000);
-        for (String key : List.of("mes:normalized-layout:batch:2", "mes:normalized-layout:orders:2")) {
+        for (String key : List.of("mes:normalized-layout:batch:20", "mes:normalized-layout:orders:2")) {
             when(values.setIfAbsent(key, "1", Duration.ofMinutes(20))).thenReturn(true, false);
         }
         when(results.findPendingRemainderManufacturers()).thenReturn(List.of("first", "second"));
@@ -101,6 +101,19 @@ class NormalizedLayoutBatchTest {
         assertThat(messages("acquired=false")).hasSize(2);
         assertThat(messages("批处理触发")).hasSize(2).last().asString()
                 .doesNotContain("previousOrderMs=null", "previousGangingMs=null");
+    }
+
+    @Test
+    void consecutiveMinutesRunGangingButOnlyOneOrderScan() throws Exception {
+        startBatch(600_000);
+        when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
+        batch.runBatch(new Date(0));
+        waitForRuns(2);
+        batch.runBatch(new Date(60_000));
+        waitForRuns(3);
+        verify(values).setIfAbsent("mes:normalized-layout:batch:1", "1", Duration.ofMinutes(20));
+        verify(results, times(2)).findPendingRemainderManufacturers();
+        verify(layouts).submitReadyOrders(null);
     }
 
     @Test
@@ -150,7 +163,7 @@ class NormalizedLayoutBatchTest {
         waitForRuns(2);
         verify(layouts, times(2)).submitReadyOrders(null);
         verify(ganging).gangUpBatch(eq("factory"), any(), eq(compbus));
-        verify(values, never()).setIfAbsent(eq("mes:normalized-layout:batch:1"), any(), any(Duration.class));
+        verify(values, never()).setIfAbsent(eq("mes:normalized-layout:batch:10"), any(), any(Duration.class));
         assertThat(messages("跳过残版拼版，上一轮仍在运行")).hasSize(1);
         release.countDown();
         waitForRuns(3);

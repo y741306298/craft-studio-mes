@@ -72,7 +72,7 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
                 .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
                 .and("boardType").is(TypesettingResult.REMAINDER_BOARD)
                 .and("createTime").gte(start).lte(end)).withReadPreference(ReadPreference.primary());
-        // 来源残版拼好后仍保留原状态。先分批排除已占用的来源，避免每十分钟加载所有历史 SVG 和工艺快照。
+        // 来源残版拼好后仍保留原状态。先分批排除已占用的来源，避免每分钟加载所有历史 SVG 和工艺快照。
         query.fields().include("_id");
         List<String> ids = mongoTemplate.find(query, poClass()).stream().map(BasePO::getId).toList();
         List<TypesettingResult> boards = new ArrayList<>();

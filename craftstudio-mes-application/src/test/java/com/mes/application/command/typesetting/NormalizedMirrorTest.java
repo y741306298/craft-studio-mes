@@ -96,13 +96,13 @@ class NormalizedMirrorTest {
         source.getElement().setWidth(BigDecimal.valueOf(1200));
         var input = new GangedFormeInput();
         input.setWidthMm(BigDecimal.valueOf(1200));
-        var now = new Date(1_800_011);
+        var now = new Date(120_010);
         for (var example : Map.of("700", 1600, "1600.001", 1800, "1800.001", 2400).entrySet()) {
             source.getElement().setHeight(new BigDecimal(example.getKey()));
             input.setHeightMm(BigDecimal.valueOf(example.getValue()));
             AppTypesettingService.validateTimeoutExpansion(source, input, now);
             assertThrows(IllegalArgumentException.class, () ->
-                    AppTypesettingService.validateTimeoutExpansion(source, input, new Date(1_800_010)));
+                    AppTypesettingService.validateTimeoutExpansion(source, input, new Date(120_009)));
         }
         input.setHeightMm(BigDecimal.valueOf(2400));
         source.getElement().setHeight(BigDecimal.valueOf(700));

@@ -26,7 +26,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Component
 public class NormalizedLayoutBatch {
-    private static final long SLOT_MS = Duration.ofMinutes(10).toMillis();
+    private static final long SLOT_MS = Duration.ofMinutes(1).toMillis();
+    private static final int ORDER_INTERVAL_MINUTES = 10;
     private static final Duration LOCK_TTL = Duration.ofMinutes(20);
     private final NormalizedLayoutService layouts;
     private final TypesettingResultService results;
@@ -56,7 +57,7 @@ public class NormalizedLayoutBatch {
         watchdog.setRemoveOnCancelPolicy(true);
     }
 
-    @Scheduled(cron = "0 */10 * * * *", zone = "Asia/Shanghai")
+    @Scheduled(cron = "0 * * * * *", zone = "Asia/Shanghai")
     public void schedule() {
         runBatch(new Date());
     }
@@ -66,7 +67,9 @@ public class NormalizedLayoutBatch {
         log.info("规范化排版批处理触发，slot={}, cutoff={}, previousOrderMs={}, previousGangingMs={}",
                 slot, cutoff.toInstant(), orders.lastDurationMs, remainders.lastDurationMs);
         // 调度线程只投递任务，两条线程独立获取 Redis 锁，互不等待。
-        orders.start(slot, () -> layouts.submitReadyOrders(null));
+        if (slot % ORDER_INTERVAL_MINUTES == 0) {
+            orders.start(slot / ORDER_INTERVAL_MINUTES, () -> layouts.submitReadyOrders(null));
+        }
         remainders.start(slot, () -> gangRemainders(cutoff));
     }
 

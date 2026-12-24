@@ -295,13 +295,13 @@ class TestControllerTest {
     void scheduledBatchExpandsOnlyUnmatchedExpiredBoardsAndKeepsBothFaces() throws Exception {
         var compbus = mock(CompbusGangingService.class);
         var old = remainder("old", 1, "700");
-        var fresh = remainder("fresh", 1_800_000, "900");
+        var fresh = remainder("fresh", 120_000, "900");
         var single = remainder("single", 2, "1600.01");
         single.setSingleBoard(true);
         single.getElement().setNestedMirrorSvg("mirror.svg");
         var boundary = remainder("boundary", 1, "2100");
-        boundary.setPendingGangingSince(new Date(10));
-        var end = new Date(1_800_010);
+        boundary.setPendingGangingSince(new Date(11));
+        var end = new Date(120_010);
         var boards = List.of(old, fresh, single, boundary);
         when(results.findPendingRemainderBoards("factory", new Date(0), end)).thenReturn(boards);
         when(items.findLayoutItems(eq("factory"), any())).thenReturn(boards.stream()
@@ -384,11 +384,11 @@ class TestControllerTest {
     }
 
     @Test
-    void loneBoardWaitsUntilPastThirtyMinutesAndManualEndTimeNeverTriggersExpansion() throws Exception {
+    void loneBoardWaitsUntilTwoMinutesAndManualEndTimeNeverTriggersExpansion() throws Exception {
         var compbus = mock(CompbusGangingService.class);
         var board = remainder("a", 1, "700");
-        var boundary = new Date(1_800_001);
-        var expired = new Date(1_800_002);
+        var boundary = new Date(120_000);
+        var expired = new Date(120_001);
         when(results.findPendingRemainderBoards(eq("factory"), any(), any())).thenReturn(List.of(board));
         when(items.findLayoutItems(eq("factory"), any())).thenReturn(List.of(item("a-order", "平板户内写真")));
         when(orders.findByOrderIds(any())).thenReturn(List.of(order("a-order", 0)));

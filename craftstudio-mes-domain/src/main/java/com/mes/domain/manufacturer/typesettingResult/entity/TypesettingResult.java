@@ -30,7 +30,7 @@ public class TypesettingResult extends BaseEntity {
     public static OptionalInt timeoutFullHeight(BigDecimal height, Date pendingSince, Date created, Date cutoff) {
         Date since = pendingSince != null ? pendingSince : created;
         if (since == null || height == null || height.signum() <= 0
-                || !since.toInstant().plus(Duration.ofMinutes(30)).isBefore(cutoff.toInstant())) {
+                || since.toInstant().plus(Duration.ofMinutes(2)).isAfter(cutoff.toInstant())) {
             return OptionalInt.empty();
         }
         return NORMALIZED_BOARD_HEIGHTS_MM.stream().mapToInt(Integer::intValue)

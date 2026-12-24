@@ -177,11 +177,11 @@ public class RemainderBoardGangingService {
                 int target = height.getAsInt();
                 combinations.add(new Combination(List.of(board), target, board.heightMm(),
                         BigDecimal.valueOf(target).subtract(board.heightMm())));
-                logDecision(manufacturerMetaId, source, batchCutoff, "超时扩版", target, "正常拼版未匹配且等待超过30分钟");
+                logDecision(manufacturerMetaId, source, batchCutoff, "超时扩版", target, "正常拼版未匹配且等待已满2分钟");
             } else {
                 unmatched.add(new UnmatchedBoard(board.id(), board.orderId(), "没有同材料同宽且不超高的组合"));
                 if (batchCutoff != null) {
-                    String reason = "未找到正常组合，等待未超过30分钟";
+                    String reason = "未找到正常组合，等待不足2分钟";
                     if (source.getPendingGangingSince() == null && source.getCreateTime() == null) {
                         reason = "缺少待拼时间和创建时间";
                     } else if (NORMALIZED_BOARD_HEIGHTS_MM.stream()
