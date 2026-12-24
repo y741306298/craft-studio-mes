@@ -4206,8 +4206,11 @@ public class AppTypesettingService {
             Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
             List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
             if (ganged) {
+                // 重试时清理旧版按 SVG 组 ID 保存的标签，不影响其他标记。
+                marks.keySet().removeIf(key -> key.startsWith("ganging:"));
                 for (int i = 0; i < generated.size(); i++) {
-                    marks.put("ganging:" + formeSections(result).get(i).svgGroupId(), generated.get(i).getImg());
+                    // 不同来源可以有相同的 SVG 组件 ID，标签按来源残版保存。
+                    marks.put("ganging:" + formeSections(result).get(i).sourceResultId(), generated.get(i).getImg());
                 }
             } else {
                 marks.put("elementF", generated.getFirst().getImg());
@@ -4248,6 +4251,9 @@ public class AppTypesettingService {
         if (ganged) {
             List<String> sourceIds = sections.stream().map(GangedFormeSection::sourceResultId).toList();
             sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
+            // 兼容升级前已经创建拼版结果、尚未完成制版的旧任务。
+            typesettingResultService.packPendingSingles(sources,
+                    () -> packagingBoxService.findActiveByHeight(manufacturerMetaId, BoardPacking.SINGLE_BOX_HEIGHT_MM));
             knife = resolveGangedFormeKnife(sources);
             sourceCells = sources.stream().map(TypesettingResultInfo::getTypesettingCells)
                     .filter(Objects::nonNull).flatMap(Collection::stream)

@@ -48,10 +48,7 @@ public enum BackFold {
         return remainderHeight == null ? TWO : ruleFor(remainderHeight).full();
     }
 
-    public static BackFold forRemainder(BigDecimal height, boolean singleResult) {
-        if (singleResult) {
-            return height.compareTo(BigDecimal.valueOf(1600)) > 0 ? TWO : NONE;
-        }
+    public static BackFold forMultiBoardRemainder(BigDecimal height) {
         return ruleFor(height).remainder();
     }
 

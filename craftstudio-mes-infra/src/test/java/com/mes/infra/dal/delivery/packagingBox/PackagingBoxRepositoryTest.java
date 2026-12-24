@@ -12,6 +12,8 @@ import de.bwaldvogel.mongo.backend.memory.MemoryBackend;
 import org.bson.Document;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -21,8 +23,9 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PackagingBoxRepositoryTest {
-    @Test
-    void legacyPendingSingleUsesFactoryBoxesAndPersistsThePlanForBothSidesAndRetries() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void legacyPendingSingleUsesFactoryBoxesAndPersistsThePlanForBothSidesAndRetries(boolean singlePiece) {
         var server = new MongoServer(new MemoryBackend());
         try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
             var mongo = new MongoTemplate(client, "single_remainders");
@@ -39,7 +42,7 @@ class PackagingBoxRepositoryTest {
             var candidates = new PackagingBoxService(boxes).findActiveByHeight("factory", BoardPacking.SINGLE_BOX_HEIGHT_MM);
             assertEquals(1, candidates.size());
             mongo.getCollection("typesettingResult").insertOne(new Document("_id", "pending")
-                    .append("manufacturerMetaId", "factory").append("templateCode", "1/1").append("singleBoard", true)
+                    .append("manufacturerMetaId", "factory").append("templateCode", "1/1").append("singleBoard", singlePiece)
                     .append("boardType", "残版").append("status", "pending_ganging").append("backFold", "NONE")
                     .append("element", new Document("width", 1200).append("height", 800)
                             .append("nestedSvg", "a.svg").append("nestedMirrorSvg", "b.svg")));

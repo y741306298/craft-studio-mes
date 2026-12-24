@@ -155,8 +155,9 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     public void assignSingleRemainderPacking(String manufacturerMetaId, String id, BoardParcel parcel, BackFold fold) {
         Query query = new SoftDeleteQuery(Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId)
                 .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
-                .and("boardType").is(TypesettingResult.REMAINDER_BOARD).and("singleBoard").is(true)
-                .and("boardParcel").is(null));
+                .and("boardType").is(TypesettingResult.REMAINDER_BOARD).and("boardParcel").is(null)
+                .orOperator(Criteria.where("templateCode").is("1/1"),
+                        Criteria.where("singleBoard").is(true).and("templateCode").in(null, "")));
         Update update = new Update().set("boardParcel", parcel).set("backFold", fold).set("updateTime", new Date());
         if (mongoTemplate.updateFirst(query, update, poClass()).getMatchedCount() != 1) {
             throw new IllegalStateException("待拼单板残版的状态或装箱方案已变化，请重试：" + id);

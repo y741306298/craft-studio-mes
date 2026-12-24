@@ -9,6 +9,7 @@ import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Glob
 import com.mes.application.command.typesetting.enums.MachiningCompType;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
+import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 
@@ -43,12 +44,7 @@ final class NormalizedBackSlot {
             if (source == null || source.getElement() == null) {
                 throw new IllegalArgumentException("拼版缺少来源残版或原板尺寸：" + section.sourceResultId());
             }
-            BackFold fold = source.getBackFold();
-            if (fold == null) {
-                // 兼容上线前已经在待拼版队列中的来源板。
-                fold = BackFold.forRemainder(source.getElement().getHeight(), "1/1".equals(source.getTemplateCode()));
-            }
-            addLines(lines, source, fold, leftMm, section.topMm());
+            addLines(lines, source, BoardPacking.remainderFold(source), leftMm, section.topMm());
         }
         return withFolds(configured, lines);
     }

@@ -36,6 +36,13 @@ public final class BoardPacking {
             .comparingInt((BoardParcel p) -> p.lengthMm() * p.widthMm())
             .thenComparingInt(BoardParcel::lengthMm).thenComparingInt(BoardParcel::widthMm);
 
+    /** 看来源版序，不能用拼版结果的 1/1 或本轮参与拼版的张数代替。 */
+    public static boolean isSingleRemainder(TypesettingResultInfo source) {
+        String code = source.getTemplateCode();
+        return REMAINDER_BOARD.equals(source.getBoardType()) && ("1/1".equals(code)
+                || ((code == null || code.isBlank()) && Boolean.TRUE.equals(source.getSingleBoard())));
+    }
+
     /** 单板残版独占一箱。按箱底面积选箱，同一箱能装下两种折法时优先竖线。 */
     public static Box planSingleRemainder(TypesettingResultInfo board, List<PackagingBox> boxes) {
         var size = board.getElement();
@@ -54,11 +61,10 @@ public final class BoardPacking {
             }
             int boxLength = box.getBoxLength().intValueExact();
             int boxWidth = box.getBoxWidth().intValueExact();
-            boolean vertical = fitsFour(width, height, boxLength, boxWidth);
-            boolean horizontal = fitsFour(height, width, boxLength, boxWidth);
-            if (vertical || horizontal) {
+            BackFold fold = fourFold(width, height, boxLength, boxWidth);
+            if (fold != null) {
                 var parcel = new BoardParcel(1, 1, boxLength, boxWidth, SINGLE_BOX_HEIGHT_MM, 0, 1, box.getId());
-                var item = new Item(board, vertical ? BackFold.FOUR_VERTICAL : BackFold.FOUR);
+                var item = new Item(board, fold);
                 choices.add(new Box(parcel, List.of(item)));
             }
         }
@@ -78,6 +84,33 @@ public final class BoardPacking {
 
     private static boolean wholeMm(BigDecimal dimension) {
         return dimension != null && dimension.signum() > 0 && dimension.stripTrailingZeros().scale() <= 0;
+    }
+
+    /** 历史单板有箱规但折法为空或为旧的 NONE/TWO 时，按原箱规恢复方向。 */
+    public static BackFold remainderFold(TypesettingResultInfo source) {
+        BackFold fold = source.getBackFold();
+        var size = source.getElement();
+        if (!isSingleRemainder(source)) {
+            return fold != null ? fold : BackFold.forMultiBoardRemainder(size.getHeight());
+        }
+        if (fold == BackFold.FOUR || fold == BackFold.FOUR_VERTICAL) {
+            return fold;
+        }
+        var box = source.getBoardParcel();
+        if (box != null && box.heightMm() == SINGLE_BOX_HEIGHT_MM) {
+            BackFold recovered = fourFold(size.getWidth(), size.getHeight(), box.lengthMm(), box.widthMm());
+            if (recovered != null) {
+                return recovered;
+            }
+        }
+        throw new IllegalStateException("单板残版缺少有效的四折装箱方案：" + source.getId());
+    }
+
+    private static BackFold fourFold(BigDecimal width, BigDecimal height, int length, int boxWidth) {
+        if (fitsFour(width, height, length, boxWidth)) {
+            return BackFold.FOUR_VERTICAL;
+        }
+        return fitsFour(height, width, length, boxWidth) ? BackFold.FOUR : null;
     }
 
     private static boolean fitsFour(BigDecimal span, BigDecimal other, int length, int width) {
@@ -132,7 +165,7 @@ public final class BoardPacking {
                 throw new IllegalArgumentException("残版宽度 " + size.getWidth() + " 超过满版宽度 " + width);
             }
             BigDecimal h = size.getHeight();
-            BackFold minimum = BackFold.forRemainder(h, false);
+            BackFold minimum = BackFold.forMultiBoardRemainder(h);
             // 一张二折满版加一张不折残版仅三层，残版再折一次即可满足四层。
             if (boards.size() == 2 && fullFold == BackFold.TWO && minimum == BackFold.NONE) {
                 minimum = BackFold.TWO;

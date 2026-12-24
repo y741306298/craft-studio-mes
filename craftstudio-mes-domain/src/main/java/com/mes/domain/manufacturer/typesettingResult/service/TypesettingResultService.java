@@ -127,9 +127,8 @@ public class TypesettingResultService {
 
     /** 旧单板残版可能已有 NONE/TWO 折法，但尚未选箱。制版重读来源时也必须沿用此次方案。 */
     public void packPendingSingles(List<TypesettingResultInfo> sources, Supplier<List<PackagingBox>> availableBoxes) {
-        var missing = sources.stream().filter(source -> Boolean.TRUE.equals(source.getSingleBoard())
-                && TypesettingResult.REMAINDER_BOARD.equals(source.getBoardType()) && source.getBoardParcel() == null
-                && (StringUtils.isBlank(source.getTemplateCode()) || "1/1".equals(source.getTemplateCode()))).toList();
+        var missing = sources.stream().filter(BoardPacking::isSingleRemainder)
+                .filter(source -> source.getBoardParcel() == null).toList();
         if (missing.isEmpty()) {
             return;
         }

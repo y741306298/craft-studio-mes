@@ -11,9 +11,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
 /** Read the top-level groups emitted in the same order as the source SVGs. */
 record GangedSvgGeometry(BigDecimal widthMm, BigDecimal heightMm, List<Section> sections) {
@@ -33,7 +31,6 @@ record GangedSvgGeometry(BigDecimal widthMm, BigDecimal heightMm, List<Section> 
             throw new IllegalArgumentException("拼版 SVG 必须有有效的宽高");
         }
         List<Section> sections = new ArrayList<>();
-        Set<String> groupIds = new HashSet<>();
         int depth = 1;
         while (depth > 0 && xml.hasNext()) {
             int event = xml.next();
@@ -41,8 +38,12 @@ record GangedSvgGeometry(BigDecimal widthMm, BigDecimal heightMm, List<Section> 
                 depth--;
             } else if (event == XMLStreamConstants.START_ELEMENT && ++depth == 2) {
                 String groupId = xml.getAttributeValue(null, "id");
+                String index = xml.getAttributeValue(null, "data-ganging-section");
+                // 兼容旧的一板一组。新版按连续来源序号合并顶层组，组 ID 只用于记录原图信息。
+                int sourceIndex = index == null ? sections.size() : Integer.parseInt(index);
                 if (!"g".equals(xml.getLocalName()) || StringUtils.isBlank(groupId)
-                        || !groupIds.add(groupId) || sections.size() >= sourceIds.size()) {
+                        || sourceIndex < 0 || sourceIndex >= sourceIds.size()
+                        || sourceIndex < sections.size() - 1 || sourceIndex > sections.size()) {
                     throw new IllegalArgumentException("拼版 SVG 的顶层分组与来源残版无法一一对应");
                 }
                 BigDecimal top = number(xml, "data-ganging-top-mm");
@@ -51,7 +52,12 @@ record GangedSvgGeometry(BigDecimal widthMm, BigDecimal heightMm, List<Section> 
                         || top.add(groupHeight).compareTo(height.add(TOLERANCE_MM)) > 0) {
                     throw new IllegalArgumentException("拼版 SVG 分组的实际边界无效：" + groupId);
                 }
-                sections.add(new Section(sourceIds.get(sections.size()), groupId, top, groupHeight));
+                if (sourceIndex == sections.size()) {
+                    sections.add(new Section(sourceIds.get(sourceIndex), groupId, top, groupHeight));
+                } else if (top.compareTo(sections.getLast().getTopMm()) != 0
+                        || groupHeight.compareTo(sections.getLast().getHeightMm()) != 0) {
+                    throw new IllegalArgumentException("同一来源的拼版分段边界不一致：" + groupId);
+                }
             }
         }
         if (sections.size() != sourceIds.size()) {

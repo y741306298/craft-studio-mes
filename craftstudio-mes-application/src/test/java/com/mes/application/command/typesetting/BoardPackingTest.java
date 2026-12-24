@@ -326,12 +326,44 @@ class BoardPackingTest {
     }
 
     @Test
-    void unflaggedRemainderStillGetsItsNumberAtGangingTime() {
-        var board = remainder(1000, "1400");
-        NormalizedBoardPacking.assign(List.of(board), List.of(), () -> fail(), p -> fail(), () -> fail());
-        assertEquals(NONE, board.getBackFold());
-        assertNull(board.getBoardParcel());
-        assertNull(board.getParcelNumber());
+    void oneResultWithSeveralPiecesUsesFourFoldsEvenWhenExpandedAlone() {
+        var board = remainder(1200, "800");
+        board.setSingleBoard(false);
+        board.setTemplateCode("1/1");
+        NormalizedBoardPacking.assign(List.of(board), List.of(), () -> 42, p -> fail(),
+                () -> List.of(box("s", 400, 1000, 20)));
+        assertEquals(FOUR_VERTICAL, board.getBackFold());
+        assertEquals(42, board.getParcelNumber());
+        var section = new GangedFormeSection(board.getId(), "piece", BigDecimal.ZERO, BigDecimal.valueOf(780),
+                "order", 42, "1/1", board.getBoardParcel());
+        // 超时扩到 1600 后只切原板的 800 mm。正反面的左边距不同。
+        for (var fold : new BackFold[]{FOUR_VERTICAL, NONE, TWO, null}) {
+            board.setBackFold(fold);
+            for (int left : List.of(20, 30)) {
+                var items = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section),
+                        List.of(board), BigDecimal.valueOf(left)).getItems();
+                assertEquals(1, items.size());
+                assertEquals("SP12", items.getFirst().getKnife());
+                var lines = items.getFirst().getParams().getFirst().getLines();
+                assertEquals(List.of(left + 297.5, left + 595.0, left + 605.0, left + 902.5),
+                        lines.stream().map(line -> line.getStart().getX().doubleValue()).toList());
+                for (var line : lines) {
+                    assertEquals(0, line.getStart().getY().signum());
+                    assertEquals(800, line.getEnd().getY().intValueExact());
+                }
+            }
+        }
+    }
+
+    @Test
+    void multiBoardTailExpandedAloneKeepsItsOriginalFold() {
+        var board = remainder(1200, "600");
+        board.setTemplateCode("2/2");
+        board.setBackFold(NONE);
+        var section = new GangedFormeSection(board.getId(), "part", BigDecimal.ZERO,
+                BigDecimal.valueOf(600), "order", 7, "2/2");
+        assertTrue(NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section),
+                List.of(board), BigDecimal.ZERO).getItems().isEmpty());
     }
 
     @Test

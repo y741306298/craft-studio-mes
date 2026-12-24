@@ -253,19 +253,24 @@ class NormalizedMirrorTest {
         plainCell.setSourceType("PRODUCTION_PIECE");
         if (ganged) {
             var firstSource = board("s1");
+            firstSource.setBoardType(TypesettingResult.REMAINDER_BOARD);
+            firstSource.setTemplateCode("2/2");
             firstSource.setTypesettingCells(List.of(singleCell, plainCell));
             var second = board("s2");
             second.setTypesettingCells(List.of(sourceCell, sourceCell));
             second.setBoardType(TypesettingResult.REMAINDER_BOARD);
             second.setBackFold(fold);
-            second.setSingleBoard(fold == BackFold.FOUR_VERTICAL);
+            second.setSingleBoard(false);
+            second.setTemplateCode(fold == BackFold.FOUR_VERTICAL ? "1/1" : "2/2");
             second.getElement().setWidth(front.getElement().getWidth());
             second.getElement().setHeight(BigDecimal.valueOf(800));
             firstSource.getElement().setWidth(second.getElement().getWidth());
             front.getElement().setHeight(BigDecimal.valueOf(810));
             var sections = List.of(
-                    new GangedFormeSection("s1", "g1", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, "1/1"),
-                    new GangedFormeSection("s2", "g2", BigDecimal.TEN, second.getElement().getHeight(), "o2", 2, "1/1"));
+                    new GangedFormeSection("s1", "g1", BigDecimal.ZERO, BigDecimal.TEN, "o1", 1, firstSource.getTemplateCode()),
+                    new GangedFormeSection("s2", "g1", BigDecimal.TEN, second.getElement().getHeight(),
+                            "o2", 2, second.getTemplateCode()));
+            front.setMarks(Map.of("ganging:g1", "old.png", "marker", "keep.png"));
             front.setGangedSections(sections);
             front.setMirrorSections(sections);
             front.setTypesettingCells(List.of(cell("s1"), cell("s2")));
@@ -287,6 +292,13 @@ class NormalizedMirrorTest {
         verify(results).add(added.capture());
         var back = added.getValue();
         assertEquals("batch-Mirror", back.getTypesettingId());
+        if (ganged) {
+            for (var face : List.of(front, back)) {
+                assertTrue(face.getMarks().keySet().containsAll(List.of("ganging:s1", "ganging:s2")));
+                assertFalse(face.getMarks().containsKey("ganging:g1"));
+            }
+            assertEquals("keep.png", front.getMarks().get("marker"));
+        }
         var requests = ArgumentCaptor.forClass(NormalizedFormeGenerationRequest.class);
         verify(api, times(2)).generateNormalizedFormeAsync(requests.capture());
         var first = requests.getAllValues().getFirst();

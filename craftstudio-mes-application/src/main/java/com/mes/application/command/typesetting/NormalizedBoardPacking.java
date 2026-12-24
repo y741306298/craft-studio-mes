@@ -26,13 +26,13 @@ final class NormalizedBoardPacking {
                        IntSupplier nextParcelNumber, Function<BoardParcel, String> resolveBoxId,
                        Supplier<List<PackagingBox>> singleBoxes) {
         List<BoardPacking.Box> boxes;
-        if (boards.size() == 1 && Boolean.TRUE.equals(boards.getFirst().getSingleBoard())
-                && REMAINDER_BOARD.equals(boards.getFirst().getBoardType())) {
+        // 按整单回调的版数选箱，排版前的单件扩边标志不决定开背。
+        if (boards.size() == 1 && REMAINDER_BOARD.equals(boards.getFirst().getBoardType())) {
             boxes = List.of(BoardPacking.planSingleRemainder(boards.getFirst(), singleBoxes.get()));
         } else if (boards.stream().allMatch(b -> REMAINDER_BOARD.equals(b.getBoardType()))) {
             // 其他纯残版仍在拼版时领号。
             for (var board : boards) {
-                board.setBackFold(BackFold.forRemainder(board.getElement().getHeight(), boards.size() == 1));
+                board.setBackFold(BackFold.forMultiBoardRemainder(board.getElement().getHeight()));
                 board.setBoardParcel(null);
                 board.setParcelNumber(null);
             }

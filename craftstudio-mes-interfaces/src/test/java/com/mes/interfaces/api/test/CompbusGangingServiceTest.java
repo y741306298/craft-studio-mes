@@ -12,7 +12,6 @@ import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.HashSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -53,35 +52,50 @@ class CompbusGangingServiceTest {
     };
 
     @Test
-    void downloadAddsOneGroupedComponentAtTheFirstCanvasHeightIgnoringLegacySpacing() throws Exception {
+    void downloadPreservesTheOriginalComponentsAndIgnoresLegacySpacing() throws Exception {
         Element svg = download(null);
         assertSize(svg, 1200, 1330.3);
         assertStart(svg, 0, 0, 0);
         assertStart(svg, 1, 0, 700.1);
         assertStart(svg, 2, 30, 710.1);
-        Element group = (Element) svg.getElementsByTagName("g").item(1);
-        assertEquals(2, group.getElementsByTagName("g").getLength());
+        assertEquals(3, svg.getElementsByTagName("g").getLength());
     }
 
     @Test
-    void remainderBoardsAccumulateCanvasHeightsWithoutGapsAndHaveUniqueIds() throws Exception {
-        Element svg = parse(service.gangUpVertically(List.of("first.svg", "second.svg", "third.svg"), 1600));
+    void remainderBoardsKeepRepeatedIdsAndUseOneSectionPerSource() throws Exception {
+        var data = service.gangUpVertically(List.of("first.svg", "second.svg", "third.svg"), 1600);
+        Element svg = parse(data);
         assertSize(svg, 1200, 1600);
         assertStart(svg, 1, 0, 700.1);
+        assertStart(svg, 2, 30, 710.1);
         assertStart(svg, 3, 0, 1330.3);
         var groups = svg.getElementsByTagName("g");
-        assertEquals(5, groups.getLength());
-        assertTrue(((Element) groups.item(0)).getAttribute("id").startsWith("comp-"));
-        assertEquals(30D, Double.parseDouble(((Element) groups.item(0)).getAttribute("data-ganging-height-mm")));
-        assertEquals(700.1D, Double.parseDouble(((Element) groups.item(1)).getAttribute("data-ganging-top-mm")));
-        assertEquals(40D, Double.parseDouble(((Element) groups.item(1)).getAttribute("data-ganging-height-mm")));
-        assertEquals(1330.3D, Double.parseDouble(((Element) groups.item(4)).getAttribute("data-ganging-top-mm")));
-        var ids = new HashSet<String>();
-        for (int index = 0; index < groups.getLength(); index++) {
-            String id = ((Element) groups.item(index)).getAttribute("id");
-            assertFalse(id.isBlank());
-            assertTrue(ids.add(id), id);
+        assertEquals(4, groups.getLength());
+        for (int i = 0; i < groups.getLength(); i++) {
+            Element group = (Element) groups.item(i);
+            assertEquals(List.of("first", "first", "other", "first").get(i), group.getAttribute("id"));
+            assertEquals(List.of("0", "1", "1", "2").get(i), group.getAttribute("data-ganging-section"));
         }
+        var sections = GangedSvgGeometry.read(data, List.of("a", "b", "c")).sections();
+        assertEquals(3, sections.size());
+        assertEquals(30, sections.getFirst().getHeightMm().intValueExact());
+        assertEquals(700.1, sections.get(1).getTopMm().doubleValue());
+        assertEquals(40, sections.get(1).getHeightMm().intValueExact());
+        assertEquals(1330.3, sections.getLast().getTopMm().doubleValue());
+    }
+
+    @Test
+    void expansionPreservesAllPartsAndOriginalCoordinates() throws Exception {
+        var data = service.gangUpVertically(List.of("second.svg"), 1600);
+        var svg = parse(data);
+        assertSize(svg, 1200, 1600);
+        assertStart(svg, 0, 35, 15);
+        assertStart(svg, 1, 65, 25);
+        var groups = svg.getElementsByTagName("g");
+        assertEquals(2, groups.getLength());
+        assertEquals("first", ((Element) groups.item(0)).getAttribute("id"));
+        assertEquals("other", ((Element) groups.item(1)).getAttribute("id"));
+        assertEquals(1, GangedSvgGeometry.read(data, List.of("only")).sections().size());
     }
 
     @Test
@@ -125,6 +139,7 @@ class CompbusGangingServiceTest {
         Element svg = parse(service.gangUpVertically(List.of("first.svg", "nested.svg"), 1600));
         assertSize(svg, 1200, 800.1);
         assertStart(svg, 1, 0, 700.1);
+        assertEquals("wrapper", ((Element) svg.getElementsByTagName("g").item(1)).getAttribute("id"));
         assertEquals("item", ((Element) svg.getElementsByTagName("g").item(2)).getAttribute("id"));
     }
 
