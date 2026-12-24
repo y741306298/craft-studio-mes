@@ -22,7 +22,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-/** 规范化印版左侧标签条及算法输出配置。 */
+/** 规范化印版标签条及算法输出配置。 */
 @Component
 public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildService {
     public static final int LABEL_WIDTH_MM = 20;
@@ -138,9 +138,12 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark label = new FormeGenerationRequest.Mark();
         label.setImg(RemoteGraphics.transform(horizontal, -90, 0).url());
         label.setSize(createSize(labelWidth, height));
-        // Mark 使用印版绝对坐标，紧贴原图左边缘。先叠加分段位置，再按接口要求取整。
+        // Mark 的左上角按印版绝对坐标定位，正面紧贴原图左侧，反面紧贴原图右侧。
         var margin = context.getNormalizedMargin();
-        int x = margin.left().subtract(labelWidth).setScale(0, RoundingMode.HALF_UP).intValueExact();
+        BigDecimal labelX = PrintSource.isMirror(resultInfo.getId(), resultInfo.getTypesettingId())
+                ? margin.left().add(context.getNestedWidth())
+                : margin.left().subtract(labelWidth);
+        int x = labelX.setScale(0, RoundingMode.HALF_UP).intValueExact();
         int y = margin.top().add(topMm).setScale(0, RoundingMode.HALF_UP).intValueExact();
         label.setPosition(createPosition(x, y));
         return label;

@@ -20,7 +20,7 @@ class NormalizedFormePropertiesTest {
             BigDecimal width, BigDecimal expectedExpand, BigDecimal extra) {
         var properties = new NormalizedFormeProperties();
         var configured = properties.getMachiningMode();
-        // 左 1、右 29、上 2、下 8 mm，另加左侧 20 mm 标签。
+        // 左 1、右 29、上 2、下 8 mm，另加 20 mm 标签，正面靠左、反面靠右。
         configured.getExpand().setX(BigDecimal.valueOf(30));
         configured.getExpand().setY(BigDecimal.TEN);
         configured.getTranslation().setX(BigDecimal.ONE);
@@ -33,13 +33,13 @@ class NormalizedFormePropertiesTest {
         assertEquals(expectedExpand, front.getExpand().getX());
         assertEquals(front.getExpand(), back.getExpand());
         assertEquals(BigDecimal.valueOf(21), front.getTranslation().getX());
-        assertEquals(BigDecimal.valueOf(21).add(extra), back.getTranslation().getX());
+        assertEquals(BigDecimal.ONE.add(extra), back.getTranslation().getX());
         var frontMargin = Margin.from(front);
         var backMargin = Margin.from(back);
         assertEquals(BigDecimal.valueOf(21), frontMargin.left());
         assertEquals(BigDecimal.valueOf(29).add(extra), frontMargin.right());
-        assertEquals(BigDecimal.valueOf(21).add(extra), backMargin.left());
-        assertEquals(0, BigDecimal.valueOf(29).compareTo(backMargin.right()));
+        assertEquals(BigDecimal.ONE.add(extra), backMargin.left());
+        assertEquals(0, BigDecimal.valueOf(49).compareTo(backMargin.right()));
         assertEquals(BigDecimal.TWO, backMargin.top());
         assertEquals(BigDecimal.valueOf(8), backMargin.bottom());
         assertEquals(BigDecimal.TEN, back.getExpand().getY());

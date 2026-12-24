@@ -21,19 +21,18 @@ public class NormalizedFormeProperties {
     private PrintMode printMode = new PrintMode();
 
     public MachiningMode machiningModeFor(BigDecimal nestedWidthMm, boolean mirror) {
-        // expand = (左 + 右, 上 + 下)，translation = (左, 上)。两面都要在原图左侧留出标签宽度。
+        // expand = (左 + 右, 上 + 下)，translation = (左, 上)。两面总宽相同。
         var expand = machiningMode.getExpand();
         var translation = machiningMode.getTranslation();
         BigDecimal labelWidth = BigDecimal.valueOf(NormalizedFormeLayoutBuildService.LABEL_WIDTH_MM);
         BigDecimal expandX = expand.getX().add(labelWidth);
-        BigDecimal left = translation.getX().add(labelWidth);
         BigDecimal extra = MACHINING_WIDTH_MM.subtract(nestedWidthMm).subtract(expandX).max(BigDecimal.ZERO);
 
-        // 补宽部分正面留在右边，反面留在左边。每次请求单独计算，避免污染共享配置。
+        // 正面左侧放标签、右侧补宽，反面左侧补宽、右侧放标签。保留原有设备边距。
         MachiningMode mode = new MachiningMode();
         mode.getExpand().setX(expandX.add(extra));
         mode.getExpand().setY(expand.getY());
-        mode.getTranslation().setX(mirror ? left.add(extra) : left);
+        mode.getTranslation().setX(translation.getX().add(mirror ? extra : labelWidth));
         mode.getTranslation().setY(translation.getY());
         mode.setRotation(machiningMode.getRotation());
         mode.setFlip(machiningMode.getFlip());

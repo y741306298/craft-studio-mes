@@ -184,7 +184,8 @@ class NormalizedMirrorTest {
 
     @ParameterizedTest
     @CsvSource({"false,NONE,1000", "false,NONE,1030", "true,NONE,1200", "true,FOUR_VERTICAL,1200",
-            "false,TWO,1200", "true,TWO,1200", "false,TWO,1000", "true,TWO,1000"})
+            "false,TWO,1200", "true,TWO,1200", "false,TWO,1000", "true,TWO,1000",
+            "false,NONE,1230", "true,NONE,1260"})
     @SuppressWarnings("unchecked")
     void submitsTwoIndependentFilesAndRetriesOnlyUnfinishedSide(boolean ganged, BackFold fold, int width) {
         var service = new AppTypesettingService();
@@ -291,13 +292,10 @@ class NormalizedMirrorTest {
             assertEquals(270, forme.at("/printMode/rotation").intValue());
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
-            int expandX = 1250 - width;
+            int expandX = Math.max(20, 1250 - width);
             boolean configured = fold == BackFold.FOUR_VERTICAL;
-            int left = request == first ? 20 : expandX;
-            if (configured) {
-                // 已配置左 3、右 7、上 2、下 8 mm，扣除标签后还需补 20 mm。
-                left = request == first ? 23 : 43;
-            }
+            // 正面左边距、反面右边距均为设备原边距加 20 mm 标签。
+            int left = request == first ? (configured ? 23 : 20) : expandX - (configured ? 27 : 20);
             int top = configured ? 2 : 0;
             assertEquals(4, forme.path("margin").size());
             assertEquals(left, forme.at("/margin/left").intValue());
@@ -312,7 +310,7 @@ class NormalizedMirrorTest {
             for (int i = 0; i < marks.size(); i++) {
                 var label = marks.get(i);
                 assertEquals(20, label.at("/size/width").intValue());
-                assertEquals(left - 20, label.at("/position/x").intValue());
+                assertEquals(request == first ? left - 20 : left + width, label.at("/position/x").intValue());
                 assertEquals(top + (i == 0 ? 0 : 10), label.at("/position/y").intValue());
             }
             var items = forme.at("/machiningManifest/globalMachining/items");
@@ -393,7 +391,7 @@ class NormalizedMirrorTest {
         verify(results).saveNormalizedPlate(same(back), eq(PrintingPlateStatus.PENDING_GROUPING), anyString());
         assertNull(front.getElement().getJson());
         assertEquals("back.json", back.getElement().getJson());
-        assertEquals(BigDecimal.valueOf(1250), back.getElement().getWidth());
+        assertEquals(BigDecimal.valueOf(Math.max(1250, width + 20)), back.getElement().getWidth());
         int rawHeight = ganged ? 810 : 1600;
         int extraHeight = fold == BackFold.FOUR_VERTICAL ? 10 : 0;
         assertEquals(BigDecimal.valueOf(rawHeight + extraHeight), back.getElement().getHeight());

@@ -91,11 +91,11 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 二折取 h/2。三折令 a = (h−d)/3，除以 3 时保留六位小数，取 a、a+d、h−a。
 四折令 a = (s−2d)/4，取 a、2a、2a+2d、3a+2d。横折时 s 为原高，竖折时 s 为原宽。
 
-开背线的 X 坐标以原图在当前面印版上的左缘 `forme.margin.left` 为起点，镜像由算法处理。横线从 `left` 到 `left + 原板宽度`，竖线的 X 为 `left + 竖折位置`。左边距已包含标签和该面的左扩量，见[印版边距与 PLT 外扩参数](normalized-layout.md#单双面混排)。
+开背线的 X 坐标以原图在当前面印版上的左缘 `forme.margin.left` 为起点，镜像由算法处理。横线从 `left` 到 `left + 原板宽度`，竖线的 X 为 `left + 竖折位置`。正面左边距包含标签宽度，反面左边距包含补宽量，见[印版边距与 PLT 外扩参数](normalized-layout.md#单双面混排)。
 
 `gangUpRemainderBoards` 纵向拼版后按 `sourceResultId` 找回来源残版。横线的 Y 加上对应的 `topMm`。竖线的 Y 从 `topMm` 到 `topMm + 原板高度`，保留来源画布留白。
 
-例如一张 1200 × 1000 mm 的二折残版位于 Y=800.003 mm，开背线位于 Y=1300.003 mm。默认扩到 1250 mm 后，正面左扩 20 mm、右扩 30 mm，横线从 X=20 到 1220 mm。反面左扩 50 mm，横线从 X=50 到 1250 mm。下方示例为正面请求。
+例如一张 1200 × 1000 mm 的二折残版位于 Y=800.003 mm，开背线位于 Y=1300.003 mm。默认扩到 1250 mm 后，正面左扩 20 mm、右扩 30 mm，横线从 X=20 到 1220 mm。反面左扩 30 mm、右扩 20 mm，横线从 X=30 到 1230 mm，右侧标签从 X=1230 mm 开始。下方示例为正面请求。
 
 二折、三折、横向四折和竖向四折都使用 `machiningType=CUTTING`、`knife=SP12`。
 折叠开背加工项追加到 `forme.machiningManifest.globalMachining.items`，保留原有全局配置。所有来源均不折时省略此项。
