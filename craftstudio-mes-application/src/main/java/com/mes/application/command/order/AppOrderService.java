@@ -1208,6 +1208,8 @@ public class AppOrderService {
             deletedCount += productionPieceService.deleteProductionPiecesByOrderItemId(orderItem.getOrderItemId());
         }
         if (!current.isEmpty()) {
+            // 先登记本次实际重处理的订单项，零件入库后由整单校验决定是否自动排版。
+            productionPieceGenerationTaskService.createForItems(current.getFirst().getOrderId(), current);
             orderPreprocessTaskQueue.submit(current);
         }
         return deletedCount;
