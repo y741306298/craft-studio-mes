@@ -14,7 +14,7 @@ import java.math.BigDecimal;
 @Component
 @ConfigurationProperties(prefix = "typesetting.normalized-forme")
 public class NormalizedFormeProperties {
-    private static final BigDecimal MIN_FORME_WIDTH_MM = BigDecimal.valueOf(1245);
+    private static final BigDecimal MIN_FORME_WIDTH_MM = BigDecimal.valueOf(1248);
 
     /** 印版标签与补宽仅计入 margin，加工外扩与平移保持为零。 */
     private GlobalMachining globalMachining = new GlobalMachining();
