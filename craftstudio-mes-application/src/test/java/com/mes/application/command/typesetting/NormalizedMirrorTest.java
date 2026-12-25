@@ -55,14 +55,16 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 class NormalizedMirrorTest {
     @Test
-    void timeoutUsesOriginalResultGeometryAndPassesTheOriginalParcelToBothFaces() {
+    void timeoutAndRetryUseOriginalRemainderWithoutInsertingAnotherFront() {
         var service = spy(new AppTypesettingService());
         var results = mock(TypesettingResultService.class);
         setField(service, "typesettingResultService", results);
-        doNothing().when(service).generateNormalizedForme("expanded");
+        doNothing().when(service).generateNormalizedForme("source");
         var source = board("source");
         source.setBoardType(TypesettingResult.REMAINDER_BOARD);
         source.setCreateTime(new Date(0));
+        source.setStatus(TypesettingResultStatus.PENDING_GANGING.getCode());
+        when(results.findResultInfoById("source")).thenReturn(source);
         source.setSingleBoard(true);
         source.setBackFold(BackFold.FOUR_VERTICAL);
         source.setBoardParcel(new BoardParcel(1, 1, 400, 1000, 20, 0, 1, "box"));
@@ -74,22 +76,19 @@ class NormalizedMirrorTest {
         var input = new GangedFormeInput("expanded.svg", BigDecimal.valueOf(1200), BigDecimal.valueOf(1600),
                 List.of(section), "mirror.svg", List.of(section));
         service.generateGangedForme("expanded", "factory", input);
-        var saved = ArgumentCaptor.forClass(TypesettingResultInfo.class);
-        verify(results).add(saved.capture());
-        var full = saved.getValue();
-        assertEquals(TypesettingResult.REMAINDER_BOARD, full.getBoardType());
-        assertEquals(TypesettingResultStatus.PENDING_FORME.getCode(), full.getStatus());
-        assertEquals(1, full.getTypesettingCells().size());
-        assertEquals("source", full.getTypesettingCells().getFirst().getSourceId());
-        assertEquals(full.getGangedSections(), full.getMirrorSections());
-        assertEquals(37, full.getGangedSections().getFirst().parcelNumber());
-        assertEquals(source.getBoardParcel(), full.getGangedSections().getFirst().boardParcel());
+        verify(results).prepareDirectForme(source, 37);
+        verify(results, never()).add(any());
         assertEquals(BigDecimal.valueOf(800), source.getElement().getHeight());
-        assertEquals(BigDecimal.valueOf(800), full.getElement().getHeight());
-        assertEquals("front.svg", full.getElement().getNestedSvg());
-        assertEquals("back.svg", full.getElement().getNestedMirrorSvg());
-        assertEquals(BigDecimal.ZERO, full.getGangedSections().getFirst().topMm());
-        verify(service).generateNormalizedForme("expanded");
+        assertEquals("front.svg", source.getElement().getNestedSvg());
+        assertEquals("back.svg", source.getElement().getNestedMirrorSvg());
+        assertEquals(BackFold.FOUR_VERTICAL, source.getBackFold());
+        verify(service).generateNormalizedForme("source");
+
+        source.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
+        service.generateGangedForme("source", "factory", input);
+        verify(results, times(1)).prepareDirectForme(any(), anyInt());
+        verify(service, times(2)).generateNormalizedForme("source");
+        verify(results, never()).add(any());
     }
 
     @Test

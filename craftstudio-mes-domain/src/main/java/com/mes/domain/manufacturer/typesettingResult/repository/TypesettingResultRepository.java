@@ -25,6 +25,7 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
 
     boolean allCompleted(String manufacturerMetaId, Collection<String> ids);
 
+    /** 包括单张直接制版和多张合版的正面，供晚到的满版回调补齐分组。 */
     List<TypesettingResult> findCompletedGangingForOrder(String manufacturerMetaId, String orderId);
 
     List<TypesettingResult> findNormalizedFullBoardsForOrders(String manufacturerMetaId, Collection<String> orderIds);
@@ -42,6 +43,10 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
     void restoreConfirmation(String id, String workflowId, String previousStatus, String reason);
 
     void restoreUnsubmittedConfirmations(String workflowId, String reason);
+
+    void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg);
+
+    boolean hasDirectRemainderInProgress(String manufacturerMetaId, String orderId);
 
     boolean existsPendingGanging(String manufacturerMetaId, String orderId);
 

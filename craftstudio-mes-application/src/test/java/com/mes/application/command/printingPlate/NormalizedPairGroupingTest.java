@@ -86,6 +86,17 @@ class NormalizedPairGroupingTest {
     }
 
     @Test
+    void directRemainderCanTriggerGroupingAndIsFoundWhenFullBoardFinishesLast() {
+        var direct = fullCallback("direct");
+        direct.setBoardType(TypesettingResult.REMAINDER_BOARD);
+        when(results.findNormalizedFullBoardsForOrders("factory", Set.of("order"))).thenReturn(List.of(full("a")));
+        when(results.findCompletedGangingForOrder("factory", "order")).thenReturn(List.of(full("direct")));
+        service.groupAfterNormalizedForme(direct);
+        service.groupAfterNormalizedForme(fullCallback("a"));
+        verify(plates, times(2)).findForGangedGroup("factory", List.of("a", "direct"));
+    }
+
+    @Test
     void manualGroupingRejectsHalfPairsAndMovesMirrorImmediatelyAfterFront() {
         var a = full("a");
         a.setElement(new TypesettingResultElement());

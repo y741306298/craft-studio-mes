@@ -7,6 +7,7 @@ import com.mes.application.command.graphics.RemoteImage;
 import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
+import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -51,7 +52,10 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         boolean multipleBoards = !"1/1".equals(resultInfo.getTemplateCode());
         var parcel = resultInfo.getBoardParcel();
         Integer position = 1;
-        if (hasBox(parcel) && parcel.fullCount() > 1) {
+        boolean remainder = TypesettingResult.REMAINDER_BOARD.equals(resultInfo.getBoardType());
+        if (hasBox(parcel) && remainder && parcel.remainderCount() == 1) {
+            position = parcel.boardCount();
+        } else if (hasBox(parcel) && (remainder ? parcel.remainderCount() : parcel.fullCount()) > 1) {
             position = results.parcelBoardPositions(resultInfo.getManufacturerMetaId(), List.of(resultInfo.getOrderId()),
                     List.of(resultInfo.getParcelNumber())).get(PrintSource.frontId(resultInfo.getId()));
         }

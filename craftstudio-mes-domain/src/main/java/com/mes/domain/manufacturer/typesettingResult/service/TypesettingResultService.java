@@ -259,6 +259,11 @@ public class TypesettingResultService {
         resultRepository.update(result);
     }
 
+    public void prepareDirectForme(TypesettingResultInfo source, int parcelNumber) {
+        resultRepository.prepareDirectForme(source.getManufacturerMetaId(), source.getId(), parcelNumber,
+                source.getElement().getNestedMirrorSvg());
+    }
+
     public boolean hasPendingGanging(String manufacturerMetaId, String orderId) {
         return resultRepository.existsPendingGanging(manufacturerMetaId, orderId);
     }

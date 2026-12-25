@@ -250,6 +250,8 @@ public class AppPrintingPlateService {
                             List<GangedFormeSection> sections, boolean mirrored) {
         if (sections != null && !sections.isEmpty()) {
             groupGangedPlates(factory, id, sections, mirrored);
+        } else if (TypesettingResult.REMAINDER_BOARD.equals(boardType) && StringUtils.isNotBlank(orderId)) {
+            groupDirectRemainder(factory, id, orderId, mirrored);
         } else if (TypesettingResult.FULL_BOARD.equals(boardType)) {
             if (Boolean.TRUE.equals(singleBoard)) {
                 groupForPrinting(factory, "normalized-single:" + id, sideIds(id, mirrored), id);
@@ -258,14 +260,25 @@ public class AppPrintingPlateService {
             if (StringUtils.isBlank(orderId)) {
                 return;
             }
+            // 直制残版已离开待拼版队列，满版仍须等它回调后一起打印。
+            boolean waiting = layouts.existsPendingGanging(factory, orderId)
+                    || layouts.hasDirectRemainderInProgress(factory, orderId);
             List<TypesettingResult> gangedBoards = layouts.findCompletedGangingForOrder(factory, orderId);
             for (TypesettingResult ganged : gangedBoards) {
-                groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections(), hasMirror(ganged));
+                if (ganged.getGangedSections() == null || ganged.getGangedSections().isEmpty()) {
+                    groupDirectRemainder(factory, ganged.getId(), orderId, hasMirror(ganged));
+                } else {
+                    groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections(), hasMirror(ganged));
+                }
             }
-            if (gangedBoards.isEmpty() && !layouts.existsPendingGanging(factory, orderId)) {
+            if (gangedBoards.isEmpty() && !waiting) {
                 groupOrderPlates(factory, Set.of(orderId), List.of(), "normalized-order:" + factory + ":" + orderId);
             }
         }
+    }
+
+    private void groupDirectRemainder(String factory, String id, String orderId, boolean mirrored) {
+        groupOrderPlates(factory, Set.of(orderId), sideIds(id, mirrored), "normalized-ganging:" + id);
     }
 
     private void groupGangedPlates(String factory, String id, List<GangedFormeSection> sections, boolean mirrored) {

@@ -251,6 +251,53 @@ class PrintingPlateListRepositoryTest {
         }
     }
 
+    @Test
+    void directRemainderReusesObjectIdAndCompletedGangingDoesNotBlockOrder() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "direct");
+            var repository = new TypesettingResultRepositoryImp();
+            ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
+            var rows = mongo.getCollection("typesettingResult");
+            var id = new ObjectId();
+            rows.insertOne(pending(id).append("orderId", "order").append("typesettingId", "batch")
+                    .append("layoutMode", TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
+                    .append("backFold", "FOUR_VERTICAL").append("pendingGangingSince", new Date())
+                    .append("element", new Document("nestedSvg", "front.svg")));
+            assertTrue(repository.existsPendingGanging("factory", "order"));
+            repository.prepareDirectForme("factory", id.toHexString(), 35, "back.svg");
+            assertThrows(IllegalStateException.class, () ->
+                    repository.prepareDirectForme("factory", id.toHexString(), 36, null));
+            assertTrue(repository.hasDirectRemainderInProgress("factory", "order"));
+            assertEquals(1, rows.countDocuments());
+            var row = rows.find(new Document("_id", id)).first();
+            assertEquals("pending_forme", row.getString("status"));
+            assertFalse(row.containsKey("pendingGangingSince"));
+            assertEquals("FOUR_VERTICAL", row.getString("backFold"));
+            assertEquals(35, row.getInteger("parcelNumber"));
+            assertEquals("front.svg", row.get("element", Document.class).getString("nestedSvg"));
+            assertEquals("back.svg", row.get("element", Document.class).getString("nestedMirrorSvg"));
+            assertFalse(repository.existsPendingGanging("factory", "order"));
+            rows.updateOne(new Document("_id", id), new Document("$set", new Document("status", "completed")));
+            assertFalse(repository.hasDirectRemainderInProgress("factory", "order"));
+            assertEquals(1, repository.findCompletedGangingForOrder("factory", "order").size());
+
+            var old = new ObjectId();
+            rows.insertOne(pending(old).append("orderId", "order"));
+            rows.insertOne(layout("joined").append("status", "pending_forme")
+                    .append("gangedSections", List.of(new Document("sourceResultId", old.toHexString()))));
+            assertTrue(repository.existsPendingGanging("factory", "order"));
+            assertThrows(IllegalStateException.class, () ->
+                    repository.prepareDirectForme("factory", old.toHexString(), 35, null));
+            rows.updateOne(new Document("_id", "joined"), new Document("$set", new Document("status", "completed")));
+            assertFalse(repository.existsPendingGanging("factory", "order"));
+            rows.insertOne(pending("other").append("orderId", "order"));
+            assertTrue(repository.existsPendingGanging("factory", "order"));
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
     private Document pending(Object id) {
         return layout(id).append("status", "pending_ganging").append("boardType", "残版").append("createTime", new Date(1));
     }

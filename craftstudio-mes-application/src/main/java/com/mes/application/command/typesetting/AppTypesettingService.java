@@ -3996,19 +3996,50 @@ public class AppTypesettingService {
     }
 
     private GangedFormeTask enqueueRemainderForme(String manufacturerMetaId, GangedFormeInput input) {
-        String recordId = UUID.randomUUID().toString();
+        // 任务独立编号，避免准备阶段失败后下一轮批处理命中已失败的工作流。
+        String taskId = UUID.randomUUID().toString();
+        String recordId = taskId;
+        String batchId = resultLayoutId(recordId);
+        if (input.getSections().size() == 1) {
+            recordId = input.getSections().getFirst().getSourceResultId();
+            var source = typesettingResultService.findResultInfoById(recordId);
+            validateDirectSource(source, manufacturerMetaId);
+            batchId = source.getTypesettingId();
+        }
         var job = graphicsWorkflowService.submit(GraphicsWorkflowService.NORMALIZED_FORME,
                 Map.of("id", recordId, "manufacturerMetaId", manufacturerMetaId, "ganging", input),
-                "ganged-forme:" + recordId);
-        return new GangedFormeTask(recordId, resultLayoutId(recordId), job.id(), input.getSvgUrl());
+                "ganged-forme:" + taskId);
+        return new GangedFormeTask(recordId, batchId, job.id(), input.getSvgUrl());
     }
 
     public record GangedFormeTask(String recordId, String typesettingId, String graphicsTaskId, String svgUrl) {
     }
 
-    /** 先落库合并后的排版结果，再沿用规范化制版的回调和确认状态。 */
+    /** 单来源推进原记录，多来源生成合版记录，两者沿用规范化制版回调。 */
     public void generateGangedForme(String recordId, String manufacturerMetaId, GangedFormeInput input) {
         TypesettingResultInfo existing = typesettingResultService.findResultInfoById(recordId);
+        // 兼容旧队列里的随机 ID。已落库的历史拼版仍按原 ID 重试。
+        if (input.getSections().size() == 1 && (existing == null || CollectionUtils.isEmpty(existing.getGangedSections()))) {
+            String sourceId = input.getSections().getFirst().getSourceResultId();
+            if (existing != null && !Objects.equals(sourceId, recordId)) {
+                throw new IllegalArgumentException("单张残版任务与来源不匹配");
+            }
+            var source = existing == null ? typesettingResultService.findResultInfoById(sourceId) : existing;
+            validateDirectSource(source, manufacturerMetaId);
+            if (TypesettingResultStatus.PENDING_GANGING.getCode().equals(source.getStatus())) {
+                var sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, List.of(sourceId));
+                source = sources.getFirst();
+                directFormeInput(source, new Date());
+                typesettingResultService.packPendingSingles(sources,
+                        () -> packagingBoxService.findActiveByHeight(manufacturerMetaId, BoardPacking.SINGLE_BOX_HEIGHT_MM));
+                int parcel = typesettingResultService.resolveGangingParcelNumber(source,
+                        () -> typesettingSequencePoolService.nextSequence(
+                                manufacturerMetaId, TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER));
+                typesettingResultService.prepareDirectForme(source, parcel);
+            }
+            generateNormalizedForme(sourceId);
+            return;
+        }
         if (existing == null) {
             createGangedFormeResult(recordId, manufacturerMetaId, input);
         } else if (!Objects.equals(manufacturerMetaId, existing.getManufacturerMetaId())
@@ -4018,15 +4049,22 @@ public class AppTypesettingService {
         generateNormalizedForme(recordId);
     }
 
+    private static void validateDirectSource(TypesettingResultInfo source, String factory) {
+        if (source == null || !Objects.equals(factory, source.getManufacturerMetaId())
+                || !REMAINDER_BOARD.equals(source.getBoardType()) || StringUtils.isBlank(source.getOrderId())
+                || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(source.getLayoutMode())
+                || PrintSource.isMirror(source.getId(), source.getTypesettingId())
+                || !CollectionUtils.isEmpty(source.getGangedSections())) {
+            throw new IllegalArgumentException("找不到本工厂可直接制版的来源残版");
+        }
+    }
+
     private void createGangedFormeResult(String recordId, String manufacturerMetaId, GangedFormeInput input) {
         List<String> sourceIds = input.getSections().stream().map(GangedFormeInput.Section::getSourceResultId).toList();
         if (sourceIds.isEmpty() || new HashSet<>(sourceIds).size() != sourceIds.size()) {
             throw new IllegalArgumentException("制版来源残版不能为空或重复");
         }
         List<TypesettingResultInfo> sources = typesettingResultService.findGangingSourceInfos(manufacturerMetaId, sourceIds);
-        if (sourceIds.size() == 1) {
-            input = directFormeInput(sources.getFirst(), new Date());
-        }
         resolveGangedFormeKnife(sources);
         for (TypesettingResultInfo source : sources) {
             if (StringUtils.isBlank(source.getOrderId())) {
@@ -4155,8 +4193,12 @@ public class AppTypesettingService {
         try {
             TypesettingResultInfo result = typesettingResultService.findResultInfoById(recordId);
             boolean ganged = result != null && !CollectionUtils.isEmpty(result.getGangedSections());
+            boolean direct = result != null && REMAINDER_BOARD.equals(result.getBoardType())
+                    && (TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())
+                    || TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode().equals(result.getStatus())
+                    || TypesettingResultStatus.COMPLETED.getCode().equals(result.getStatus()));
             if (result == null || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(result.getLayoutMode())
-                    || (!ganged && (!FULL_BOARD.equals(result.getBoardType()) || StringUtils.isBlank(result.getOrderId())))) {
+                    || (!ganged && (StringUtils.isBlank(result.getOrderId()) || !(FULL_BOARD.equals(result.getBoardType()) || direct)))) {
                 throw new IllegalArgumentException("找不到可制版的规范化排版结果：" + recordId);
             }
             if (PrintSource.isMirror(recordId, null)) {
@@ -4276,7 +4318,9 @@ public class AppTypesettingService {
         } else {
             knife = resolveFormeKnife(result);
             sourceCells = result.getTypesettingCells();
-            if (result.getBackFold() == null) {
+            if (REMAINDER_BOARD.equals(result.getBoardType())) {
+                result.setBackFold(BoardPacking.remainderFold(result));
+            } else if (result.getBackFold() == null) {
                 // 旧的待制版记录没有保存折叠方案，按原排版批次恢复。
                 BigDecimal remainderHeight = typesettingResultService.findResults(manufacturerMetaId, result.getTypesettingId())
                         .stream().filter(board -> REMAINDER_BOARD.equals(board.getBoardType()))
@@ -4386,7 +4430,7 @@ public class AppTypesettingService {
                 log.warn("规范化制版失败，resultId={}, graphicsTaskId={}, reason={}", recordId, workflowId, reason);
                 return;
             }
-            PrintingPlateStatus status = CollectionUtils.isEmpty(formeSections(result))
+            PrintingPlateStatus status = FULL_BOARD.equals(result.getBoardType()) && CollectionUtils.isEmpty(formeSections(result))
                     && !Boolean.TRUE.equals(result.getSingleBoard()) && typesettingResultService.hasPendingGanging(
                     result.getManufacturerMetaId(), result.getOrderId())
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;

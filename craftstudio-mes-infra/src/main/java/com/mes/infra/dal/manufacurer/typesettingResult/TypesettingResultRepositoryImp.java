@@ -119,7 +119,12 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     @Override
     public List<TypesettingResult> findCompletedGangingForOrder(String manufacturerMetaId, String orderId) {
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
-                .and("gangedSections.orderId").is(orderId).and("status").is(TypesettingResultStatus.COMPLETED.getCode()))
+                .and("typesettingId").not().regex("-Mirror$")
+                .and("status").is(TypesettingResultStatus.COMPLETED.getCode())
+                .orOperator(Criteria.where("gangedSections.orderId").is(orderId),
+                        Criteria.where("orderId").is(orderId).and("boardType").is(TypesettingResult.REMAINDER_BOARD)
+                                .and("layoutMode").is(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
+                                .and("gangedSections.sourceResultId").exists(false)))
                 .withReadPreference(ReadPreference.primary());
         query.fields().include("gangedSections", "element.nestedMirrorSvg");
         return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
@@ -233,11 +238,56 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
+    public void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg) {
+        // 工作流占用来源期间，仍需防止旧任务重试使用已合版的来源。
+        Query joined = new SoftDeleteQuery(Criteria.where("gangedSections.sourceResultId").is(id))
+                .withReadPreference(ReadPreference.primary());
+        if (mongoTemplate.exists(joined, poClass())) {
+            throw new IllegalStateException("来源残版已被拼版占用：" + id);
+        }
+        Query query = new SoftDeleteQuery(Criteria.where("_id").is(id).and("manufacturerMetaId").is(manufacturerMetaId)
+                .and("boardType").is(TypesettingResult.REMAINDER_BOARD)
+                .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode()));
+        Update update = new Update().set("status", TypesettingResultStatus.PENDING_FORME.getCode())
+                .set("parcelNumber", parcelNumber).unset("pendingGangingSince").set("updateTime", new Date());
+        if (mirrorSvg != null && !mirrorSvg.isBlank()) {
+            update.set("element.nestedMirrorSvg", mirrorSvg);
+        }
+        if (mongoTemplate.updateFirst(query, update, poClass()).getModifiedCount() != 1) {
+            throw new IllegalStateException("来源残版状态已变化：" + id);
+        }
+    }
+
+    @Override
+    public boolean hasDirectRemainderInProgress(String manufacturerMetaId, String orderId) {
+        Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("orderId").is(orderId).and("boardType").is(TypesettingResult.REMAINDER_BOARD)
+                .and("layoutMode").is(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
+                .and("gangedSections.sourceResultId").exists(false)
+                .and("typesettingId").not().regex("-Mirror$")
+                .and("status").in(TypesettingResultStatus.PENDING_FORME.getCode(),
+                        TypesettingResultStatus.CONFIRM_IN_PROGRESS.getCode())).withReadPreference(ReadPreference.primary());
+        return mongoTemplate.exists(query, poClass());
+    }
+
+    @Override
     public boolean existsPendingGanging(String manufacturerMetaId, String orderId) {
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
-                .and("orderId").is(orderId).and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode()))
+                .and("orderId").is(orderId).and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode())
+                .and("typesettingId").not().regex("-Mirror$"))
                 .withReadPreference(ReadPreference.primary());
-        return mongoTemplate.exists(query, poClass());
+        query.fields().include("_id");
+        var ids = mongoTemplate.find(query, poClass()).stream().map(BasePO::getId).toList();
+        if (ids.isEmpty()) {
+            return false;
+        }
+        // 尚未完成的合版仍需等待，不能让满版提前进入打印分组。
+        String field = "gangedSections.sourceResultId";
+        Query completed = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and(field).in(ids).and("status").is(TypesettingResultStatus.COMPLETED.getCode()))
+                .withReadPreference(ReadPreference.primary());
+        return !new java.util.HashSet<>(mongoTemplate.findDistinct(completed, field, poClass(), String.class))
+                .containsAll(ids);
     }
 
     @Override
