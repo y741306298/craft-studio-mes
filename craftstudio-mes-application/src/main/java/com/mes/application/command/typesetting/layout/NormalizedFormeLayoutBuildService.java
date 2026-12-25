@@ -49,7 +49,6 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         TypesettingResultInfo resultInfo = (TypesettingResultInfo) context.getTypesettingInfo();
         String normalPlt = context.getPlateNameSupplier().get();
         String reversePlt = context.getPlateNameBBSupplier().get();
-        boolean multipleBoards = !"1/1".equals(resultInfo.getTemplateCode());
         var parcel = resultInfo.getBoardParcel();
         Integer position = 1;
         boolean remainder = TypesettingResult.REMAINDER_BOARD.equals(resultInfo.getBoardType());
@@ -62,7 +61,7 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeGenerationRequest.Mark mark = renderLabel(context,
                 labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),
                         boxLabel(parcel, position, resultInfo.getManufacturerMetaId(), new HashMap<>())),
-                context.getNestedHeight(), BigDecimal.ZERO, multipleBoards ? normalPlt : null,
+                context.getNestedHeight(), BigDecimal.ZERO, normalPlt,
                 redoResolver.hasRedoProductionPiece(resultInfo));
         return buildLayout(context, normalPlt, reversePlt, List.of(mark));
     }
@@ -97,6 +96,21 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                 })
                 .toList();
         return buildLayout(context, normalPlt, reversePlt, marks);
+    }
+
+    /** 反面只调整位置和尺寸。单面占位没有标签，不能按分段下标匹配。 */
+    public FormeLayoutBuildResult buildMirror(FormeBuildContext context, List<GangedFormeSection> sections,
+                                               Map<String, String> frontMarks) {
+        List<FormeGenerationRequest.Mark> marks;
+        if (sections == null || sections.isEmpty()) {
+            marks = List.of(placeLabel(context, frontMarks == null ? null : frontMarks.get("elementF"),
+                    context.getNestedHeight(), BigDecimal.ZERO));
+        } else {
+            marks = sections.stream().map(section -> placeLabel(context,
+                    frontMarks == null ? null : frontMarks.get("ganging:" + section.sourceResultId()),
+                    section.heightMm(), section.topMm())).toList();
+        }
+        return buildLayout(context, context.getPlateNameSupplier().get(), context.getPlateNameBBSupplier().get(), marks);
     }
 
     private static boolean hasBox(BoardParcel parcel) {
@@ -145,8 +159,18 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                 "stripWidth", height, "tagContentMaxWidth", height, "stripHeight", labelWidth,
                 "rotate180", true, "hasRedoProductionPiece", redo));
 
+        return placeLabel(context, RemoteGraphics.transform(horizontal, -90, 0).url(), height, topMm);
+    }
+
+    private FormeGenerationRequest.Mark placeLabel(FormeBuildContext context, String image, BigDecimal height,
+                                                    BigDecimal topMm) {
+        if (StringUtils.isBlank(image)) {
+            throw new IllegalStateException("缺少正面印版标签，无法放置标记：" + context.getBusinessId());
+        }
+        var resultInfo = context.getTypesettingInfo();
+        BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
         FormeGenerationRequest.Mark label = new FormeGenerationRequest.Mark();
-        label.setImg(RemoteGraphics.transform(horizontal, -90, 0).url());
+        label.setImg(image);
         label.setSize(createSize(labelWidth, height));
         // Mark 的左上角按印版绝对坐标定位，正面紧贴原图左侧，反面紧贴原图右侧。
         var margin = context.getNormalizedMargin();

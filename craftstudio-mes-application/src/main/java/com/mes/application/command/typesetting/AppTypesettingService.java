@@ -4212,9 +4212,9 @@ public class AppTypesettingService {
                     mirror = typesettingResultService.add(newNormalizedMirror(result));
                 }
             }
-            submitNormalizedSide(result);
+            submitNormalizedSide(result, null);
             if (mirror != null) {
-                submitNormalizedSide(mirror);
+                submitNormalizedSide(mirror, result.getMarks());
             }
         } finally {
             releaseOperationLocks(lockKeys, lockToken);
@@ -4247,7 +4247,7 @@ public class AppTypesettingService {
         return mirror;
     }
 
-    private void submitNormalizedSide(TypesettingResultInfo result) {
+    private void submitNormalizedSide(TypesettingResultInfo result, Map<String, String> frontMarks) {
         String recordId = result.getId();
         boolean ganged = !CollectionUtils.isEmpty(formeSections(result));
         if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
@@ -4257,7 +4257,7 @@ public class AppTypesettingService {
         String workflowId = currentConfirmationWorkflowId();
         beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
         try {
-            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result);
+            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result, frontMarks);
             Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
             List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
             if (ganged) {
@@ -4286,7 +4286,8 @@ public class AppTypesettingService {
         }
     }
 
-    private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(TypesettingResultInfo result) {
+    private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(
+            TypesettingResultInfo result, Map<String, String> frontMarks) {
         TypesettingElement element = result.getElement();
         List<GangedFormeSection> sections = formeSections(result);
         boolean ganged = !CollectionUtils.isEmpty(sections);
@@ -4341,9 +4342,15 @@ public class AppTypesettingService {
         context.setPlateNameSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setPlateNameBBSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
-        FormeLayoutBuildResult layout = ganged
-                ? normalizedFormeLayoutBuildService.buildGanged(context, sections, sources)
-                : normalizedFormeLayoutBuildService.build(context);
+        FormeLayoutBuildResult layout;
+        if (PrintSource.isMirror(result.getId(), result.getTypesettingId())) {
+            // 正面提交时已保存标签，单独重试反面时也从正面记录复用。
+            layout = normalizedFormeLayoutBuildService.buildMirror(context, sections, frontMarks);
+        } else if (ganged) {
+            layout = normalizedFormeLayoutBuildService.buildGanged(context, sections, sources);
+        } else {
+            layout = normalizedFormeLayoutBuildService.build(context);
+        }
 
         NormalizedFormeGenerationRequest.FormeInfo forme = new NormalizedFormeGenerationRequest.FormeInfo();
         forme.setSvgUrl(buildCompleteOssUrl(element.getNestedSvg()));
