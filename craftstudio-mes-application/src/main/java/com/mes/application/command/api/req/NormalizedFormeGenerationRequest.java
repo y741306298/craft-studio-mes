@@ -28,14 +28,8 @@ public class NormalizedFormeGenerationRequest {
         private PrintMode printMode;
     }
 
-    /** 印版和 PLT 分别扩边，保留拼版宽度和设备配置的小数毫米。 */
+    /** 印版四边留白，单位为毫米。 */
     public record Margin(BigDecimal left, BigDecimal top, BigDecimal right, BigDecimal bottom) {
-        public static Margin from(MachiningMode mode) {
-            Point origin = mode.getTranslation();
-            Point expand = mode.getExpand();
-            return new Margin(origin.getX(), origin.getY(),
-                    expand.getX().subtract(origin.getX()), expand.getY().subtract(origin.getY()));
-        }
     }
 
     public record MachiningManifest(List<FormeGenerationRequest.MachiningItem> items, GlobalMachining globalMachining) {

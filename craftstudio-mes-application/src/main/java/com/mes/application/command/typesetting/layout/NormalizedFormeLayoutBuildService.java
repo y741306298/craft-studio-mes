@@ -2,6 +2,7 @@ package com.mes.application.command.typesetting.layout;
 
 import com.mes.application.command.api.req.FormeGenerationRequest;
 import com.mes.application.command.graphics.RemoteGraphics;
+import com.mes.application.command.typesetting.enums.FormeGenerationElementType;
 import com.mes.application.command.graphics.RemoteImage;
 import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
@@ -25,7 +26,7 @@ import java.util.stream.Collectors;
 /** 规范化印版标签条及算法输出配置。 */
 @Component
 public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildService {
-    public static final int LABEL_WIDTH_MM = 20;
+    public static final int LABEL_WIDTH_MM = 15;
     private final PackagingBoxService packagingBoxService;
     private final TypesettingResultService results;
     private final QrLayoutRedoResolver redoResolver;
@@ -158,7 +159,18 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                                                List<FormeGenerationRequest.Mark> marks) {
         FormeLayoutBuildResult layout = new FormeLayoutBuildResult();
         layout.setMarks(marks);
-        layout.setAnchorPoints(List.of());
+        var info = (TypesettingResultInfo) context.getTypesettingInfo();
+        if (PrintSource.isMirror(info.getId(), info.getTypesettingId())) {
+            layout.setAnchorPoints(List.of());
+        } else {
+            var anchor = new FormeGenerationRequest.AnchorPoint();
+            anchor.setImg("basetag-circle.png");
+            anchor.setType(FormeGenerationElementType.ANCHOR_POINT_CIRCLE.getCode());
+            anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
+            anchor.setSize(createSize(BigDecimal.ONE, BigDecimal.ONE));
+            anchor.setPosition(createPosition(0, 0));
+            layout.setAnchorPoints(List.of(anchor));
+        }
         layout.setOutputs(buildDefaultOutputs(supportMode(), context, normalPlt, reversePlt));
         layout.setUploadPath("printingplate/");
         return layout;

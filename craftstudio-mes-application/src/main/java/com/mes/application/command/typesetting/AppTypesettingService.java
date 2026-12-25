@@ -4257,8 +4257,7 @@ public class AppTypesettingService {
         String manufacturerMetaId = result.getManufacturerMetaId();
         String knife;
         List<TypesettingSourceCell> sourceCells;
-        var machiningMode = normalizedMachiningMode(result);
-        var margin = NormalizedFormeGenerationRequest.Margin.from(machiningMode);
+        var margin = normalizedMargin(result);
         var globalMachining = normalizedFormeProperties.getGlobalMachining();
         List<TypesettingResultInfo> sources = List.of();
         if (ganged) {
@@ -4310,7 +4309,7 @@ public class AppTypesettingService {
         forme.setAnchorPoints(layout.getAnchorPoints());
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
-        forme.setMachiningMode(machiningMode);
+        forme.setMachiningMode(normalizedFormeProperties.buildMachiningMode());
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
         UploadConfig upload = new UploadConfig();
@@ -4333,8 +4332,8 @@ public class AppTypesettingService {
         return request;
     }
 
-    private NormalizedFormeGenerationRequest.MachiningMode normalizedMachiningMode(TypesettingResultInfo result) {
-        return normalizedFormeProperties.machiningModeFor(result.getElement().getWidth(),
+    private NormalizedFormeGenerationRequest.Margin normalizedMargin(TypesettingResultInfo result) {
+        return normalizedFormeProperties.marginFor(result.getElement().getWidth(),
                 PrintSource.isMirror(result.getId(), result.getTypesettingId()));
     }
 
@@ -4393,10 +4392,9 @@ public class AppTypesettingService {
                     ? PrintingPlateStatus.WAITING : PrintingPlateStatus.PENDING_GROUPING;
             applyFormeGenerationResult(result, files);
             TypesettingElement element = result.getElement();
-            // 回调读取的是原排版尺寸。expand 已含标签和四边留白，平移不再增加尺寸。
-            var expand = normalizedMachiningMode(result).getExpand();
-            element.setWidth(element.getWidth().add(expand.getX()));
-            element.setHeight(element.getHeight().add(expand.getY()));
+            var margin = normalizedMargin(result);
+            element.setWidth(element.getWidth().add(margin.left()).add(margin.right()));
+            element.setHeight(element.getHeight().add(margin.top()).add(margin.bottom()));
             typesettingResultService.saveNormalizedPlate(result, status, workflowId);
             log.info("规范化制版回调已落库，orderId={}, typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}, plateStatus={}",
                     result.getOrderId(), result.getTypesettingId(), recordId, result.getTemplateCode(), workflowId, status.getCode());

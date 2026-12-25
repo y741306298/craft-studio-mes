@@ -306,25 +306,35 @@ class NormalizedMirrorTest {
             assertEquals(270, forme.at("/printMode/rotation").intValue());
             assertTrue(forme.at("/printMode/expand/x").isNumber());
             assertEquals(BigDecimal.ZERO, request.getForme().getMachiningMode().getRotation());
-            int expandX = Math.max(20, 1250 - width);
-            boolean configured = fold == BackFold.FOUR_VERTICAL;
-            // 正面左边距、反面右边距均为设备原边距加 20 mm 标签。
-            int left = request == first ? (configured ? 23 : 20) : expandX - (configured ? 27 : 20);
-            int top = configured ? 2 : 0;
+            int expandX = Math.max(15, 1245 - width);
+            int left = request == first ? 15 : expandX - 15;
+            int top = 0;
+            var anchors = forme.path("anchorPoints");
+            assertTrue(anchors.isArray());
+            assertEquals(request == first ? 1 : 0, anchors.size());
+            if (request == first) {
+                assertEquals("SP9", anchors.at("/0/type").asString());
+                assertEquals("basetag-circle.png", anchors.at("/0/img").asString());
+                assertTrue(anchors.at("/0/svg").asString().endsWith("/basetag/basetag-circle.svg"));
+                assertEquals(1, anchors.at("/0/size/width").intValue());
+                assertEquals(1, anchors.at("/0/size/height").intValue());
+                assertEquals(0, anchors.at("/0/position/x").intValue());
+                assertEquals(0, anchors.at("/0/position/y").intValue());
+            }
             assertEquals(4, forme.path("margin").size());
             assertEquals(left, forme.at("/margin/left").intValue());
             assertEquals(expandX - left, forme.at("/margin/right").intValue());
             assertEquals(top, forme.at("/margin/top").intValue());
-            assertEquals(configured ? 8 : 0, forme.at("/margin/bottom").intValue());
-            assertEquals(expandX, forme.at("/machiningMode/expand/x").intValue());
-            assertEquals(left, forme.at("/machiningMode/translation/x").intValue());
+            assertEquals(0, forme.at("/margin/bottom").intValue());
+            assertEquals(0, forme.at("/machiningMode/expand/x").intValue());
+            assertEquals(0, forme.at("/machiningMode/translation/x").intValue());
             assertEquals("x", forme.at("/machiningMode/flip/axis").asString());
             var marks = forme.path("marks");
             assertEquals(ganged ? 2 : 1, marks.size());
             for (int i = 0; i < marks.size(); i++) {
                 var label = marks.get(i);
-                assertEquals(20, label.at("/size/width").intValue());
-                assertEquals(request == first ? left - 20 : left + width, label.at("/position/x").intValue());
+                assertEquals(15, label.at("/size/width").intValue());
+                assertEquals(request == first ? left - 15 : left + width, label.at("/position/x").intValue());
                 assertEquals(top + (i == 0 ? 0 : 10), label.at("/position/y").intValue());
             }
             var items = forme.at("/machiningManifest/globalMachining/items");
@@ -339,8 +349,8 @@ class NormalizedMirrorTest {
                 assertEquals(ganged ? 410 : 800, lines.at("/0/end/y").intValue());
             }
             if (fold == BackFold.FOUR_VERTICAL) {
-                assertEquals(10, forme.at("/machiningMode/expand/y").intValue());
-                assertEquals(2, forme.at("/machiningMode/translation/y").intValue());
+                assertEquals(0, forme.at("/machiningMode/expand/y").intValue());
+                assertEquals(0, forme.at("/machiningMode/translation/y").intValue());
                 assertEquals("SP12", items.at("/0/knife").asString());
                 assertEquals("CUTTING", items.at("/0/machiningType").asString());
                 assertEquals(4, lines.size());
@@ -405,10 +415,9 @@ class NormalizedMirrorTest {
         verify(results).saveNormalizedPlate(same(back), eq(PrintingPlateStatus.PENDING_GROUPING), anyString());
         assertNull(front.getElement().getJson());
         assertEquals("back.json", back.getElement().getJson());
-        assertEquals(BigDecimal.valueOf(Math.max(1250, width + 20)), back.getElement().getWidth());
+        assertEquals(BigDecimal.valueOf(Math.max(1245, width + 15)), back.getElement().getWidth());
         int rawHeight = ganged ? 810 : 1600;
-        int extraHeight = fold == BackFold.FOUR_VERTICAL ? 10 : 0;
-        assertEquals(BigDecimal.valueOf(rawHeight + extraHeight), back.getElement().getHeight());
+        assertEquals(BigDecimal.valueOf(rawHeight), back.getElement().getHeight());
         assertEquals(BigDecimal.valueOf(width), front.getElement().getWidth());
     }
 
@@ -429,7 +438,7 @@ class NormalizedMirrorTest {
                     names.add(name);
                 }
             }
-            return new RemoteImage("label", "label.png", 20, 100);
+            return new RemoteImage("label", "label.png", 15, 100);
         });
         RemoteGraphics.enter(images, workflowId);
         try {
