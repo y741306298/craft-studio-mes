@@ -18,13 +18,13 @@
 
 `autoLayout` 满版和 `gangUpRemainderBoards` 拼版在调用生成印版算法时，正反面的 `forme.printMode.rotation` 均默认为数字 `270`（度）。可通过 `typesetting.normalized-forme.print-mode.rotation` 覆盖。打印外扩 `forme.printMode.expand` 和加工旋转 `forme.machiningMode.rotation` 仍使用各自的配置。
 
-两种流程同时发送印版的 `forme.margin` 和 PLT 的 `forme.machiningMode`。两者共用同一组四边外扩量，单位为 mm。印版用 `left`、`right`、`top`、`bottom` 定位原图。PLT 用 `expand = (left + right, top + bottom)` 扩展画布，用 `translation = (left, top)` 平移刀线。
+两种流程通过 `forme.margin` 定位原排版结果。正面在原图左侧、反面在原图右侧各留 15 mm 放置标签。原图宽度加标签不足 1248 mm 时，正面向右补足，反面向左补足。超宽不缩小。上下边距为 0。PLT 的 `forme.machiningMode.expand` 和 `translation` 均为零。
 
-在设备原有边距上，正面在原图左侧、反面在原图右侧各留 20 mm 放置标签。原图宽度加标签和配置的外扩后仍不足 1250 mm 时，正面向右补足，反面向左补足。超宽不缩小。上下扩展沿用配置，默认均为 0。
+每面沿原排版结果的四边生成一组 [SP3 边框切割线](forme-generation-request-format.md#原排版结果边框切割线)。拼版按整张合拼图切一圈，标签和补白均在框外。物流类型只影响 SP12。
 
 正反面各自在二维码前显示本面实际的 PLT 文件名（如 `123.plt`），与二维码内容和 `outputs.plt.objectName.normal` 一致。拼版只在最上方一段显示，单张满版（`1/1`）保留无二维码、无文件名的标签。
 
-标签 Mark 使用扩边后印版的绝对坐标。标签左上角的 X 坐标在正面为 `left - 20`，反面为 `left + 原图宽度`。两面的 Y 坐标均为 `top + 分段偏移`。满版偏移为 0，拼版用各段的 `topMm`。边距保留小数，Mark 坐标在相加后四舍五入到整数毫米。
+标签 Mark 使用扩边后印版的绝对坐标。标签左上角的 X 坐标在正面为 `left - 15`，反面为 `left + 原图宽度`。两面的 Y 坐标均为 `top + 分段偏移`。满版偏移为 0，拼版用各段的 `topMm`。边距保留小数，Mark 坐标在相加后四舍五入到整数毫米。
 
 满版、残版拼版及超时直接制版按来源订单生成 [SP12 开背线](forme-generation-request-format.md#开背线)。当 `orderInfo.logisticsCarrierInfo.presetType` 为 `CUSTOM` 或 `DOOR_2_DOOR` 时，只省略该订单的 SP12。其他来源的竖线按 1020 或 1220 mm 板宽计算，横线仍覆盖原图宽度。每个端点的 X 为 `left + 线端点相对原图左缘的偏移`，保留小数，随后由算法执行镜像。
 
@@ -32,10 +32,10 @@
 
 | 面 | 左边距 | 右边距 | 标签 X | 原图 X | PLT expand.x | PLT translation.x |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 正面 | 20 | 230 | 0 | 20 | 250 | 20 |
-| 反面 | 230 | 20 | 1230 | 230 | 250 | 230 |
+| 正面 | 15 | 233 | 0 | 15 | 0 | 0 |
+| 反面 | 233 | 15 | 1233 | 233 | 0 | 0 |
 
-制版成功后，印版宽高分别保存为原图宽度加 `expand.x`、原图高度加 `expand.y`，不再叠加标签宽度或平移量。原排版尺寸保持不变。原图为 1200 × 1600 mm 且无其他外扩时，正反面印版均为 1250 × 1600 mm。
+制版成功后，印版宽高按原排版尺寸加上四边留白保存。原图为 1000 × 1600 mm 时，正反面印版均为 1248 × 1600 mm，SP3 边框均为 1000 × 1600 mm，正面 X 范围为 15 到 1015 mm，反面为 233 到 1233 mm。
 
 拼版以正面选板一次。反面取来源的 `element.nestedMirrorSvg`，也兼容同厂同订单、同版序的独立 `-Mirror` 批次残版。只要一张有反面，就按原顺序拼反面，单面位置用原宽高的透明矩形占位。占位段不生成标签和开背线。正反画布尺寸或分段起点不一致时，整组不提交制版，原因记录在清单的 `failedGroups` 中。
 

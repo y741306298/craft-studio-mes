@@ -39,6 +39,30 @@ confirmLayout、confirmPrint、镜像印版和 confirmed 补偿重试共用请�
 forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadConfig、callbackConfig
 继续使用原有业务规则和运行时配置，示例凭据不写入代码。
 
+## 原排版结果边框切割线
+
+`autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。满版和超时直接制版使用原排版尺寸，拼版使用合拼后的整张排版尺寸，只切一个外框。即使订单跳过 SP12，也保留 SP3。
+
+左上角为当前面的 `(margin.left, margin.top)`，右下角为 `(margin.left + element.width, margin.top + element.height)`。四条线从左上角起顺时针闭合，坐标以 mm 为单位，保留小数。标签和补白都在框外。竖折选用的板材宽度不参与边框计算。
+
+例如原排版为 1200 × 800 mm，当前正面左扩 15 mm，反面左扩 33 mm。反面边框的 X 范围为 33 到 1233 mm，正面的切割项如下。
+
+```json
+{
+  "knife": "SP3",
+  "machiningType": "CUTTING",
+  "params": [{
+    "type": "LINES",
+    "lines": [
+      {"start": {"x": 15, "y": 0}, "end": {"x": 1215, "y": 0}},
+      {"start": {"x": 1215, "y": 0}, "end": {"x": 1215, "y": 800}},
+      {"start": {"x": 1215, "y": 800}, "end": {"x": 15, "y": 800}},
+      {"start": {"x": 15, "y": 800}, "end": {"x": 15, "y": 0}}
+    ]
+  }]
+}
+```
+
 ## 自动排版装箱和残版拼版的开背线
 
 `autoLayout` 回调先按 SVG 高度区分满版和残版。1600、1800、2400 mm 都是满版。
@@ -97,7 +121,7 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 
 `gangUpRemainderBoards` 纵向拼版后按 `sourceResultId` 找回来源残版。横线的 Y 加上对应的 `topMm`。竖线的 Y 从 `topMm` 到 `topMm + 原板高度`，保留来源画布留白。
 
-例如一张 1200 × 1000 mm 的二折残版位于 Y=800.003 mm，开背线位于 Y=1300.003 mm。默认扩到 1250 mm 后，正面左扩 20 mm、右扩 30 mm，横线从 X=20 到 1220 mm。反面左扩 30 mm、右扩 20 mm，横线从 X=30 到 1230 mm，右侧标签从 X=1230 mm 开始。下方示例为正面请求。
+例如一张 1200 × 1000 mm 的二折残版位于 Y=800.003 mm，开背线位于 Y=1300.003 mm。按当前配置扩到 1248 mm 后，正面左扩 15 mm、右扩 33 mm，横线从 X=15 到 1215 mm。反面左扩 33 mm、右扩 15 mm，横线从 X=33 到 1233 mm，右侧标签从 X=1233 mm 开始。下方示例为正面的开背项。
 
 二折、三折、横向四折和竖向四折都使用 `machiningType=CUTTING`、`knife=SP12`。
 折叠开背加工项追加到 `forme.machiningManifest.globalMachining.items`，保留原有全局配置。所有来源均无需开背线时省略此项。
@@ -109,8 +133,8 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
   "params": [{
     "type": "LINES",
     "lines": [{
-      "start": {"x": 20, "y": 1300.003},
-      "end": {"x": 1220, "y": 1300.003}
+      "start": {"x": 15, "y": 1300.003},
+      "end": {"x": 1215, "y": 1300.003}
     }]
   }]
 }

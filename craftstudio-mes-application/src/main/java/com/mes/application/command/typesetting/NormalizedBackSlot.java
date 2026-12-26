@@ -2,10 +2,8 @@ package com.mes.application.command.typesetting;
 
 import com.mes.application.command.api.req.FormeGenerationRequest.Line;
 import com.mes.application.command.api.req.FormeGenerationRequest.MachiningItem;
-import com.mes.application.command.api.req.FormeGenerationRequest.MachiningParam;
 import com.mes.application.command.api.req.FormeGenerationRequest.Point;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachining;
-import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningItem;
 import com.mes.application.command.typesetting.enums.MachiningCompType;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
@@ -26,6 +24,9 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import static com.mes.application.command.typesetting.NormalizedCutting.line;
+import static com.mes.application.command.typesetting.NormalizedCutting.lineParam;
+import static com.mes.application.command.typesetting.NormalizedCutting.point;
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
 
 /** SP12 折叠线使用印版坐标，SP10 反面开槽使用零件局部坐标。 */
@@ -65,7 +66,7 @@ final class NormalizedBackSlot {
         }
         List<Line> lines = new ArrayList<>();
         addLines(lines, board, board.getBackFold(), leftMm, BigDecimal.ZERO);
-        return withFolds(configured, lines);
+        return NormalizedCutting.withLines(configured, "SP12", lines);
     }
 
     static GlobalMachining ganged(GlobalMachining configured, List<GangedFormeSection> sections,
@@ -83,7 +84,7 @@ final class NormalizedBackSlot {
             }
             addLines(lines, source, BoardPacking.remainderFold(source), leftMm, section.topMm());
         }
-        return withFolds(configured, lines);
+        return NormalizedCutting.withLines(configured, "SP12", lines);
     }
 
     static List<MachiningItem> procedureSlots(Collection<ProductionPiece> pieces) {
@@ -165,48 +166,13 @@ final class NormalizedBackSlot {
         boolean vertical = fold == BackFold.FOUR_VERTICAL;
         for (BigDecimal offset : fold.slotOffsetsMm(vertical ? element.getWidth() : element.getHeight())) {
             // 按本面原图在印版上的实际左缘定位，镜像由算法处理。纵向拼版保留来源板的分段偏移。
-            Line line = new Line();
             if (vertical) {
                 BigDecimal x = leftMm.add(offset);
-                line.setStart(point(x, topMm));
-                line.setEnd(point(x, topMm.add(element.getHeight())));
+                lines.add(line(x, topMm, x, topMm.add(element.getHeight())));
             } else {
                 BigDecimal y = topMm.add(offset);
-                line.setStart(point(leftMm, y));
-                line.setEnd(point(leftMm.add(element.getWidth()), y));
+                lines.add(line(leftMm, y, leftMm.add(element.getWidth()), y));
             }
-            lines.add(line);
         }
-    }
-
-    private static Point point(BigDecimal x, BigDecimal y) {
-        Point point = new Point();
-        point.setX(x);
-        point.setY(y);
-        return point;
-    }
-
-    private static MachiningParam lineParam(List<Line> lines) {
-        MachiningParam param = new MachiningParam();
-        param.setType("LINES");
-        param.setLines(lines);
-        return param;
-    }
-
-    private static GlobalMachining withFolds(GlobalMachining configured, List<Line> folds) {
-        if (folds.isEmpty()) {
-            return configured;
-        }
-        GlobalMachiningItem item = new GlobalMachiningItem();
-        item.setMachiningType("CUTTING");
-        item.setKnife("SP12");
-        item.setParams(List.of(lineParam(folds)));
-
-        // 配置是跨订单共享的，每次制版独立追加，重试时不会累加上一次的开背线。
-        GlobalMachining machining = new GlobalMachining();
-        List<GlobalMachiningItem> items = new ArrayList<>(configured.getItems());
-        items.add(item);
-        machining.setItems(items);
-        return machining;
     }
 }
