@@ -29,7 +29,7 @@ import static com.mes.application.command.typesetting.NormalizedCutting.linePara
 import static com.mes.application.command.typesetting.NormalizedCutting.point;
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
 
-/** SP12 折叠线使用印版坐标，SP10 反面开槽使用零件局部坐标。 */
+/** SP12 折叠线使用印版坐标，零件的反面开槽和开背使用零件局部坐标。 */
 final class NormalizedBackSlot {
     private NormalizedBackSlot() {
     }
@@ -95,61 +95,78 @@ final class NormalizedBackSlot {
             if (pieceId == null || pieceId.isBlank() || flow == null || flow.getNodes() == null) {
                 continue;
             }
-            // 同一零件的多组槽线合并到一个 param，不跨零件去重，也不叠加拼版偏移。
-            Set<Line> lines = new LinkedHashSet<>();
+            // 按零件、工艺分别去重，保留局部坐标，不叠加拼版偏移。
+            Set<Line> slots = new LinkedHashSet<>();
+            Set<Line> openBack = new LinkedHashSet<>();
             for (var node : flow.getNodes()) {
-                if (node == null || !"反面开槽".equals(node.getNodeName()) || node.getParamConfigs() == null) {
+                if (node == null || node.getParamConfigs() == null) {
+                    continue;
+                }
+                String procedure = node.getNodeName();
+                Set<Line> lines = switch (procedure) {
+                    case "反面开槽" -> slots;
+                    case "开背" -> openBack;
+                    case null, default -> null;
+                };
+                if (lines == null) {
                     continue;
                 }
                 for (var config : node.getParamConfigs()) {
                     var param = config == null ? null : config.getParam();
                     if (param != null && "LINES".equals(param.get("type"))) {
-                        addSlotLines(lines, param.get("lines"), pieceId);
+                        addSlotLines(lines, param.get("lines"), procedure, pieceId);
                     }
                 }
             }
-            if (!lines.isEmpty()) {
-                MachiningItem item = new MachiningItem();
-                item.setCompId(pieceId);
-                item.setCompType(MachiningCompType.SLOT.getCode());
-                item.setMachiningType("SLOT");
-                item.setKnife("SP10");
-                item.setParam(lineParam(List.copyOf(lines)));
-                items.add(item);
-            }
+            addProcedureItem(items, pieceId, slots, "SP10", "SLOT");
+            addProcedureItem(items, pieceId, openBack, "SP12", "CUTTING");
         }
         return items;
     }
 
-    private static void addSlotLines(Set<Line> lines, Object value, String pieceId) {
+    private static void addProcedureItem(List<MachiningItem> items, String pieceId, Set<Line> lines,
+                                         String knife, String machiningType) {
+        if (lines.isEmpty()) {
+            return;
+        }
+        MachiningItem item = new MachiningItem();
+        item.setCompId(pieceId);
+        item.setCompType(MachiningCompType.SLOT.getCode());
+        item.setMachiningType(machiningType);
+        item.setKnife(knife);
+        item.setParam(lineParam(List.copyOf(lines)));
+        items.add(item);
+    }
+
+    private static void addSlotLines(Set<Line> lines, Object value, String procedure, String pieceId) {
         if (!(value instanceof List<?> segments) || segments.isEmpty()) {
-            throw new IllegalArgumentException("反面开槽缺少线段：" + pieceId);
+            throw new IllegalArgumentException(procedure + "缺少线段：" + pieceId);
         }
         for (Object segment : segments) {
             if (!(segment instanceof Map<?, ?> line)) {
-                throw new IllegalArgumentException("反面开槽线段格式错误：" + pieceId);
+                throw new IllegalArgumentException(procedure + "线段格式错误：" + pieceId);
             }
             Line slot = new Line();
-            slot.setStart(slotPoint(line.get("start"), pieceId));
-            slot.setEnd(slotPoint(line.get("end"), pieceId));
+            slot.setStart(slotPoint(line.get("start"), procedure, pieceId));
+            slot.setEnd(slotPoint(line.get("end"), procedure, pieceId));
             lines.add(slot);
         }
     }
 
-    private static Point slotPoint(Object value, String pieceId) {
+    private static Point slotPoint(Object value, String procedure, String pieceId) {
         if (!(value instanceof Map<?, ?> point)) {
-            throw new IllegalArgumentException("反面开槽缺少端点：" + pieceId);
+            throw new IllegalArgumentException(procedure + "缺少端点：" + pieceId);
         }
-        return point(toMm(point.get("x"), pieceId), toMm(point.get("y"), pieceId));
+        return point(toMm(point.get("x"), procedure, pieceId), toMm(point.get("y"), procedure, pieceId));
     }
 
-    private static BigDecimal toMm(Object value, String pieceId) {
+    private static BigDecimal toMm(Object value, String procedure, String pieceId) {
         // 兼容 MongoDB 数值和导出的扩展 JSON，避免经由 float 丢失小数精度。
         Object cm = value instanceof Map<?, ?> decimal ? decimal.get("$numberDecimal") : value;
         try {
             return new BigDecimal(String.valueOf(cm)).movePointRight(1);
         } catch (NumberFormatException ex) {
-            throw new IllegalArgumentException("反面开槽坐标无效：" + pieceId, ex);
+            throw new IllegalArgumentException(procedure + "坐标无效：" + pieceId, ex);
         }
     }
 

@@ -2531,7 +2531,7 @@ public class AppTypesettingService {
         return buildSliceItems(machiningPieces(cells));
     }
 
-    /** 小块裁切和反面开槽共用同一批零件，保留来源顺序。 */
+    /** 小块裁切、反面开槽和开背共用同一批零件，保留来源顺序。 */
     private List<ProductionPiece> machiningPieces(List<TypesettingSourceCell> cells) {
         if (CollectionUtils.isEmpty(cells)) {
             return List.of();

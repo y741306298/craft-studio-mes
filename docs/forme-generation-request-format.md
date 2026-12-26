@@ -140,11 +140,18 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 }
 ```
 
-### 反面开槽工艺
+### 零件反面开槽和开背工艺
 
-`autoLayout` 满版直接读取本面排版单元，`gangUpRemainderBoards` 拼版先展开本面的来源残版。两者均按零件 ID 去重后批量查询，镜像面排除明确无需镜像的零件。小块裁切和反面开槽共用这批零件。
+`autoLayout` 满版直接读取本面排版单元，`gangUpRemainderBoards` 拼版先展开本面的来源残版。两者均按零件 ID 去重后批量查询，镜像面排除明确无需镜像的零件。小块裁切、反面开槽和开背共用这批零件。
 
-只读取零件自身“反面开槽”节点的 `paramConfigs[].param`。同一零件的多组 `LINES` 按原顺序合并去重，在 `forme.machiningManifest.items` 中生成一个 `SP10` 组件项，`compId` 取零件的 `_id`。不同零件即使槽线相同也分别发送。无此工艺的零件跳过，不使用整板工艺快照补充。开槽可与同一零件的 `SP7` 小块裁切并存，也可用于不折叠的印版。
+只读取零件自身工艺节点的 `paramConfigs[].param`。同一零件按工艺分别合并多组 `LINES`，按原顺序去重，每种工艺在 `forme.machiningManifest.items` 中生成一个组件项，`compId` 取零件的 `_id`。
+
+| 工艺节点 | compType | knife | machiningType |
+| --- | --- | --- | --- |
+| 反面开槽 | SLOT | SP10 | SLOT |
+| 开背 | SLOT | SP12 | CUTTING |
+
+不同零件或不同工艺即使线段相同也分别发送。无对应工艺时跳过，不使用整板工艺快照补充。两种工艺都可与同一零件的 `SP7` 小块裁切并存，也可用于不折叠的印版。零件“开背”与整板的 `SP12` 折叠线独立下发。
 
 端点使用零件局部坐标，从 cm 转为 mm。拼版时不加分段的 `topMm`，由算法根据 `compId` 定位。若 `LINES` 缺少线段或端点坐标无效，制版会报错并指明零件 ID。
 

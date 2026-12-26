@@ -109,8 +109,9 @@ class NormalizedBackSlotTest {
         assertEquals(BackFold.FOUR_VERTICAL, BoardPacking.remainderFold(board));
     }
 
-    @Test
-    void keepsPieceSlotsWhenAllFoldLinesAreSkipped() {
+    @ParameterizedTest
+    @CsvSource({"反面开槽,SP10,SLOT", "开背,SP12,CUTTING"})
+    void keepsPieceSlotsWhenAllFoldLinesAreSkipped(String procedure, String knife, String machiningType) {
         var board = board("a", "1000", BackFold.FOUR);
         var exempt = NormalizedBackSlot.ordersWithoutFolds("factory", List.of(order("a", "CUSTOM")));
         var global = NormalizedBackSlot.ganged(new GlobalMachining(), List.of(section(board, "0")),
@@ -120,13 +121,60 @@ class NormalizedBackSlotTest {
         var piece = new ProductionPiece();
         piece.setId("part");
         piece.setProcedureFlow(JSON.parseObject("""
-                {"nodes":[{"nodeName":"反面开槽","paramConfigs":[{"param":{"type":"LINES",
+                {"nodes":[{"nodeName":"%s","paramConfigs":[{"param":{"type":"LINES",
                   "lines":[{"start":{"x":1,"y":0},"end":{"x":1,"y":5}}]}}]}]}
-                """, ProcedureFlow.class));
+                """.formatted(procedure), ProcedureFlow.class));
         var slots = NormalizedBackSlot.procedureSlots(List.of(piece));
         assertEquals(1, slots.size());
-        assertEquals("SP10", slots.getFirst().getKnife());
+        assertEquals(knife, slots.getFirst().getKnife());
+        assertEquals(machiningType, slots.getFirst().getMachiningType());
         assertEquals("part", slots.getFirst().getCompId());
+    }
+
+    @Test
+    void keepsOpenBackAndSlotLinesSeparateOnTheSamePiece() {
+        var piece = new ProductionPiece();
+        piece.setId("part");
+        piece.setProcedureFlow(JSON.parseObject("""
+                {"nodes":[
+                  {"nodeName":"反面开槽","paramConfigs":[{"param":{"type":"LINES",
+                    "lines":[{"start":{"x":1,"y":0},"end":{"x":1,"y":5}}]}}]},
+                  {"nodeName":"开背","paramConfigs":[
+                    {"param":{"type":"LINES","lines":[{"start":{"x":1,"y":0},"end":{"x":1,"y":5}}]}},
+                    {"param":{"type":"LINES","lines":[{"start":{"x":1,"y":0},"end":{"x":1,"y":5}},
+                      {"start":{"x":2.25,"y":0},"end":{"x":2.25,"y":5}}]}}]}
+                ]}
+                """, ProcedureFlow.class));
+        var items = NormalizedBackSlot.procedureSlots(List.of(piece));
+        assertEquals(2, items.size());
+        var slot = items.getFirst();
+        assertEquals("SP10", slot.getKnife());
+        assertEquals("SLOT", slot.getMachiningType());
+        assertEquals(1, slot.getParam().getLines().size());
+
+        var openBack = items.getLast();
+        assertEquals("part", openBack.getCompId());
+        assertEquals("SLOT", openBack.getCompType());
+        assertEquals("SP12", openBack.getKnife());
+        assertEquals("CUTTING", openBack.getMachiningType());
+        assertEquals("LINES", openBack.getParam().getType());
+        var lines = openBack.getParam().getLines();
+        assertEquals(2, lines.size());
+        assertEquals(slot.getParam().getLines().getFirst(), lines.getFirst());
+        assertEquals(new BigDecimal("22.5"), lines.getLast().getStart().getX());
+        assertEquals(BigDecimal.valueOf(50), lines.getLast().getEnd().getY());
+    }
+
+    @Test
+    void reportsOpenBackProcedureAndPieceForInvalidLines() {
+        var piece = new ProductionPiece();
+        piece.setId("part");
+        piece.setProcedureFlow(JSON.parseObject("""
+                {"nodes":[{"nodeName":"开背","paramConfigs":[{"param":{"type":"LINES","lines":[]}}]}]}
+                """, ProcedureFlow.class));
+        var error = assertThrows(IllegalArgumentException.class,
+                () -> NormalizedBackSlot.procedureSlots(List.of(piece)));
+        assertEquals("开背缺少线段：part", error.getMessage());
     }
 
     @Test

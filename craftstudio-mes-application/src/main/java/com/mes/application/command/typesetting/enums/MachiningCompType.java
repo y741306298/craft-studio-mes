@@ -6,7 +6,7 @@ public enum MachiningCompType {
     FORME("FORME"),
     /** 小块裁切零件。 */
     PART("PART"),
-    /** 反面开槽零件。 */
+    /** 反面开槽或开背零件。 */
     SLOT("SLOT");
 
     private final String code;
