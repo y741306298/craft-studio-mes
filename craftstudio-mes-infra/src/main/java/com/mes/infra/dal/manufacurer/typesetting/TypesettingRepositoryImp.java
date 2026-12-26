@@ -19,7 +19,9 @@ import org.springframework.stereotype.Repository;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 @Repository
@@ -277,6 +279,18 @@ public class TypesettingRepositoryImp extends BaseRepositoryImp<TypesettingInfo,
     @Override
     public Class<TypesettingPo> poClass() {
         return TypesettingPo.class;
+    }
+
+    @Override
+    public Map<String, TypesettingInfo> findByIds(Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return Map.of();
+        List<Object> keys = new ArrayList<>(ids);
+        ids.stream().filter(ObjectId::isValid).map(ObjectId::new).forEach(keys::add);
+        Query query = new SoftDeleteQuery(Criteria.where("_id").in(keys))
+                .withReadPreference(ReadPreference.primary());
+        var sources = new HashMap<String, TypesettingInfo>();
+        mongoTemplate.find(query, poClass()).forEach(po -> sources.put(po.getId(), po.toDO()));
+        return sources;
     }
 
     @Override

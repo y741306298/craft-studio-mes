@@ -39,11 +39,42 @@ sequenceDiagram
 
 **工作流 SUCCEEDED 表示 MES 这一阶段执行成功。排版、制版等仍需等待原下游算法回调，不代表生产文件已经全部生成。** `result` 保存原业务返回值，可继续通过原查询接口查看最终业务状态。
 
-普通排版和规范化排版受理时先做只读预检，再在来源锁内复核。MES 创建 `PREPARING` 工作流，按零件原子划转“待排版”到“排版中”，保存占用凭据和 `layout_processing` 排版记录，最后才发布为 `QUEUED`。在这之前后台不能领取。工作线程复用同一排版记录，核对凭据后准备图形，不重复扣减。来源印版的剩余数量仍在后台提交前扣减。
+普通排版和规范化排版受理时，在同一组来源锁内完成只读预检和数量占用，复用按 ID 去重批量读取的零件与印版。MES 创建 `PREPARING` 工作流，按零件原子划转“待排版”到“排版中”，保存占用凭据和 `layout_processing` 排版记录，最后才发布为 `QUEUED`。在这之前后台不能领取。工作线程复用同一排版记录，核对凭据后准备图形，不重复扣减。来源印版的剩余数量仍在后台提交前扣减。
+
+受理后将零件快照暂存到 Redis 的 `typesetting:pieces:v1:<工厂ID>:<工作流ID>`。执行时按请求顺序还原各行数量，从主库批量核对工厂、版本、工艺节点及本工作流的占用凭据。版本变化时只重读发生变化的零件。快照缺失或不可读时按 ID 批量回源。来源印版在排队期间可能被其他任务扣减，执行时须重新批量校验。构建算法请求直接复用校验后的数据。
+
+执行结束、回退或人工恢复前清理临时凭据时删除零件快照。进程中断或删除失败时，快照在写入 15 分钟后过期。以 `layoutId` 为键的原请求缓存供成品回调使用，仍保留 72 小时。
 
 排版算法接单后，工作流的 `status=SUCCEEDED` 和 `result.status=SUBMITTED` 表示已提交。用 `layoutId` 查询排版记录，算法回调后再按排版状态展示结果。图形准备失败、未提交时超时或只含零件的排版被算法明确拒绝时，按工作流凭据回退。若交接结果不确定或已扣减来源印版，保留占用并进入 `RECOVERY_REQUIRED`，先按排版号核对算法调用、回调和零件数量。已进入提交的待核对任务禁止直接重试。
 
 MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务状态。后台线程等待期间仍占用工作流槽位，HTTP 业务请求和回调接收线程不等待绘图。结果先存入 MongoDB，再通过 Redis Pub/Sub 唤醒对应实例；通知丢失时，在等待期限结束后从持久化收件箱再读取一次。服务故障不会回退到 MES 本地绘图。
+
+### 排版提交耗时排查
+
+排版提交优先使用 `graphics.layout.http.connect-timeout-ms` 和 `graphics.layout.http.read-timeout-ms`。未设置时先继承显式配置的 `graphics.http` 对应值，两处都未设置时分别使用 3000 和 15000 毫秒。连接和读取超时分别约束一次 HTTP 提交，整条接口还包含受理、排队及图形准备。响应超时且无法确认接单时保留占用，按工作流状态核对。
+
+按 `toLayout step=` 检索日志，用 `taskId` 和 `layoutId` 关联。下列耗时有重叠，不能直接求和。
+
+| 日志 | 排查内容 |
+| --- | --- |
+| `admission`、`queued` | 入口排队和容量检查、加锁、预检、编号与建单、数量占用，直到发布 |
+| `claimed`、`workerLock` | 自工作流创建至领取的时间，以及执行时的加锁耗时。比较同一任务的 `queued` 和 `claimed` 时间戳估计排队时长 |
+| `loadSources`、`checkReservations` | 批量加载和历史占用查询。结合 `snapshot=hit`、`snapshot=miss` 和 `refreshed` 查看回源情况 |
+| `buildNestingRequest`、`compose`、`ossAuth` | 组装算法请求、生成标记、获取 OSS 凭据 |
+| `persist`、`algorithmPostStart`、`algorithmPostEnd` | 排版落库、算法调用记录写入和 HTTP 提交。若 `posting=false` 则尚未发出请求 |
+| `workerTotal`、`responseWait`、`responseTimeout` | 执行阶段总耗时、接口等待回执时长、等待超时 |
+
+两个来源集合均使用 `idx_layout_source_reservations`。在目标环境可用实际来源 ID 检查查询计划，关注 `winningPlan`、`totalDocsExamined` 和 `nReturned`。
+
+```javascript
+const ids = ["替换为实际零件 ID"]
+for (const name of ["typesetting", "typesettingResult"]) {
+  printjson(db.getCollection(name).find({
+    deleteAt: null,
+    typesettingCells: {$elemMatch: {sourceType: "PRODUCTION_PIECE", sourceId: {$in: ids}}}
+  }, {typesettingId: 1, typesettingCells: 1}).explain("executionStats"))
+}
+```
 
 ## 二、已有接口变化
 
@@ -90,7 +121,7 @@ MES 使用 Servlet 异步响应释放请求线程，按任务编号批量读取�
 
 确认排版和确认打印在 HTTP 202 前分别把印版写为 `confirm_in_progress`（确认中）和 `dispatch_in_progress`（下发中）。批量确认会在全部目标印版写入状态后才让后台领取父工作流。制版准备、提交或算法回调明确失败时，恢复对应印版的原状态，并在 `remark` 保留原因。回调自定义 ID 使用 `<印版记录ID>#<工作流ID>`，算法服务应原样透传。后台失联时会恢复尚未进入制版提交的记录，已进入提交的记录按 `RECOVERY_REQUIRED` 核对后处理。打印交接期间发生异常且设备任务或数量可能已写入时，印版记录为 `failed` 并保留核对信息。
 
-入队前已统一执行只读业务预检：toLayout 的来源/数量/工厂归属、材料/工艺一致性、容器内缩及零件能否放入所选规格；确认排版/打印的记录、状态、模式、SVG/尺寸及设备存在性；重做的正数数量、零件存在性及待排版节点。批量请求先校验所有条目，任一已知错误都返回 HTTP 400，不创建父工作流。预检不占用数量、不写 Redis、不生成图形或提交算法；使用副本计算内缩，不改变原请求。后台执行仍在原锁内重新校验，排队后数据变化、绘图或算法故障仍会导致后续 FAILED。
+入队前已统一执行只读业务预检：toLayout 的来源/数量/工厂归属、材料/工艺一致性、容器内缩及零件能否放入所选规格；确认排版/打印的记录、状态、模式、SVG/尺寸及设备存在性；重做的正数数量、零件存在性及待排版节点。批量请求先校验所有条目，任一已知错误都返回 HTTP 400，不创建父工作流。预检在来源锁内进行，不占用数量、不写业务缓存、不生成图形或提交算法；使用副本计算内缩，不改变原请求。后台执行仍在原锁内重新校验，排队后数据变化、绘图或算法故障仍会导致后续 FAILED。
 
 同一 `X-Graphics-Request-Id` 的已有任务优先于重新校验。对 `QUEUED` 或 `RUNNING`，上述排版提交接口继续等待原任务，其他异步接口返回原编号和 HTTP 202。已经成功的请求返回原编号、`status=SUCCEEDED` 和 HTTP 200。失败或待核对的请求返回 HTTP 409 和原任务编号。失败重试走专用 retry 接口，重试前仍需核对已发生的业务写入。
 
@@ -315,6 +346,10 @@ graphics:
   http:
     connect-timeout-ms: 5000
     read-timeout-ms: 30000
+  layout:
+    http:
+      connect-timeout-ms: 3000
+      read-timeout-ms: 15000
   workflow:
     workers: 2
     poll-ms: 500

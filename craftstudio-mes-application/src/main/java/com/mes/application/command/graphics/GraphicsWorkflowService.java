@@ -110,14 +110,17 @@ public class GraphicsWorkflowService {
             }
         }
         // 回调必须持久化，不能因为用户请求积压丢弃下游结果。每条业务队列单独限流。
+        long admissionStart = System.nanoTime();
         synchronized (lane) {
             GraphicsWorkflow existing = repository.findByDedupKey(dedup);
             if (existing != null) return checkedReplay(existing, payload);
             if (!kind.endsWith("CALLBACK") && repository.queuedCount(lane.kinds()) >= maxQueued) {
                 throw new GraphicsWorkflowException(429, "图形任务积压，请稍后重试：" + lane.name());
             }
+            if (isLayout(kind)) {
+                return submitLayout(kind, tenant, business, payload, dedup, admissionStart);
+            }
             validateBeforeSubmit(kind, p);
-            if (isLayout(kind)) return submitLayout(kind, tenant, business, payload, dedup);
             if (isConfirmation(kind)) {
                 return submitConfirmation(kind, tenant, business, payload, dedup, p, batchField);
             }
@@ -129,16 +132,36 @@ public class GraphicsWorkflowService {
         return "TO_LAYOUT".equals(kind) || "RESULT_TO_LAYOUT".equals(kind);
     }
 
-    private GraphicsWorkflow submitLayout(String kind, String tenant, String business, String payload, String dedup) {
+    private GraphicsWorkflow submitLayout(String kind, String tenant, String business, String payload,
+                                          String dedup, long admissionStart) {
         String id = UUID.randomUUID().toString();
         AppTypesettingService service = typesetting.getObject();
-        String layoutId = service.allocateLayoutId(tenant, id, "RESULT_TO_LAYOUT".equals(kind));
-        GraphicsWorkflow job = repository.prepareLayout(id, tenant, kind, business, payload, dedup, layoutId);
-        if (!id.equals(job.id())) return checkedReplay(job, payload);
+        LayoutConfirmRequest request = JSON.parseObject(payload, LayoutConfirmRequest.class);
+        GraphicsWorkflow job = null;
+        long lockStart = System.nanoTime();
         try {
-            service.reserveLayout(job);
-            return repository.publishConfirmation(id);
+            try (var ignored = service.lockLayoutSources(request)) {
+                long validationStart = System.nanoTime();
+                var prepared = service.validateToLayoutRequest(request);
+                long sequenceStart = System.nanoTime();
+                String layoutId = service.allocateLayoutId(tenant, id, "RESULT_TO_LAYOUT".equals(kind));
+                job = repository.prepareLayout(id, tenant, kind, business, payload, dedup, layoutId);
+                if (!id.equals(job.id())) return checkedReplay(job, payload);
+                long reserveStart = System.nanoTime();
+                service.reserveLayout(job, prepared);
+                log.info("toLayout step=admission taskId={} layoutId={} gateMs={} lockMs={} validateMs={} allocateAndInsertMs={} reserveMs={}",
+                        id, layoutId, TimeUnit.NANOSECONDS.toMillis(lockStart - admissionStart),
+                        TimeUnit.NANOSECONDS.toMillis(validationStart - lockStart),
+                        TimeUnit.NANOSECONDS.toMillis(sequenceStart - validationStart),
+                        TimeUnit.NANOSECONDS.toMillis(reserveStart - sequenceStart),
+                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - reserveStart));
+            }
+            GraphicsWorkflow queued = repository.publishConfirmation(id);
+            log.info("toLayout step=queued taskId={} layoutId={} elapsedMs={}", id, job.layoutId(),
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - admissionStart));
+            return queued;
         } catch (RuntimeException failure) {
+            if (job == null || !id.equals(job.id())) throw failure;
             String reason = Objects.toString(failure.getMessage(), "排版受理失败");
             try {
                 if (repository.cancelConfirmationPreparation(id, reason)) {
@@ -273,7 +296,6 @@ public class GraphicsWorkflowService {
 
     private void validateBeforeSubmit(String kind, JSONObject p) {
         switch (kind) {
-            case "TO_LAYOUT", "RESULT_TO_LAYOUT" -> typesetting.getObject().validateToLayoutRequest(p.toJavaObject(LayoutConfirmRequest.class));
             case "CONFIRM_LAYOUT" -> typesetting.getObject().validateConfirmLayoutRequest(p.toJavaObject(TypesettingInfo.class));
             case "CONFIRM_PRINT" -> typesetting.getObject().validateConfirmPrintRequest(p.toJavaObject(ConfirmPrintRequest.class));
             case "RESULT_CONFIRM_LAYOUT" -> typesetting.getObject().validateResultLayoutConfirmation(p.toJavaObject(TypesettingInfo.class));
@@ -349,6 +371,10 @@ public class GraphicsWorkflowService {
     }
 
     private void runJob(GraphicsWorkflow job, Lane lane) {
+        if (job.layoutId() != null && job.createdAt() != null) {
+            log.info("toLayout step=claimed taskId={} layoutId={} sinceCreatedMs={}",
+                    job.id(), job.layoutId(), System.currentTimeMillis() - job.createdAt().getTime());
+        }
         Thread thread = Thread.currentThread();
         Object timeoutLock = new Object();
         // 定时器与退出同步，防止延迟到达的中断打到下一个任务。

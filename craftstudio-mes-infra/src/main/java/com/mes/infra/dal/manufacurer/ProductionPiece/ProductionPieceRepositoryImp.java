@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -72,6 +73,21 @@ public class ProductionPieceRepositoryImp extends BaseRepositoryImp<ProductionPi
     @Override
     public long reservePendingTypesettingQuantities(Map<String, Integer> requiredQuantities) {
         return reserveLayoutPieces(null, requiredQuantities);
+    }
+
+    /** 命中快照时只核对当前工厂、版本、工艺数量和本次占用凭据，不能用缓存证明仍有占用。 */
+    @Override
+    public Map<String, ProductionPiece> findLayoutReservationStates(Collection<String> ids, String workflowId) {
+        if (ids.isEmpty()) return Map.of();
+        Query query = new SoftDeleteQuery(Criteria.where("_id").in(ids))
+                .withReadPreference(ReadPreference.primary());
+        query.fields().include("manufacturerId", "packagingRevision", "procedureFlow",
+                "layoutReservations." + workflowId);
+        Map<String, ProductionPiece> states = new HashMap<>();
+        for (ProductionPiecePo po : mongoTemplate.find(query, poClass())) {
+            states.put(po.getId(), po.toDO());
+        }
+        return states;
     }
 
     @Override

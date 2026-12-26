@@ -107,7 +107,7 @@ class GraphicsAdmissionHttpTest {
             finish("RESULT_TO_LAYOUT", "SUCCEEDED", RECEIPT);
             assertSubmitted(pending);
         }
-        verify(app, times(2)).reserveLayout(any());
+        verify(app, times(2)).reserveLayout(any(), any());
     }
 
     @Test void oversizedToLayoutReturnsHttp400AndNeverEnqueues() throws Exception {
@@ -132,9 +132,10 @@ class GraphicsAdmissionHttpTest {
         finish("TO_LAYOUT", "SUCCEEDED", receipt.getValue());
         assertSubmitted(pending);
         var order = inOrder(repository, app);
+        order.verify(app).lockLayoutSources(any());
         order.verify(app).validateToLayoutRequest(any());
         order.verify(repository).prepareLayout(anyString(), eq("factory"), eq("TO_LAYOUT"), anyString(), anyString(), anyString(), eq("LAYOUT-1"));
-        order.verify(app).reserveLayout(any());
+        order.verify(app).reserveLayout(any(), any());
         order.verify(repository).publishConfirmation(anyString());
         verify(app, never()).toLayout(any());
     }
@@ -147,7 +148,7 @@ class GraphicsAdmissionHttpTest {
         assertSubmitted(second);
         responses.checkCompletions();
         verify(repository).finishedLayouts(Set.of("same-task"));
-        verify(app, never()).reserveLayout(any());
+        verify(app, never()).reserveLayout(any(), any());
         verify(repository, never()).publishConfirmation(anyString());
     }
 
@@ -203,11 +204,11 @@ class GraphicsAdmissionHttpTest {
         when(repository.queuedCount(anySet())).thenReturn(500L);
         mvc.perform(post("/api/manufacturerSide/typesetting/toLayout").contentType("application/json").content(request))
                 .andExpect(status().isTooManyRequests()).andExpect(header().string("Retry-After","5"));
-        verify(app, never()).reserveLayout(any());
+        verify(app, never()).reserveLayout(any(), any());
     }
 
     @Test void failedReservationIsCompensatedBeforePublishing() throws Exception {
-        doThrow(new IllegalArgumentException("数量不足")).when(app).reserveLayout(any());
+        doThrow(new IllegalArgumentException("数量不足")).when(app).reserveLayout(any(), any());
         when(repository.cancelConfirmationPreparation(anyString(), anyString())).thenReturn(true);
         mvc.perform(post("/api/manufacturerSide/typesetting/toLayout").contentType("application/json").content(request))
                 .andExpect(status().isBadRequest());

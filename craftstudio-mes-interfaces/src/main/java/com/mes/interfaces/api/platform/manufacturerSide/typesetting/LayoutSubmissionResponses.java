@@ -6,6 +6,7 @@ import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutR
 import com.mes.application.command.typesetting.vo.LayoutConfirmResult;
 import com.mes.domain.base.repository.ApiResponse;
 import com.mes.domain.shared.graphics.GraphicsWorkflow;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -20,6 +21,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /** 等待已持久化的排版提交结果，不占用 Servlet 线程，也不等待成品回调。 */
+@Slf4j
 @Component
 public class LayoutSubmissionResponses {
     private final GraphicsWorkflowService workflows;
@@ -63,6 +65,7 @@ public class LayoutSubmissionResponses {
 
     private <T> DeferredResult<ResponseEntity<ApiResponse<T>>> await(
             String taskId, String factory, Function<LayoutConfirmResult, T> convert) {
+        long start = System.nanoTime();
         var response = new DeferredResult<ResponseEntity<ApiResponse<T>>>(timeoutMs);
         var pending = new Pending(taskId, factory, response, outcome -> {
             T data = convert.apply(outcome);
@@ -70,8 +73,13 @@ public class LayoutSubmissionResponses {
                     ? ResponseEntity.ok(ApiResponse.success(data))
                     : ResponseEntity.accepted().body(ApiResponse.accepted(data, outcome.getMessage())));
         });
-        response.onCompletion(() -> waiting.remove(pending));
+        response.onCompletion(() -> {
+            waiting.remove(pending);
+            log.info("toLayout step=responseWait taskId={} elapsedMs={}", taskId,
+                    (System.nanoTime() - start) / 1_000_000);
+        });
         response.onTimeout(() -> {
+            log.warn("toLayout step=responseTimeout taskId={} timeoutMs={}", taskId, timeoutMs);
             // 截止时再读一次主库，避免刚完成的请求返回过期的 QUEUED。超时不取消后台任务。
             try {
                 reply(pending, workflows.find(taskId, factory));

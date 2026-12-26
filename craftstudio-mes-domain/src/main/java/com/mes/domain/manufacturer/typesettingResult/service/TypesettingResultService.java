@@ -170,6 +170,15 @@ public class TypesettingResultService {
                 "typesettingId_in", List.of(typesettingId, typesettingId + "-Mirror"));
     }
 
+    public Map<String, TypesettingResultInfo> findInfoByIds(Collection<String> ids) {
+        Map<String, TypesettingResult> results = resultRepository.findByIds(ids);
+        if (results.isEmpty()) return Map.of();
+        Map<String, PrintingPlate> plates = plateRepository.findByIds(results.keySet());
+        Map<String, TypesettingResultInfo> sources = new HashMap<>();
+        results.forEach((id, result) -> sources.put(id, toInfo(result, plates.get(id))));
+        return sources;
+    }
+
     public TypesettingResultInfo findInfoById(String id) {
         TypesettingResult result = resultRepository.findById(id);
         return result == null ? null : toInfo(result, plateRepository.findById(id));

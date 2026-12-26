@@ -1051,6 +1051,10 @@ public class ProductionPieceService {
         return merged;
     }
 
+    public Map<String, ProductionPiece> findLayoutReservationStates(Collection<String> ids, String workflowId) {
+        return productionPieceRepository.findLayoutReservationStates(ids, workflowId);
+    }
+
     /**
      * 原子占用待排版数量。
      *

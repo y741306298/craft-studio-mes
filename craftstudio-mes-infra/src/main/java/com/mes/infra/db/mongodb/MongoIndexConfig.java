@@ -138,6 +138,14 @@ public class MongoIndexConfig {
     }
 
     private void ensureTypesettingIndexes() {
+        // 两个集合都按同一 typesettingCells 元素的来源 ID 和类型核对历史占用。
+        for (String collection : java.util.List.of("typesetting", "typesettingResult")) {
+            mongoTemplate.indexOps(collection).ensureIndex(new Index()
+                    .on("typesettingCells.sourceId", Sort.Direction.ASC)
+                    .on("typesettingCells.sourceType", Sort.Direction.ASC)
+                    .on("deleteAt", Sort.Direction.ASC)
+                    .named("idx_layout_source_reservations"));
+        }
         var results = mongoTemplate.indexOps("typesettingResult");
         results.ensureIndex(new Index().on("status", Sort.Direction.ASC).on("boardType", Sort.Direction.ASC)
                 .on("deleteAt", Sort.Direction.ASC).on("manufacturerMetaId", Sort.Direction.ASC)

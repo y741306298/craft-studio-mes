@@ -51,6 +51,10 @@ public class AlgorithmCoreApiService {
     private RestTemplate graphicsRestTemplate;
 
     @Autowired
+    @org.springframework.beans.factory.annotation.Qualifier("layoutRestTemplate")
+    private RestTemplate layoutRestTemplate;
+
+    @Autowired
     private AlgorithmCoreApiCallRecordRepository algorithmCoreApiCallRecordRepository;
 
     @Value("${external.api.nestFilesUrl}")
@@ -301,6 +305,11 @@ public class AlgorithmCoreApiService {
             throw new RuntimeException("回调地址不能为空");
         }
 
+        String layoutId = requestBody instanceof NestingRequest req && req.getCallbackConfig() != null
+                && req.getCallbackConfig().getCallbackCustomValue() != null
+                ? req.getCallbackConfig().getCallbackCustomValue().getId() : null;
+        long start = System.nanoTime();
+        long postStart = 0;
         boolean posting = false;
         try {
             String url = baseUrl + apiPath;
@@ -311,13 +320,21 @@ public class AlgorithmCoreApiService {
             headers.set("X-Fc-Invocation-Type", "Async");
 
             HttpEntity<Object> requestEntity = new HttpEntity<>(requestBody, headers);
-            log.info("AlgorithmCoreApiService request start: mode=async, url={}, apiPath={}, callbackUrl={}, requestBody={}", url, apiPath, callbackUrl, JsonLogUtil.toJSONString(requestBody));
+            if (!nesting) {
+                log.info("AlgorithmCoreApiService request start: mode=async, url={}, apiPath={}, callbackUrl={}, requestBody={}", url, apiPath, callbackUrl, JsonLogUtil.toJSONString(requestBody));
+            }
             if (recordCall) {
                 saveCallRecord("async", url, apiPath, requestBody, type);
             }
 
+            postStart = System.nanoTime();
+            if (nesting) {
+                log.info("toLayout step=algorithmPostStart layoutId={} type={} recordMs={}",
+                        layoutId, type, (postStart - start) / 1_000_000);
+            }
             posting = true;
-            ResponseEntity<T> response = graphicsRestTemplate.postForEntity(url, requestEntity, responseType);
+            RestTemplate client = nesting ? layoutRestTemplate : graphicsRestTemplate;
+            ResponseEntity<T> response = client.postForEntity(url, requestEntity, responseType);
 
             if (response.getStatusCode().is2xxSuccessful()) {
                 // 异步 202 可无响应体，若算法明确返回拒绝则不能标记已提交。
@@ -340,6 +357,11 @@ public class AlgorithmCoreApiService {
                 throw new LayoutSubmissionRejected("排版算法未受理：" + e.getMessage(), e);
             }
             throw new RuntimeException("调用算法服务失败：" + e.getMessage(), e);
+        } finally {
+            if (nesting) {
+                log.info("toLayout step=algorithmPostEnd layoutId={} type={} posting={} elapsedMs={}",
+                        layoutId, type, posting, (System.nanoTime() - (posting ? postStart : start)) / 1_000_000);
+            }
         }
     }
 

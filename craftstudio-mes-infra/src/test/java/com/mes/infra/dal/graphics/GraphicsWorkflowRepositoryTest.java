@@ -30,6 +30,10 @@ class GraphicsWorkflowRepositoryTest {
         assertEquals(1, pieces.reserveLayoutPieces("one", partial));
         assertEquals(0, pieces.reserveLayoutPieces("one", partial));
         assertEquals(1, pieces.reserveLayoutPieces("two", Map.of("part", 3)));
+        var state = pieces.findLayoutReservationStates(Set.of("part"), "one").get("part");
+        assertEquals(Map.of("one", 2), state.getLayoutReservations());
+        assertEquals(2L, state.getPackagingRevision());
+        assertEquals(5, state.getProcedureFlow().getNodes().getLast().getPieceQuantity());
         var full = pieces.findById("part");
         assertEquals(Map.of("one", 2, "two", 3), full.getLayoutReservations());
         assertEquals(0, full.getProcedureFlow().getNodes().getFirst().getPieceQuantity());
@@ -43,6 +47,19 @@ class GraphicsWorkflowRepositoryTest {
         pieces.commitLayoutPieces("two", List.of("part"));
         pieces.releaseLayoutPieces("two", Map.of("part", 3));
         assertEquals(3, pieces.findById("part").getProcedureFlow().getNodes().getLast().getPieceQuantity());
+    }
+
+    @Test void batchSourcePlatesMatchSingleLookupAndExcludeDeletedRecords() {
+        var plates = new TypesettingRepositoryImp();
+        ReflectionTestUtils.setField(plates, "mongoTemplate", mongo);
+        var oid = new org.bson.types.ObjectId();
+        mongo.insert(new Document("_id", oid).append("typesettingId", "A"), "typesetting");
+        mongo.insert(new Document("_id", "legacy").append("typesettingId", "B"), "typesetting");
+        mongo.insert(new Document("_id", "deleted").append("deleteAt", new Date()), "typesetting");
+        var sources = plates.findByIds(List.of(oid.toHexString(), "legacy", "deleted", "missing"));
+        assertEquals(Set.of(oid.toHexString(), "legacy"), sources.keySet());
+        assertEquals("A", sources.get(oid.toHexString()).getTypesettingId());
+        assertEquals("B", sources.get("legacy").getTypesettingId());
     }
 
     @Test void finishedLayoutsReadsOnlyRequestedTerminalLayoutReceiptsWithoutRequestBodies() {

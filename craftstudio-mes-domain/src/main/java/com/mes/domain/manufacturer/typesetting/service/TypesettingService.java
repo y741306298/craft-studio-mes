@@ -665,6 +665,16 @@ public class TypesettingService {
         }
     }
 
+    /** 与 findById 一致，旧印版优先，未命中时读取新版排版结果和印版。 */
+    public Map<String, TypesettingInfo> findLayoutSources(Collection<String> ids) {
+        if (ids.isEmpty()) return Map.of();
+        Map<String, TypesettingInfo> sources = new HashMap<>(typesettingRepository.findByIds(ids));
+        Set<String> remaining = new LinkedHashSet<>(ids);
+        remaining.removeAll(sources.keySet());
+        if (!remaining.isEmpty()) sources.putAll(typesettingResultService.findInfoByIds(remaining));
+        return sources;
+    }
+
     /**
      * 根据 ID 获取排版信息
      * @param id 排版信息 ID
