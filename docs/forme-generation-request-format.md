@@ -41,11 +41,11 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 
 ## 原排版结果边框切割线
 
-`autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。满版和超时直接制版使用原排版尺寸，拼版使用合拼后的整张排版尺寸，只切一个外框。即使订单跳过 SP12，也保留 SP3。
+`autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。满版、超时直接制版和拼版均按整张板切一个外框，跳过 SP12 时仍保留 SP3。
 
-左上角为当前面的 `(margin.left, margin.top)`，右下角为 `(margin.left + element.width, margin.top + element.height)`。四条线从左上角起顺时针闭合，坐标以 mm 为单位，保留小数。标签和补白都在框外。竖折选用的板材宽度不参与边框计算。
+框宽 W 与竖折板材规格一致，原排版宽度不超过 1020 mm 时取 1020 mm，超过时取 1220 mm。正面从 X=0 到 W，包含左侧 Mark。反面从 X=印版宽度−W 到印版右缘，包含右侧 Mark。印版宽度为左右边距与原排版宽度之和。上下边取 `margin.top` 和 `margin.top + element.height`。
 
-例如原排版为 1200 × 800 mm，当前正面左扩 15 mm，反面左扩 33 mm。反面边框的 X 范围为 33 到 1233 mm，正面的切割项如下。
+例如原排版为 1200 × 800 mm，印版宽 1248 mm，反面 X 范围为 28 到 1248 mm。正面切割项如下。
 
 ```json
 {
@@ -54,10 +54,10 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
   "params": [{
     "type": "LINES",
     "lines": [
-      {"start": {"x": 15, "y": 0}, "end": {"x": 1215, "y": 0}},
-      {"start": {"x": 1215, "y": 0}, "end": {"x": 1215, "y": 800}},
-      {"start": {"x": 1215, "y": 800}, "end": {"x": 15, "y": 800}},
-      {"start": {"x": 15, "y": 800}, "end": {"x": 15, "y": 0}}
+      {"start": {"x": 0, "y": 0}, "end": {"x": 1220, "y": 0}},
+      {"start": {"x": 1220, "y": 0}, "end": {"x": 1220, "y": 800}},
+      {"start": {"x": 1220, "y": 800}, "end": {"x": 0, "y": 800}},
+      {"start": {"x": 0, "y": 800}, "end": {"x": 0, "y": 0}}
     ]
   }]
 }

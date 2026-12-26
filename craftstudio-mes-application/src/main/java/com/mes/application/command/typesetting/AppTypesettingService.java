@@ -4381,7 +4381,8 @@ public class AppTypesettingService {
         context.setPlateNameBBSupplier(() -> generatePrintingPlateName(manufacturerMetaId));
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
         FormeLayoutBuildResult layout;
-        if (PrintSource.isMirror(result.getId(), result.getTypesettingId())) {
+        boolean mirror = PrintSource.isMirror(result.getId(), result.getTypesettingId());
+        if (mirror) {
             // 正面提交时已保存标签，单独重试反面时也从正面记录复用。
             layout = normalizedFormeLayoutBuildService.buildMirror(context, sections, frontMarks);
         } else if (ganged) {
@@ -4396,7 +4397,7 @@ public class AppTypesettingService {
         forme.setMargin(context.getNormalizedMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
-        globalMachining = NormalizedCutting.withLayoutBorder(globalMachining, element, forme.getMargin());
+        globalMachining = NormalizedCutting.withLayoutBorder(globalMachining, element, forme.getMargin(), mirror);
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
         forme.setMachiningMode(normalizedFormeProperties.buildMachiningMode());

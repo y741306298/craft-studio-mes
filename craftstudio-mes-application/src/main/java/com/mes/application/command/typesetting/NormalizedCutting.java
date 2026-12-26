@@ -7,6 +7,7 @@ import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Glob
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningItem;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Margin;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -16,11 +17,13 @@ final class NormalizedCutting {
     private NormalizedCutting() {
     }
 
-    /** 每面沿扩边前的整张排版结果切一圈，拼版内部各段不单独切框。 */
-    static GlobalMachining withLayoutBorder(GlobalMachining configured, TypesettingElement element, Margin margin) {
-        BigDecimal left = margin.left();
+    /** 正面从左缘起切，反面沿印版右缘镜像，确保两面都保留 Mark。 */
+    static GlobalMachining withLayoutBorder(GlobalMachining configured, TypesettingElement element,
+                                           Margin margin, boolean mirror) {
+        BigDecimal width = BackFold.stockWidthMm(element.getWidth());
+        BigDecimal right = mirror ? margin.left().add(element.getWidth()).add(margin.right()) : width;
+        BigDecimal left = mirror ? right.subtract(width) : BigDecimal.ZERO;
         BigDecimal top = margin.top();
-        BigDecimal right = left.add(element.getWidth());
         BigDecimal bottom = top.add(element.getHeight());
         return withLines(configured, "SP3", List.of(
                 line(left, top, right, top),

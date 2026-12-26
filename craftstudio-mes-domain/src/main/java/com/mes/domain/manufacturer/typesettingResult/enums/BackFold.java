@@ -27,11 +27,16 @@ public enum BackFold {
         return usableLength(span).divide(BigDecimal.valueOf(layers), 0, RoundingMode.CEILING).intValueExact();
     }
 
+    /** 竖折和 SP3 外框使用相同的板材规格。 */
+    public static BigDecimal stockWidthMm(BigDecimal layoutWidth) {
+        return layoutWidth.compareTo(NARROW_BOARD_MM) <= 0 ? NARROW_BOARD_MM : WIDE_BOARD_MM;
+    }
+
     private BigDecimal usableLength(BigDecimal span) {
         int allowance = Math.max(0, layers - 2) * THICKNESS_MM;
         if (this == FOUR_VERTICAL && span != null && span.signum() > 0) {
             // 竖折时原图宽度仅用于选板，装箱和开背线均按整张板材计算。
-            span = span.compareTo(NARROW_BOARD_MM) <= 0 ? NARROW_BOARD_MM : WIDE_BOARD_MM;
+            span = stockWidthMm(span);
         }
         if (span == null || span.compareTo(BigDecimal.valueOf(allowance)) <= 0) {
             throw new IllegalArgumentException("原板尺寸不足以折叠：" + span + "，折法：" + this);

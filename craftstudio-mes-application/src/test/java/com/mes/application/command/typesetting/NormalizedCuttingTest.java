@@ -20,14 +20,15 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class NormalizedCuttingTest {
     @ParameterizedTest
-    @CsvSource({"15,33,1215", "33,15,1233"})
-    void cutsOriginalBoundsOnEitherSideEvenWhenFoldsAreSkipped(BigDecimal left, BigDecimal rightMargin,
-                                                               BigDecimal right) {
-        var board = board("a", "1200", "800");
-        var margin = new Margin(left, BigDecimal.ZERO, rightMargin, BigDecimal.ZERO);
+    @CsvSource({"1000,false,15,233,0,1020", "1200,false,15,33,0,1220",
+                "1000,true,233,15,228,1248", "1200,true,33,15,28,1248"})
+    void includesMarkOnBothSidesEvenWhenFoldsAreSkipped(String width, boolean mirror, BigDecimal leftMargin,
+                                                        BigDecimal rightMargin, BigDecimal left, BigDecimal right) {
+        var board = board("a", width, "800");
+        var margin = new Margin(leftMargin, BigDecimal.ZERO, rightMargin, BigDecimal.ZERO);
         var configured = new GlobalMachining();
-        var skipped = NormalizedBackSlot.full(configured, board, left, Set.of("a"), () -> fail());
-        var global = NormalizedCutting.withLayoutBorder(skipped, board.getElement(), margin);
+        var skipped = NormalizedBackSlot.full(configured, board, margin.left(), Set.of("a"), () -> fail());
+        var global = NormalizedCutting.withLayoutBorder(skipped, board.getElement(), margin, mirror);
         assertEquals(1, global.getItems().size());
         var item = global.getItems().getFirst();
         assertEquals("SP3", item.getKnife());
@@ -59,14 +60,14 @@ class NormalizedCuttingTest {
         existing.setKnife("configured");
         configured.setItems(List.of(existing));
         var folds = NormalizedBackSlot.ganged(configured, sections, List.of(a, b), margin.left(), Set.of("b"));
-        var result = NormalizedCutting.withLayoutBorder(folds, combined, margin);
+        var result = NormalizedCutting.withLayoutBorder(folds, combined, margin, false);
         assertEquals(List.of("configured", "SP12", "SP3"),
                 result.getItems().stream().map(GlobalMachiningItem::getKnife).toList());
         var lines = result.getItems().getLast().getParams().getFirst().getLines();
         assertEquals(4, lines.size());
-        assertLine(lines.get(1), new BigDecimal("975.625"), margin.top(),
-                new BigDecimal("975.625"), new BigDecimal("1402.753"));
-        assertEquals(result, NormalizedCutting.withLayoutBorder(folds, combined, margin));
+        assertLine(lines.get(1), new BigDecimal("1020"), margin.top(),
+                new BigDecimal("1020"), new BigDecimal("1402.753"));
+        assertEquals(result, NormalizedCutting.withLayoutBorder(folds, combined, margin, false));
         assertEquals(2, folds.getItems().size());
         assertEquals(List.of(existing), configured.getItems());
     }
