@@ -10,6 +10,8 @@ public enum BackFold {
 
     public static final int THICKNESS_MM = 5;
     private static final BigDecimal DEPTH = BigDecimal.valueOf(THICKNESS_MM);
+    private static final BigDecimal NARROW_BOARD_MM = BigDecimal.valueOf(1020);
+    private static final BigDecimal WIDE_BOARD_MM = BigDecimal.valueOf(1220);
     private final int layers;
 
     BackFold(int layers) {
@@ -27,6 +29,10 @@ public enum BackFold {
 
     private BigDecimal usableLength(BigDecimal span) {
         int allowance = Math.max(0, layers - 2) * THICKNESS_MM;
+        if (this == FOUR_VERTICAL && span != null && span.signum() > 0) {
+            // 竖折时原图宽度仅用于选板，装箱和开背线均按整张板材计算。
+            span = span.compareTo(NARROW_BOARD_MM) <= 0 ? NARROW_BOARD_MM : WIDE_BOARD_MM;
+        }
         if (span == null || span.compareTo(BigDecimal.valueOf(allowance)) <= 0) {
             throw new IllegalArgumentException("原板尺寸不足以折叠：" + span + "，折法：" + this);
         }

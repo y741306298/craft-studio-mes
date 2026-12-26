@@ -107,17 +107,17 @@ public final class BoardPacking {
     }
 
     private static BackFold fourFold(BigDecimal width, BigDecimal height, int length, int boxWidth) {
-        if (fitsFour(width, height, length, boxWidth)) {
+        if (fitsFour(BackFold.FOUR_VERTICAL, width, height, length, boxWidth)) {
             return BackFold.FOUR_VERTICAL;
         }
-        return fitsFour(height, width, length, boxWidth) ? BackFold.FOUR : null;
+        return fitsFour(BackFold.FOUR, height, width, length, boxWidth) ? BackFold.FOUR : null;
     }
 
-    private static boolean fitsFour(BigDecimal span, BigDecimal other, int length, int width) {
-        if (span.compareTo(BigDecimal.valueOf(2 * THICKNESS_MM)) <= 0) {
+    private static boolean fitsFour(BackFold fold, BigDecimal span, BigDecimal other, int length, int width) {
+        if (fold == BackFold.FOUR && span.compareTo(BigDecimal.valueOf(2 * THICKNESS_MM)) <= 0) {
             return false;
         }
-        int folded = BackFold.FOUR.foldedLengthMm(span);
+        int folded = fold.foldedLengthMm(span);
         return (folded <= length && other.compareTo(BigDecimal.valueOf(width)) <= 0)
                 || (folded <= width && other.compareTo(BigDecimal.valueOf(length)) <= 0);
     }

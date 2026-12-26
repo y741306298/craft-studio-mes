@@ -83,7 +83,6 @@ import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
-import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
@@ -4212,9 +4211,19 @@ public class AppTypesettingService {
                     mirror = typesettingResultService.add(newNormalizedMirror(result));
                 }
             }
-            submitNormalizedSide(result, null);
+            String pending = TypesettingResultStatus.PENDING_FORME.getCode();
+            if (!pending.equals(result.getStatus()) && (mirror == null || !pending.equals(mirror.getStatus()))) {
+                return;
+            }
+            // 同一印版正反面共用一次物流查询。混单拼版按来源订单决定是否下发 SP12。
+            List<String> orderIds = ganged ? result.getGangedSections().stream()
+                    .map(GangedFormeSection::orderId).filter(StringUtils::isNotBlank).distinct().toList()
+                    : List.of(result.getOrderId());
+            Set<String> withoutFolds = NormalizedBackSlot.ordersWithoutFolds(result.getManufacturerMetaId(),
+                    orderInfoService.findByOrderIds(orderIds));
+            submitNormalizedSide(result, null, withoutFolds);
             if (mirror != null) {
-                submitNormalizedSide(mirror, result.getMarks());
+                submitNormalizedSide(mirror, result.getMarks(), withoutFolds);
             }
         } finally {
             releaseOperationLocks(lockKeys, lockToken);
@@ -4247,7 +4256,8 @@ public class AppTypesettingService {
         return mirror;
     }
 
-    private void submitNormalizedSide(TypesettingResultInfo result, Map<String, String> frontMarks) {
+    private void submitNormalizedSide(TypesettingResultInfo result, Map<String, String> frontMarks,
+                                      Set<String> withoutFolds) {
         String recordId = result.getId();
         boolean ganged = !CollectionUtils.isEmpty(formeSections(result));
         if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
@@ -4257,7 +4267,7 @@ public class AppTypesettingService {
         String workflowId = currentConfirmationWorkflowId();
         beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
         try {
-            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result, frontMarks);
+            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result, frontMarks, withoutFolds);
             Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
             List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
             if (ganged) {
@@ -4287,7 +4297,7 @@ public class AppTypesettingService {
     }
 
     private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(
-            TypesettingResultInfo result, Map<String, String> frontMarks) {
+            TypesettingResultInfo result, Map<String, String> frontMarks, Set<String> withoutFolds) {
         TypesettingElement element = result.getElement();
         List<GangedFormeSection> sections = formeSections(result);
         boolean ganged = !CollectionUtils.isEmpty(sections);
@@ -4315,20 +4325,14 @@ public class AppTypesettingService {
                     .filter(Objects::nonNull)
                     .filter(cell -> !PrintSource.isMirror(result.getId(), null) || !Boolean.FALSE.equals(cell.getMirrorRequired()))
                     .toList();
-            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources, margin.left());
+            globalMachining = NormalizedBackSlot.ganged(globalMachining, sections, sources, margin.left(), withoutFolds);
         } else {
             knife = resolveFormeKnife(result);
             sourceCells = result.getTypesettingCells();
-            if (REMAINDER_BOARD.equals(result.getBoardType())) {
-                result.setBackFold(BoardPacking.remainderFold(result));
-            } else if (result.getBackFold() == null) {
-                // 旧的待制版记录没有保存折叠方案，按原排版批次恢复。
-                BigDecimal remainderHeight = typesettingResultService.findResults(manufacturerMetaId, result.getTypesettingId())
-                        .stream().filter(board -> REMAINDER_BOARD.equals(board.getBoardType()))
-                        .map(board -> board.getElement().getHeight()).max(BigDecimal::compareTo).orElse(null);
-                result.setBackFold(BackFold.forFullBoard(remainderHeight));
-            }
-            globalMachining = NormalizedBackSlot.full(globalMachining, result, margin.left());
+            globalMachining = NormalizedBackSlot.full(globalMachining, result, margin.left(), withoutFolds,
+                    () -> typesettingResultService.findResults(manufacturerMetaId, result.getTypesettingId()).stream()
+                            .filter(board -> REMAINDER_BOARD.equals(board.getBoardType()))
+                            .map(board -> board.getElement().getHeight()).max(BigDecimal::compareTo).orElse(null));
         }
         var pieces = machiningPieces(sourceCells);
         var machiningItems = buildSliceItems(pieces);

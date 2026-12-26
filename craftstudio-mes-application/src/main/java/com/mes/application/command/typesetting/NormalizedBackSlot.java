@@ -12,6 +12,8 @@ import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
+import com.mes.domain.order.orderInfo.entity.OrderInfo;
+import org.apache.commons.lang3.StringUtils;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -21,21 +23,53 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
+
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.REMAINDER_BOARD;
 
 /** SP12 折叠线使用印版坐标，SP10 反面开槽使用零件局部坐标。 */
 final class NormalizedBackSlot {
     private NormalizedBackSlot() {
     }
 
-    static GlobalMachining full(GlobalMachining configured, TypesettingResultInfo board, BigDecimal leftMm) {
+    static Set<String> ordersWithoutFolds(String manufacturerMetaId, Collection<OrderInfo> orders) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (OrderInfo order : orders) {
+            if (order.getLogisticsCarrierInfo() == null) {
+                continue;
+            }
+            String factory = order.getManufacturerInfo() == null ? order.getManufacturerId()
+                    : StringUtils.defaultIfBlank(order.getManufacturerInfo().getId(), order.getManufacturerId());
+            if (StringUtils.isNotBlank(factory) && !factory.equals(manufacturerMetaId)) {
+                continue;
+            }
+            String preset = order.getLogisticsCarrierInfo().getPresetType();
+            if ("CUSTOM".equalsIgnoreCase(preset) || "DOOR_2_DOOR".equalsIgnoreCase(preset)) {
+                ids.add(order.getOrderId());
+            }
+        }
+        return ids;
+    }
+
+    static GlobalMachining full(GlobalMachining configured, TypesettingResultInfo board, BigDecimal leftMm,
+                                Set<String> withoutFolds, Supplier<BigDecimal> legacyRemainderHeight) {
+        if (withoutFolds.contains(board.getOrderId())) {
+            return configured;
+        }
+        if (REMAINDER_BOARD.equals(board.getBoardType())) {
+            board.setBackFold(BoardPacking.remainderFold(board));
+        } else if (board.getBackFold() == null) {
+            // 仅历史满版需要回查原排版批次来恢复折法。
+            board.setBackFold(BackFold.forFullBoard(legacyRemainderHeight.get()));
+        }
         List<Line> lines = new ArrayList<>();
         addLines(lines, board, board.getBackFold(), leftMm, BigDecimal.ZERO);
         return withFolds(configured, lines);
     }
 
     static GlobalMachining ganged(GlobalMachining configured, List<GangedFormeSection> sections,
-                                  List<TypesettingResultInfo> sources, BigDecimal leftMm) {
+                                  List<TypesettingResultInfo> sources, BigDecimal leftMm, Set<String> withoutFolds) {
         Map<String, TypesettingResultInfo> byId = sources.stream()
                 .collect(Collectors.toMap(TypesettingResultInfo::getId, Function.identity()));
         List<Line> lines = new ArrayList<>();
@@ -43,6 +77,9 @@ final class NormalizedBackSlot {
             TypesettingResultInfo source = byId.get(section.sourceResultId());
             if (source == null || source.getElement() == null) {
                 throw new IllegalArgumentException("拼版缺少来源残版或原板尺寸：" + section.sourceResultId());
+            }
+            if (withoutFolds.contains(section.orderId())) {
+                continue;
             }
             addLines(lines, source, BoardPacking.remainderFold(source), leftMm, section.topMm());
         }
