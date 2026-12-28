@@ -678,7 +678,7 @@ public class AppOrderPreprocessingService {
     }
 
     private static final Set<String> COLOR_WHITE_COLOR_PROCESS_NAMES = Set.of(
-            "弱溶剂彩白彩正喷", "弱溶剂白彩正喷", "弱溶剂彩白正喷");
+            "弱溶剂彩白彩正喷", "弱溶剂白彩正喷", "弱溶剂彩白正喷", "高清户外彩白彩写真");
 
     static boolean hasColorWhiteColorProcess(OrderItem orderItem) {
         return orderItem != null && orderItem.getProcedureFlow() != null
