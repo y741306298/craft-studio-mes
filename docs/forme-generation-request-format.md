@@ -43,6 +43,8 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 
 `autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。满版、超时直接制版和拼版均按整张板切一个外框，跳过 SP12 时仍保留 SP3。
 
+正反面均发送 `forme.machiningMode.microJoint = false`。SP3 外框从上边开始顺时针切割，每条边在中点两侧各留 1.5 mm，形成一个 3 mm 的缺口。每边两段，合计 8 段。拼版按整张合拼图的高度计算左右两边的中点。外框高度不超过 3 mm 时无法保留两段有效切割线，制版会报错。
+
 框宽 W 与竖折板材规格一致，原排版宽度不超过 1020 mm 时取 1020 mm，超过时取 1220 mm。正面从 X=0 到 W，包含左侧 Mark。反面从 X=印版宽度−W 到印版右缘，包含右侧 Mark。印版宽度为左右边距与原排版宽度之和。上下边取 `margin.top` 和 `margin.top + element.height`。
 
 例如原排版为 1200 × 800 mm，印版宽 1248 mm，反面 X 范围为 28 到 1248 mm。正面切割项如下。
@@ -54,10 +56,14 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
   "params": [{
     "type": "LINES",
     "lines": [
-      {"start": {"x": 0, "y": 0}, "end": {"x": 1220, "y": 0}},
-      {"start": {"x": 1220, "y": 0}, "end": {"x": 1220, "y": 800}},
-      {"start": {"x": 1220, "y": 800}, "end": {"x": 0, "y": 800}},
-      {"start": {"x": 0, "y": 800}, "end": {"x": 0, "y": 0}}
+      {"start": {"x": 0, "y": 0}, "end": {"x": 608.5, "y": 0}},
+      {"start": {"x": 611.5, "y": 0}, "end": {"x": 1220, "y": 0}},
+      {"start": {"x": 1220, "y": 0}, "end": {"x": 1220, "y": 398.5}},
+      {"start": {"x": 1220, "y": 401.5}, "end": {"x": 1220, "y": 800}},
+      {"start": {"x": 1220, "y": 800}, "end": {"x": 611.5, "y": 800}},
+      {"start": {"x": 608.5, "y": 800}, "end": {"x": 0, "y": 800}},
+      {"start": {"x": 0, "y": 800}, "end": {"x": 0, "y": 401.5}},
+      {"start": {"x": 0, "y": 398.5}, "end": {"x": 0, "y": 0}}
     ]
   }]
 }

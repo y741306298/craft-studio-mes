@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class NormalizedCutting {
+    private static final BigDecimal BORDER_GAP_MM = BigDecimal.valueOf(3);
+
     private NormalizedCutting() {
     }
 
@@ -21,15 +23,27 @@ final class NormalizedCutting {
     static GlobalMachining withLayoutBorder(GlobalMachining configured, TypesettingElement element,
                                            Margin margin, boolean mirror) {
         BigDecimal width = BackFold.stockWidthMm(element.getWidth());
+        BigDecimal height = element.getHeight();
+        if (height.compareTo(BORDER_GAP_MM) <= 0) {
+            throw new IllegalArgumentException("SP3 外框高度必须大于 " + BORDER_GAP_MM + " mm");
+        }
         BigDecimal right = mirror ? margin.left().add(element.getWidth()).add(margin.right()) : width;
         BigDecimal left = mirror ? right.subtract(width) : BigDecimal.ZERO;
         BigDecimal top = margin.top();
-        BigDecimal bottom = top.add(element.getHeight());
+        BigDecimal bottom = top.add(height);
+
+        // 从每条边的两端各切相同长度，在整张印版的外框上居中留桥。
+        BigDecimal horizontal = width.subtract(BORDER_GAP_MM).divide(BigDecimal.TWO);
+        BigDecimal vertical = height.subtract(BORDER_GAP_MM).divide(BigDecimal.TWO);
         return withLines(configured, "SP3", List.of(
-                line(left, top, right, top),
-                line(right, top, right, bottom),
-                line(right, bottom, left, bottom),
-                line(left, bottom, left, top)));
+                line(left, top, left.add(horizontal), top),
+                line(right.subtract(horizontal), top, right, top),
+                line(right, top, right, top.add(vertical)),
+                line(right, bottom.subtract(vertical), right, bottom),
+                line(right, bottom, right.subtract(horizontal), bottom),
+                line(left.add(horizontal), bottom, left, bottom),
+                line(left, bottom, left, bottom.subtract(vertical)),
+                line(left, top.add(vertical), left, top)));
     }
 
     static Line line(BigDecimal x1, BigDecimal y1, BigDecimal x2, BigDecimal y2) {

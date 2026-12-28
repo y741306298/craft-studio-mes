@@ -20,7 +20,7 @@
 
 两种流程通过 `forme.margin` 定位原排版结果。正面在原图左侧、反面在原图右侧各留 15 mm 放置标签。原图宽度加标签不足 1248 mm 时，正面向右补足，反面向左补足。超宽不缩小。上下边距为 0。PLT 的 `forme.machiningMode.expand` 和 `translation` 均为零。
 
-每面按板材宽度生成一组 [SP3 边框切割线](forme-generation-request-format.md#原排版结果边框切割线)。拼版按整张合拼图切一圈，正面从左缘起切，反面从右缘镜像切割，两面均保留标签。物流类型只影响 SP12。
+每面均设置 `forme.machiningMode.microJoint = false`，按板材宽度生成一组 [SP3 边框切割线](forme-generation-request-format.md#原排版结果边框切割线)。外框每边正中留出 3 mm，共 8 段切割线。拼版只生成一个整张合拼图的外框，正面从左缘起切，反面从右缘镜像切割，两面均保留标签。物流类型只影响 SP12。
 
 正反面各自在二维码前显示本面实际的 PLT 文件名（如 `123.plt`），与二维码内容和 `outputs.plt.objectName.normal` 一致。拼版只在最上方一段显示，单张满版（`1/1`）保留无二维码、无文件名的标签。
 
