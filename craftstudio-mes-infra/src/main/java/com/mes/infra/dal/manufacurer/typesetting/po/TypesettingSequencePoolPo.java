@@ -15,6 +15,8 @@ public class TypesettingSequencePoolPo extends BasePO<TypesettingSequencePool> {
 
     private String manufacturerMetaId;
     private String usageType;
+    private Integer lastSequence;
+    // 旧版号池，首次原子取号后移除。
     private List<Integer> sequenceArray;
     private Integer parcelNumber;
 
@@ -26,6 +28,7 @@ public class TypesettingSequencePoolPo extends BasePO<TypesettingSequencePool> {
         pool.setUpdateTime(getUpdateTime());
         pool.setManufacturerMetaId(manufacturerMetaId);
         pool.setUsageType(usageType);
+        pool.setLastSequence(lastSequence);
         pool.setSequenceArray(sequenceArray);
         return pool;
     }
@@ -34,6 +37,7 @@ public class TypesettingSequencePoolPo extends BasePO<TypesettingSequencePool> {
     protected BasePO<TypesettingSequencePool> fromDO(TypesettingSequencePool _do) {
         this.manufacturerMetaId = _do.getManufacturerMetaId();
         this.usageType = _do.getUsageType();
+        this.lastSequence = _do.getLastSequence();
         this.sequenceArray = _do.getSequenceArray();
         return this;
     }

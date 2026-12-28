@@ -32,11 +32,18 @@ public class TypesettingRepositoryImp extends BaseRepositoryImp<TypesettingInfo,
         if (sourceIds == null || sourceIds.isEmpty()) {
             return List.of();
         }
+        return mongoTemplate.find(productionPieceSourceQuery(sourceIds), poClass()).stream()
+                .map(TypesettingPo::toDO).toList();
+    }
+
+    static Query productionPieceSourceQuery(Collection<String> sourceIds) {
         Criteria sourceCell = Criteria.where("sourceType").is("PRODUCTION_PIECE")
                 .and("sourceId").in(sourceIds);
         Query query = new SoftDeleteQuery(Criteria.where("typesettingCells").elemMatch(sourceCell));
-        query.fields().include("typesettingId").include("status").include("typesettingCells");
-        return mongoTemplate.find(query, poClass()).stream().map(TypesettingPo::toDO).toList();
+        // 保留所有来源行用于累加重复零件，跳过预览地址等与数量核对无关的字段。
+        query.fields().include("typesettingId").include("typesettingCells.sourceId")
+                .include("typesettingCells.sourceType").include("typesettingCells.quantity");
+        return query;
     }
 
     @Override

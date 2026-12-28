@@ -1595,13 +1595,7 @@ public class AppTypesettingService {
             }
         }
 
-        for (TypesettingInfo source : typesettingInfos) {
-            Integer quantity = source.getQuantity() == null ? 0 : source.getQuantity();
-            Integer leaveQuantity = source.getLeaveQuantity() == null ? 0 : source.getLeaveQuantity();
-            if (quantity > leaveQuantity) {
-                throw new IllegalArgumentException(source.getId() + "排版数量超出");
-            }
-        }
+        remainingPlateQuantities(typesettingInfos);
 
         if (sublimationLayoutValidationEnabled) {
             String sublimationResult = validateSublimationLayout(productionPieces, typesettingInfos, request.getLayoutMode());
@@ -1918,14 +1912,27 @@ public class AppTypesettingService {
         return LayoutConfirmResult.failed(reason);
     }
 
-    private void reserveToLayoutPlates(List<TypesettingInfo> layouts) {
+    // 算法保留每行数量，同一来源印版的剩余量累计校验、仅写回一次。
+    private Map<String, Integer> remainingPlateQuantities(List<TypesettingInfo> layouts) {
+        Map<String, Integer> remaining = new HashMap<>();
         for (TypesettingInfo info : layouts) {
             Integer quantity = info.getQuantity();
-            if (quantity == null || quantity <= 0) {
-                continue;
+            if (quantity == null || quantity <= 0) continue;
+            int available = remaining.getOrDefault(info.getId(), info.getLeaveQuantity() == null ? 0 : info.getLeaveQuantity());
+            if (quantity > available) {
+                throw new IllegalArgumentException(info.getId() + "排版数量超出");
             }
-            Integer leaveQuantity = info.getLeaveQuantity() == null ? 0 : info.getLeaveQuantity();
-            info.setLeaveQuantity(Math.max(leaveQuantity - quantity, 0));
+            remaining.put(info.getId(), available - quantity);
+        }
+        return remaining;
+    }
+
+    private void reserveToLayoutPlates(List<TypesettingInfo> layouts) {
+        Map<String, Integer> remaining = remainingPlateQuantities(layouts);
+        for (TypesettingInfo info : layouts) {
+            Integer quantity = remaining.remove(info.getId());
+            if (quantity == null) continue;
+            info.setLeaveQuantity(quantity);
             domainTypesettingService.updateTypesetting(info);
         }
     }
@@ -2965,7 +2972,13 @@ public class AppTypesettingService {
 
 
     private String generateTypesettingId(String manufacturerMetaId) {
-        int nextSeq = typesettingSequencePoolService.nextSequence(manufacturerMetaId, TypesettingSequenceUsageType.LAYOUT_ID);
+        long start = System.nanoTime();
+        int nextSeq;
+        try {
+            nextSeq = typesettingSequencePoolService.nextSequence(manufacturerMetaId, TypesettingSequenceUsageType.LAYOUT_ID);
+        } finally {
+            log.info("toLayout step=sequence manufacturerMetaId={} elapsedMs={}", manufacturerMetaId, elapsedMs(start));
+        }
         return "LAYOUT" + LocalDateTime.now().format(TYPESETTING_ID_TIME_FORMATTER) + nextSeq;
     }
 

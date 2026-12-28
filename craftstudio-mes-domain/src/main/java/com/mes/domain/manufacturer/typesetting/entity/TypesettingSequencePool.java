@@ -11,5 +11,7 @@ import java.util.List;
 public class TypesettingSequencePool extends BaseEntity {
     private String manufacturerMetaId;
     private String usageType;
+    private Integer lastSequence;
+    // 旧版号池，首次原子取号后移除。
     private List<Integer> sequenceArray;
 }

@@ -138,6 +138,12 @@ public class MongoIndexConfig {
     }
 
     private void ensureTypesettingIndexes() {
+        mongoTemplate.indexOps("typesetting_sequence_pool")
+                .ensureIndex(new Index()
+                        .on("manufacturerMetaId", Sort.Direction.ASC)
+                        .on("usageType", Sort.Direction.ASC)
+                        .unique().partial(PartialIndexFilter.of(Criteria.where("deleteAt").is(null)))
+                        .named("uk_typesetting_sequence_active"));
         // 两个集合都按同一 typesettingCells 元素的来源 ID 和类型核对历史占用。
         for (String collection : java.util.List.of("typesetting", "typesettingResult")) {
             mongoTemplate.indexOps(collection).ensureIndex(new Index()
