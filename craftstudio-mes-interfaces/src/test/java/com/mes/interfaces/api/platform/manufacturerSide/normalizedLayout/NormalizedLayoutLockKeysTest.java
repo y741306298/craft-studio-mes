@@ -1,8 +1,12 @@
 package com.mes.interfaces.api.platform.manufacturerSide.normalizedLayout;
 
+import com.mes.interfaces.api.handler.RequestValidator;
 import com.mongodb.ConnectionString;
 import com.mongodb.client.MongoDatabase;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.EnableAspectJAutoProxy;
 import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -11,6 +15,25 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class NormalizedLayoutLockKeysTest {
+    @EnableAspectJAutoProxy(proxyTargetClass = true)
+    static class AopConfig {
+    }
+
+    @Test
+    void startsWithRequestValidationAspectAndResolvesBothLockPrefixes() {
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.setEnvironment(new MockEnvironment().withProperty("mes.normalized-layout.lock-namespace", "test"));
+            context.registerBean(MongoDatabaseFactory.class, () -> factory("mes"));
+            context.register(AopConfig.class, RequestValidator.class, NormalizedLayoutLockKeys.class);
+            context.refresh();
+
+            var keys = context.getBean(NormalizedLayoutLockKeys.class);
+            assertThat(AopUtils.isCglibProxy(keys)).isTrue();
+            assertThat(keys.prefix("orders")).isEqualTo("mes:normalized-layout:test:orders:");
+            assertThat(keys.prefix("batch")).isEqualTo("mes:normalized-layout:test:batch:");
+        }
+    }
+
     @Test
     void separatesProfilesDatabasesAndServersByDefault() {
         var test = new MockEnvironment();

@@ -14,11 +14,11 @@ import java.util.stream.Collectors;
 
 /** 共享 Redis 时，只有处理同一环境、同一业务库的实例才竞争同一时段。 */
 @Component
-final class NormalizedLayoutLockKeys {
+public class NormalizedLayoutLockKeys {
     private final String prefix;
 
-    NormalizedLayoutLockKeys(Environment environment, MongoDatabaseFactory mongo,
-                             @Nullable MongoConnectionDetails connection) {
+    public NormalizedLayoutLockKeys(Environment environment, MongoDatabaseFactory mongo,
+                                    @Nullable MongoConnectionDetails connection) {
         String namespace = environment.getProperty("mes.normalized-layout.lock-namespace", "").strip();
         if (namespace.isEmpty()) {
             String[] active = environment.getActiveProfiles();
@@ -33,7 +33,7 @@ final class NormalizedLayoutLockKeys {
         prefix = "mes:normalized-layout:" + namespace + ":";
     }
 
-    String prefix(String task) {
+    public String prefix(String task) {
         return prefix + task + ":";
     }
 }
