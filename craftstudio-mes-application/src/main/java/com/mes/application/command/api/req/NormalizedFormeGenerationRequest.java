@@ -55,7 +55,7 @@ public class NormalizedFormeGenerationRequest {
         private BigDecimal rotation = BigDecimal.ZERO;
         private Flip flip = new Flip();
         public boolean isMicroJoint() {
-            return true;
+            return false;
         }
     }
 
