@@ -14,8 +14,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.data.mongodb.MongoDatabaseFactory;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -23,6 +25,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -49,16 +52,22 @@ class NormalizedLayoutBatchTest {
     private final ValueOperations<String, Object> values = mock(ValueOperations.class);
     private NormalizedLayoutBatch batch;
 
-    @SuppressWarnings("unchecked")
     private void startBatch(long timeoutMs) {
         logs.list = new CopyOnWriteArrayList<>();
         logs.start();
         logger.addAppender(logs);
+        beans.addBean("compbus", compbus);
+        batch = newBatch("test", timeoutMs);
+    }
+
+    @SuppressWarnings("unchecked")
+    private NormalizedLayoutBatch newBatch(String namespace, long timeoutMs) {
         RedisTemplate<String, Object> redis = mock(RedisTemplate.class);
         when(redis.opsForValue()).thenReturn(values);
-        beans.addBean("compbus", compbus);
-        batch = new NormalizedLayoutBatch(layouts, results, ganging,
-                beans.getBeanProvider(CompbusGangingService.class), redis, timeoutMs);
+        var env = new MockEnvironment().withProperty("mes.normalized-layout.lock-namespace", namespace);
+        var keys = new NormalizedLayoutLockKeys(env, mock(MongoDatabaseFactory.class), null);
+        return new NormalizedLayoutBatch(layouts, results, ganging,
+                beans.getBeanProvider(CompbusGangingService.class), redis, keys, timeoutMs);
     }
 
     @AfterEach
@@ -84,7 +93,7 @@ class NormalizedLayoutBatchTest {
         assertEquals("0 * * * * *", scheduled.cron());
         startBatch(600_000);
         Date end = new Date(1_200_000);
-        for (String key : List.of("mes:normalized-layout:batch:20", "mes:normalized-layout:orders:2")) {
+        for (String key : List.of("mes:normalized-layout:test:batch:20", "mes:normalized-layout:test:orders:2")) {
             when(values.setIfAbsent(key, "1", Duration.ofMinutes(20))).thenReturn(true, false);
         }
         when(results.findPendingRemainderManufacturers()).thenReturn(List.of("first", "second"));
@@ -104,6 +113,31 @@ class NormalizedLayoutBatchTest {
     }
 
     @Test
+    void sharedRedisRunsBothTasksOncePerEnvironmentAndSlot() {
+        startBatch(600_000);
+        var replica = newBatch("test", 600_000);
+        var local = newBatch("local", 600_000);
+        var taken = ConcurrentHashMap.<String>newKeySet();
+        when(values.setIfAbsent(anyString(), eq("1"), eq(Duration.ofMinutes(20))))
+                .thenAnswer(call -> taken.add(call.getArgument(0)));
+        try {
+            Date cutoff = new Date(1_200_000);
+            batch.runBatch(cutoff);
+            replica.runBatch(cutoff);
+            local.runBatch(cutoff);
+            waitForRuns(6);
+            assertThat(taken).containsExactlyInAnyOrder(
+                    "mes:normalized-layout:test:batch:20", "mes:normalized-layout:test:orders:2",
+                    "mes:normalized-layout:local:batch:20", "mes:normalized-layout:local:orders:2");
+            verify(results, times(2)).findPendingRemainderManufacturers();
+            verify(layouts, times(2)).submitReadyOrders(null);
+        } finally {
+            replica.shutdown();
+            local.shutdown();
+        }
+    }
+
+    @Test
     void consecutiveMinutesRunGangingButOnlyOneOrderScan() throws Exception {
         startBatch(600_000);
         when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
@@ -111,7 +145,7 @@ class NormalizedLayoutBatchTest {
         waitForRuns(2);
         batch.runBatch(new Date(60_000));
         waitForRuns(3);
-        verify(values).setIfAbsent("mes:normalized-layout:batch:1", "1", Duration.ofMinutes(20));
+        verify(values).setIfAbsent("mes:normalized-layout:test:batch:1", "1", Duration.ofMinutes(20));
         verify(results, times(2)).findPendingRemainderManufacturers();
         verify(layouts).submitReadyOrders(null);
     }
@@ -163,7 +197,7 @@ class NormalizedLayoutBatchTest {
         waitForRuns(2);
         verify(layouts, times(2)).submitReadyOrders(null);
         verify(ganging).gangUpBatch(eq("factory"), any(), eq(compbus));
-        verify(values, never()).setIfAbsent(eq("mes:normalized-layout:batch:10"), any(), any(Duration.class));
+        verify(values, never()).setIfAbsent(eq("mes:normalized-layout:test:batch:10"), any(), any(Duration.class));
         assertThat(messages("跳过残版拼版，上一轮仍在运行")).hasSize(1);
         release.countDown();
         waitForRuns(3);
@@ -177,7 +211,7 @@ class NormalizedLayoutBatchTest {
     void redisFailureDoesNotBlockOtherJobOrNextSlot() {
         startBatch(600_000);
         when(values.setIfAbsent(anyString(), eq("1"), any(Duration.class))).thenReturn(true);
-        when(values.setIfAbsent("mes:normalized-layout:batch:0", "1", Duration.ofMinutes(20)))
+        when(values.setIfAbsent("mes:normalized-layout:test:batch:0", "1", Duration.ofMinutes(20)))
                 .thenThrow(new IllegalStateException("redis unavailable"));
         batch.runBatch(new Date(0));
         waitForRuns(2);
@@ -186,7 +220,7 @@ class NormalizedLayoutBatchTest {
         verify(layouts, times(2)).submitReadyOrders(null);
         verify(results).findPendingRemainderManufacturers();
         assertThat(messages("批处理异常")).singleElement().asString()
-                .contains("stage=获取 Redis 时段锁", "mes:normalized-layout:batch:0");
+                .contains("stage=获取 Redis 时段锁", "mes:normalized-layout:test:batch:0");
         assertThat(messages("未找到有待拼残版的工厂")).hasSize(1);
     }
 

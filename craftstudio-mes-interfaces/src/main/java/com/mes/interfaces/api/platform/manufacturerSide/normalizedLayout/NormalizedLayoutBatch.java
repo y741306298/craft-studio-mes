@@ -37,13 +37,12 @@ public class NormalizedLayoutBatch {
     private final long timeoutMs;
     private final ScheduledThreadPoolExecutor watchdog = new ScheduledThreadPoolExecutor(1,
             Thread.ofPlatform().name("normalized-layout-watchdog").factory());
-    private final Job orders = new Job("订单补扫", "normalized-order-scan", "mes:normalized-layout:orders:");
-    // 残版沿用原时段锁，避免新旧版本同时拼版。
-    private final Job remainders = new Job("残版拼版", "normalized-layout-batch", "mes:normalized-layout:batch:");
+    private final Job orders;
+    private final Job remainders;
 
     public NormalizedLayoutBatch(NormalizedLayoutService layouts, TypesettingResultService results,
                                  RemainderBoardGangingService ganging, ObjectProvider<CompbusGangingService> compbus,
-                                 RedisTemplate<String, Object> redis,
+                                 RedisTemplate<String, Object> redis, NormalizedLayoutLockKeys lockKeys,
                                  @Value("${mes.normalized-layout.batch-timeout-ms:600000}") long timeoutMs) {
         if (timeoutMs <= 0) {
             throw new IllegalArgumentException("mes.normalized-layout.batch-timeout-ms 必须大于 0");
@@ -54,6 +53,8 @@ public class NormalizedLayoutBatch {
         this.compbus = compbus;
         this.redis = redis;
         this.timeoutMs = timeoutMs;
+        this.orders = new Job("订单补扫", "normalized-order-scan", lockKeys.prefix("orders"));
+        this.remainders = new Job("残版拼版", "normalized-layout-batch", lockKeys.prefix("batch"));
         watchdog.setRemoveOnCancelPolicy(true);
     }
 
