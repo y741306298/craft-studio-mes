@@ -688,7 +688,7 @@ public class OrderInfoService {
             return new ArrayList<>();
         }
 
-        // 先添加订单主表；如果订单已存在但缺少新增的渠道信息，则补齐渠道信息。
+        // 先添加订单主表；已有订单同步份数并补齐渠道信息。
         saveOrPatchOrderInfo(orderInfo);
 
         // 批量添加订单项，并获取带有ID的结果
@@ -725,8 +725,16 @@ public class OrderInfoService {
             orderInfoRepository.add(orderInfo);
             return;
         }
+        boolean changed = false;
+        if (orderInfo.getCount() != null && !orderInfo.getCount().equals(existingOrder.getCount())) {
+            existingOrder.setCount(orderInfo.getCount());
+            changed = true;
+        }
         if (existingOrder.getChannel() == null && orderInfo.getChannel() != null) {
             existingOrder.setChannel(orderInfo.getChannel());
+            changed = true;
+        }
+        if (changed) {
             orderInfoRepository.update(existingOrder);
         }
     }

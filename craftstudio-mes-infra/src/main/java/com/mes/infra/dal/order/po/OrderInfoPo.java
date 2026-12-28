@@ -31,6 +31,8 @@ public class OrderInfoPo extends BasePO<OrderInfo> {
     private Long orgId;
     private Long userId;
     private String externalOrderId;
+    /** 订单份数 */
+    private Integer count;
     private String paymentState;
     private OrderChannelInfo channel;
     private LogisticsCarrierInfo logisticsCarrierInfo;
@@ -58,6 +60,7 @@ public class OrderInfoPo extends BasePO<OrderInfo> {
         orderInfo.setOrgId(this.orgId);
         orderInfo.setUserId(this.userId);
         orderInfo.setExternalOrderId(this.externalOrderId);
+        orderInfo.setCount(this.count);
         orderInfo.setPaymentState(this.paymentState);
         orderInfo.setChannel(this.channel);
         orderInfo.setLogisticsCarrierInfo(this.logisticsCarrierInfo);
@@ -86,6 +89,7 @@ public class OrderInfoPo extends BasePO<OrderInfo> {
         this.orgId = _do.getOrgId();
         this.userId = _do.getUserId();
         this.externalOrderId = _do.getExternalOrderId();
+        this.count = _do.getCount();
         this.paymentState = _do.getPaymentState();
         this.channel = _do.getChannel();
         this.logisticsCarrierInfo = _do.getLogisticsCarrierInfo();

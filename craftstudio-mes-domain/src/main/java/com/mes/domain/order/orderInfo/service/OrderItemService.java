@@ -5,6 +5,7 @@ import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.productionPieceGenerationTask.service.ProductionPieceGenerationTaskService;
 import com.mes.domain.order.orderInfo.repository.OrderItemRepository;
+import com.mes.domain.order.orderInfo.repository.OrderInfoRepository;
 import com.piliofpala.craftstudio.shared.domain.base.exception.BusinessNotAllowException;
 import io.micrometer.common.util.StringUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,6 +22,8 @@ public class OrderItemService {
 
     @Autowired
     private OrderItemRepository orderItemRepository;
+    @Autowired
+    private OrderInfoRepository orderInfoRepository;
     @Autowired
     private ProductionPieceGenerationTaskService generationTasks;
     @Autowired
@@ -183,6 +186,11 @@ public class OrderItemService {
      * @return 添加后的实体
      */
     public OrderItem addOrderItem(OrderItem orderItem) {
+        return addOrderItem(orderItem, null);
+    }
+
+    /** orderCount 为整单份数，未提供时保留主表原值。 */
+    public OrderItem addOrderItem(OrderItem orderItem, Integer orderCount) {
         if (orderItem == null) {
             throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "订单项不能为空");
         }
@@ -198,6 +206,9 @@ public class OrderItemService {
         }
 
         OrderItem saved = orderItemRepository.add(orderItem);
+        if (orderCount != null) {
+            orderInfoRepository.updateCount(saved.getOrderId(), saved.getManufacturerId(), orderCount);
+        }
         if (saved.hasFlatbedIndoorPhotoProcess()) {
             generationTasks.createForItems(saved.getOrderId(), List.of(saved));
         }

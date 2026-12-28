@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.JSON;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlowNode;
 import com.mes.domain.order.enums.OrderStatus;
+import com.mes.domain.order.orderInfo.entity.OrderInfo;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import com.mes.domain.order.orderInfo.service.OrderPreprocessingService;
@@ -48,6 +49,25 @@ class ProductionPieceGenerationTaskRepositoryTest {
     void stop() {
         client.close();
         server.shutdownNow();
+    }
+
+    @Test
+    void addOrderItemSavesOrderCountAndPreservesItWhenOmitted() {
+        var orders = new OrderInfoRepositoryImp();
+        ReflectionTestUtils.setField(orders, "mongoTemplate", ReflectionTestUtils.getField(items, "mongoTemplate"));
+        var order = new OrderInfo();
+        order.setOrderId("o");
+        order.setManufacturerId("factory");
+        order.setCount(2);
+        orders.add(order);
+        assertEquals(2, orders.findByOrderIds(List.of("o")).getFirst().getCount());
+
+        var orderItems = new OrderItemService();
+        ReflectionTestUtils.setField(orderItems, "orderItemRepository", items);
+        ReflectionTestUtils.setField(orderItems, "orderInfoRepository", orders);
+        orderItems.addOrderItem(item("a", "覆膜"), 5);
+        orderItems.addOrderItem(item("b", "覆膜"));
+        assertEquals(5, orders.findByOrderIds(List.of("o")).getFirst().getCount());
     }
 
     @ParameterizedTest

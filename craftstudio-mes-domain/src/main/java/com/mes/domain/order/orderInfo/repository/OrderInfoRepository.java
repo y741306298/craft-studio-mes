@@ -11,6 +11,8 @@ import java.util.List;
 
 public interface OrderInfoRepository extends BaseRepository<OrderInfo> {
 
+    void updateCount(String orderId, String manufacturerId, int count);
+
     List<OrderInfo> findByOrderIds(Collection<String> orderIds);
 
     List<OrderInfo> findByAddressesAndStatuses(Collection<Address> addresses, Collection<OrderStatus> statuses);

@@ -12,6 +12,8 @@ import lombok.Data;
 public class OrderInfoResponse {
     private String id;
     private String orderId;
+    /** 订单份数 */
+    private Integer count;
     private OrderCustomer customer;
     private String deliveryWay;
     private String deliveryAddress;
@@ -22,6 +24,7 @@ public class OrderInfoResponse {
         OrderInfoResponse response = new OrderInfoResponse();
         response.setId(orderInfo.getId());
         response.setOrderId(orderInfo.getOrderId());
+        response.setCount(orderInfo.getCount());
         response.setCustomer(orderInfo.getCustomer());
         response.setDeliveryAddress(orderInfo.getDeliveryAddress());
         response.setStatus(orderInfo.getStatus() != null ? orderInfo.getStatus().getCode() : null);

@@ -31,6 +31,13 @@ public class OrderInfoRepositoryImp extends BaseRepositoryImp<OrderInfo, OrderIn
     }
 
     @Override
+    public void updateCount(String orderId, String manufacturerId, int count) {
+        Criteria criteria = Criteria.where("orderId").is(orderId).and("deleteAt").is(null)
+                .and("manufacturerId").is(manufacturerId);
+        mongoTemplate.updateFirst(new Query(criteria), Update.update("count", count), poClass());
+    }
+
+    @Override
     public List<OrderInfo> findByOrderIds(Collection<String> orderIds) {
         long start = System.nanoTime();
         List<OrderInfoPo> pos = mongoTemplate.find(

@@ -35,6 +35,8 @@ public class OrderInfo extends BaseEntity {
     private Long orgId;
     private Long userId;
     private String externalOrderId;
+    /** 订单份数 */
+    private Integer count;
     private String paymentState;
     private OrderChannelInfo channel;
     private LogisticsCarrierInfo logisticsCarrierInfo;
