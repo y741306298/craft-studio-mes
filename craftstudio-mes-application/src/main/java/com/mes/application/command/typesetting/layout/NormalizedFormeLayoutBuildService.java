@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,7 +63,9 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                 labelText(resultInfo.getParcelNumber(), resultInfo.getOrderId(), resultInfo.getTemplateCode(),
                         boxLabel(parcel, position, resultInfo.getManufacturerMetaId(), new HashMap<>())),
                 context.getNestedHeight(), BigDecimal.ZERO, normalPlt,
-                redoResolver.hasRedoProductionPiece(resultInfo));
+                redoResolver.hasRedoProductionPiece(resultInfo), "elementF",
+                resultInfo.getElement() != null && StringUtils.isNotBlank(resultInfo.getElement().getNestedMirrorSvg())
+                        ? context.getNestedHeight() : null);
         return buildLayout(context, normalPlt, reversePlt, List.of(mark));
     }
 
@@ -82,6 +85,13 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         Map<String, Integer> positions = multiple.isEmpty() ? Map.of() : results.parcelBoardPositions(manufacturerId,
                 multiple.stream().map(GangedFormeSection::orderId).distinct().toList(),
                 multiple.stream().map(GangedFormeSection::parcelNumber).distinct().toList());
+        var info = (TypesettingResultInfo) context.getTypesettingInfo();
+        Map<String, BigDecimal> mirrorHeights = new HashMap<>();
+        if (info.getMirrorSections() != null) {
+            for (var section : info.getMirrorSections()) {
+                mirrorHeights.put(section.sourceResultId(), section.heightMm());
+            }
+        }
         List<FormeGenerationRequest.Mark> marks = sections.stream()
                 .map(section -> {
                     var parcel = section.boardParcel();
@@ -92,22 +102,23 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                     String text = labelText(section.parcelNumber(), section.orderId(), section.templateCode(),
                             boxLabel(parcel, position, manufacturerId, names));
                     return renderLabel(context, text, section.heightMm(), section.topMm(), section == top ? normalPlt : null,
-                            redoIds.contains(section.sourceResultId()));
+                            redoIds.contains(section.sourceResultId()), "ganging:" + section.sourceResultId(),
+                            mirrorHeights.get(section.sourceResultId()));
                 })
                 .toList();
         return buildLayout(context, normalPlt, reversePlt, marks);
     }
 
-    /** 反面只调整位置和尺寸。单面占位没有标签，不能按分段下标匹配。 */
+    /** 按来源放置预先生成的反面标签。单面占位没有标签，不能按分段下标匹配。 */
     public FormeLayoutBuildResult buildMirror(FormeBuildContext context, List<GangedFormeSection> sections,
                                                Map<String, String> frontMarks) {
         List<FormeGenerationRequest.Mark> marks;
         if (sections == null || sections.isEmpty()) {
-            marks = List.of(placeLabel(context, frontMarks == null ? null : frontMarks.get("elementF"),
+            marks = List.of(placeLabel(context, frontMarks == null ? null : frontMarks.get("mirror:elementF"),
                     context.getNestedHeight(), BigDecimal.ZERO));
         } else {
             marks = sections.stream().map(section -> placeLabel(context,
-                    frontMarks == null ? null : frontMarks.get("ganging:" + section.sourceResultId()),
+                    frontMarks == null ? null : frontMarks.get("mirror:ganging:" + section.sourceResultId()),
                     section.heightMm(), section.topMm())).toList();
         }
         return buildLayout(context, context.getPlateNameSupplier().get(), context.getPlateNameBBSupplier().get(), marks);
@@ -142,15 +153,30 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
     }
 
     private FormeGenerationRequest.Mark renderLabel(FormeBuildContext context, String text, BigDecimal height,
-                                                     BigDecimal topMm, String pltName, boolean redo) {
+                                                     BigDecimal topMm, String pltName, boolean redo,
+                                                     String key, BigDecimal mirrorHeight) {
         var resultInfo = context.getTypesettingInfo();
-        BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
         // 文件名、二维码和本面输出共用同一个 PLT 号。
         String qrData = null;
         if (pltName != null) {
             text += "  " + pltName;
             qrData = context.getQrDataUriGenerator().apply(pltName);
         }
+        String front = renderImage(context, text, height, qrData, redo);
+        // 与正面一起保存，单独重试反面时仍使用原正面的 PLT 号和二维码。
+        if (mirrorHeight != null) {
+            if (!(resultInfo.getMarks() instanceof LinkedHashMap<?, ?>)) {
+                resultInfo.setMarks(resultInfo.getMarks() == null
+                        ? new LinkedHashMap<>() : new LinkedHashMap<>(resultInfo.getMarks()));
+            }
+            resultInfo.getMarks().put("mirror:" + key, renderImage(context, text + "  反面", mirrorHeight, qrData, redo));
+        }
+        return placeLabel(context, front, height, topMm);
+    }
+
+    private String renderImage(FormeBuildContext context, String text, BigDecimal height, String qrData, boolean redo) {
+        var resultInfo = context.getTypesettingInfo();
+        BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
         // 圆码渲染器先把每段文字倒转。整条翻转后文字恢复横向，二维码位于文字之后。
         RemoteImage horizontal = RemoteGraphics.png("CIRCLE_TAG", RemoteGraphics.params(
                 "businessId", context.getBusinessId(), "manufacturerMetaId", resultInfo.getManufacturerMetaId(),
@@ -159,13 +185,13 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
                 "stripWidth", height, "tagContentMaxWidth", height, "stripHeight", labelWidth,
                 "rotate180", true, "hasRedoProductionPiece", redo));
 
-        return placeLabel(context, RemoteGraphics.transform(horizontal, -90, 0).url(), height, topMm);
+        return RemoteGraphics.transform(horizontal, -90, 0).url();
     }
 
     private FormeGenerationRequest.Mark placeLabel(FormeBuildContext context, String image, BigDecimal height,
                                                     BigDecimal topMm) {
         if (StringUtils.isBlank(image)) {
-            throw new IllegalStateException("缺少正面印版标签，无法放置标记：" + context.getBusinessId());
+            throw new IllegalStateException("缺少反面印版标签，无法放置标记：" + context.getBusinessId());
         }
         var resultInfo = context.getTypesettingInfo();
         BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
