@@ -22,6 +22,30 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 
 class NormalizedCuttingTest {
+    @ParameterizedTest
+    @CsvSource({"false,15,33,0,1220,608.5,611.5", "true,33,15,28,1248,636.5,639.5"})
+    void quantityCutsOnlyThreeInternalSeamsForFourBoards(boolean mirror, BigDecimal leftMargin,
+            BigDecimal rightMargin, BigDecimal left, BigDecimal right, BigDecimal gapLeft, BigDecimal gapRight) {
+        var element = board("combined", "1200", "1800").getElement();
+        var source = board("source", "1200", "445");
+        var sections = List.of(section(source, "0"), section(source, "450"),
+                section(source, "900"), section(source, "1350"));
+        var margin = new Margin(leftMargin, new BigDecimal("2.5"), rightMargin, BigDecimal.ZERO);
+        var configured = new GlobalMachining();
+        var result = NormalizedCutting.withSectionSeparators(configured, element, margin, mirror, sections);
+        var item = result.getItems().getFirst();
+        assertEquals("SP3", item.getKnife());
+        var lines = item.getParams().getFirst().getLines();
+        assertEquals(6, lines.size());
+        for (int i = 1; i <= 3; i++) {
+            var y = margin.top().add(BigDecimal.valueOf(450L * i));
+            assertLine(lines.get(2 * i - 2), right, y, gapRight, y);
+            assertLine(lines.get(2 * i - 1), gapLeft, y, left, y);
+        }
+        assertSame(configured, NormalizedCutting.withSectionSeparators(configured, element, margin,
+                mirror, List.of(sections.getFirst())));
+    }
+
     @Test
     void explicitlyDisablesAutomaticMicroJoints() {
         var mode = JsonMapper.builder().build().valueToTree(new MachiningMode());

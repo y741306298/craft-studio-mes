@@ -37,6 +37,12 @@ curl -X POST -H "Authorization: Bearer ${TOKEN}" \
 }
 ```
 
+## 子版间切割线
+
+按量拼版的 SP3 只切相邻子版的公共横边，整板四周不加外框。每条公共边正中留 3 mm 连接点，子版之间不增加间距。单张子版没有公共边，因此不追加 SP3。
+
+以上例的 4 张子版为例，距画布顶部 450、900、1350 mm 各切一条横线。每条横线分两段走刀，共 6 段。正反面使用相同的分界高度，板宽与反面镜像规则见[制版请求格式](forme-generation-request-format.md)。
+
 ## 数量与打印任务
 
 - 每版放 4 张相同子版。每面只生成一条印版，`quantity` 和初始 `leaveQuantity` 均为 301。最后一版多出的 3 个位置不计入工件划转和打印完成数量。总数量不足一版时印 1 版。
@@ -51,7 +57,6 @@ db.typesetting_print_task.find(
 ```
 
 ## 查询与失败处理
-
 
 返回 `graphicsTaskId` 表示任务已入队。使用[图形工作流查询与重试接口](imgutil-async-api.md)跟踪提交状态，制版回调后用 `POST /api/manufacturerSide/printingPlate/list` 按订单或组号核对印版、数量和打印状态。工作流提交成功与算法回调完成是两个阶段。
 

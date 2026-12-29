@@ -4540,8 +4540,9 @@ public class AppTypesettingService {
         forme.setMargin(context.getNormalizedMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
-        globalMachining = NormalizedCutting.withLayoutBorder(
-                globalMachining, element, forme.getMargin(), mirror, borderSections);
+        globalMachining = CollectionUtils.isEmpty(result.getQuantityGroupPlateIds())
+                ? NormalizedCutting.withLayoutBorder(globalMachining, element, forme.getMargin(), mirror, borderSections)
+                : NormalizedCutting.withSectionSeparators(globalMachining, element, forme.getMargin(), mirror, borderSections);
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
         forme.setMachiningMode(normalizedFormeProperties.buildMachiningMode());

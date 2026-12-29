@@ -175,6 +175,12 @@ class QuantityGangingTest {
         assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
         if (mirror) assertEquals(sheet.getMarks(), rows.get(sheetId + "-Mirror").getMarks());
         assertEquals(total, sheet.getRequestedCopies());
+        for (var request : requests.getAllValues()) {
+            var cuts = request.getForme().getMachiningManifest().globalMachining().getItems().stream()
+                    .filter(item -> "SP3".equals(item.getKnife())).toList();
+            assertEquals(1, cuts.size());
+            assertEquals(10, cuts.getFirst().getParams().getFirst().getLines().size());
+        }
         for (String plateId : ids.reversed()) {
             var response = new FormeGenerationResponse();
             response.setId(plateId + "#job");

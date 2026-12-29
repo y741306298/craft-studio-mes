@@ -23,6 +23,21 @@ final class NormalizedCutting {
     /** 正面从左缘起切，反面沿印版右缘镜像，确保两面都保留 Mark。 */
     static GlobalMachining withLayoutBorder(GlobalMachining configured, TypesettingElement element,
                                            Margin margin, boolean mirror, List<GangedFormeSection> sections) {
+        return layoutCuts(configured, element, margin, mirror, sections, false);
+    }
+
+    /** 按量拼版只切相邻子版的公共边，不切整板外周。 */
+    static GlobalMachining withSectionSeparators(GlobalMachining configured, TypesettingElement element,
+                                                Margin margin, boolean mirror, List<GangedFormeSection> sections) {
+        if (sections.size() < 2) {
+            return configured;
+        }
+        return layoutCuts(configured, element, margin, mirror, sections, true);
+    }
+
+    private static GlobalMachining layoutCuts(GlobalMachining configured, TypesettingElement element,
+                                              Margin margin, boolean mirror, List<GangedFormeSection> sections,
+                                              boolean separatorsOnly) {
         BigDecimal width = BackFold.stockWidthMm(element.getWidth());
         BigDecimal right = mirror ? margin.left().add(element.getWidth()).add(margin.right()) : width;
         BigDecimal left = mirror ? right.subtract(width) : BigDecimal.ZERO;
@@ -30,6 +45,15 @@ final class NormalizedCutting {
         BigDecimal horizontal = width.subtract(BORDER_GAP_MM).divide(BigDecimal.TWO);
         BigDecimal gapLeft = left.add(horizontal);
         BigDecimal gapRight = right.subtract(horizontal);
+
+        if (separatorsOnly) {
+            List<Line> cuts = new ArrayList<>(2 * (sections.size() - 1));
+            for (int i = 1; i < sections.size(); i++) {
+                BigDecimal seam = margin.top().add(sections.get(i).topMm());
+                addHorizontalCut(cuts, seam, left, right, gapLeft, gapRight);
+            }
+            return withLines(configured, "SP3", cuts);
+        }
 
         // 整版只画一次顶边。此后每段的底边同时是下一段的顶边，公共边只走刀一次。
         int count = Math.max(1, sections.size());
@@ -49,13 +73,18 @@ final class NormalizedCutting {
             BigDecimal gapBottom = bottom.subtract(vertical);
             lines.add(line(right, top, right, gapTop));
             lines.add(line(right, gapBottom, right, bottom));
-            lines.add(line(right, bottom, gapRight, bottom));
-            lines.add(line(gapLeft, bottom, left, bottom));
+            addHorizontalCut(lines, bottom, left, right, gapLeft, gapRight);
             lines.add(line(left, bottom, left, gapBottom));
             lines.add(line(left, gapTop, left, top));
             top = bottom;
         }
         return withLines(configured, "SP3", lines);
+    }
+
+    private static void addHorizontalCut(List<Line> lines, BigDecimal y, BigDecimal left, BigDecimal right,
+                                         BigDecimal gapLeft, BigDecimal gapRight) {
+        lines.add(line(right, y, gapRight, y));
+        lines.add(line(gapLeft, y, left, y));
     }
 
     static Line line(BigDecimal x1, BigDecimal y1, BigDecimal x2, BigDecimal y2) {
