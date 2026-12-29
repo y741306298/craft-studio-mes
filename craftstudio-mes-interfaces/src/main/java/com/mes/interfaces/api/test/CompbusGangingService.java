@@ -20,6 +20,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeUnit;
@@ -103,7 +104,13 @@ public class CompbusGangingService {
         Path processLog = workDir.resolve("compbus.log");
         List<Path> inputs = new ArrayList<>(sources.size());
         try {
+            // 同一原图可在一张版上出现多次，Compbus 按输入顺序逐段解析。
+            var downloaded = new HashMap<URI, Path>();
             for (SvgSource source : sources) {
+                if (downloaded.containsKey(source.url())) {
+                    inputs.add(downloaded.get(source.url()));
+                    continue;
+                }
                 boolean blank = source.placeholder() != null;
                 Path input = workDir.resolve((blank ? "blank-" : "input-") + inputs.size() + ".svg");
                 inputs.add(input);
@@ -111,6 +118,7 @@ public class CompbusGangingService {
                     Files.writeString(input, source.placeholder());
                 } else {
                     downloadSvg(source.url(), input, source.field());
+                    downloaded.put(source.url(), input);
                 }
             }
             runPython(inputs, output, processLog, direction, maxHeight);

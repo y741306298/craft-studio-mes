@@ -38,4 +38,13 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private List<GangedFormeSection> mirrorSections;
+    // 单图按量拼版预期的全部印版主键，按下发顺序保存。
+    @Getter
+    @Setter
+    private List<String> quantityGroupPlateIds;
+
+    /** 同图分段的来源 ID 相同，最上方的二维码标签不能被其余标签覆盖。 */
+    public String gangingMarkKey(GangedFormeSection section, int index) {
+        return "ganging:" + section.sourceResultId() + (quantityGroupPlateIds == null ? "" : ":" + index);
+    }
 }

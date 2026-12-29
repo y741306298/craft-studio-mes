@@ -85,6 +85,29 @@ class CompbusGangingServiceTest {
     }
 
     @Test
+    void repeatedSourceIsDownloadedOnceAndPreservesSixCanvasOffsets() throws Exception {
+        var downloads = new java.util.concurrent.atomic.AtomicInteger();
+        var repeated = new CompbusGangingService(System.getenv("MES_COMPBUS_PYTHON"), "oss.test", "mes", "") {
+            @Override
+            void downloadSvg(URI url, Path target, String field) throws IOException {
+                downloads.incrementAndGet();
+                Files.writeString(target, """
+                        <svg width="1200mm" height="400mm">
+                          <g id="same"><path d="M 10 20 L 30 20 L 30 50 Z"/></g>
+                        </svg>
+                        """);
+            }
+        };
+        var data = repeated.gangUpVertically(java.util.Collections.nCopies(6, "same.svg"), 2400);
+        assertEquals(1, downloads.get());
+        assertSize(parse(data), 1200, 2400);
+        var sections = GangedSvgGeometry.read(data, java.util.Collections.nCopies(6, "source")).sections();
+        for (int i = 0; i < 6; i++) {
+            assertEquals(i * 400, sections.get(i).getTopMm().intValueExact());
+        }
+    }
+
+    @Test
     void singleSourceCannotBeSentForGanging() {
         assertThrows(IllegalArgumentException.class, () -> service.gangUpVertically(List.of("first.svg"), 1600));
     }

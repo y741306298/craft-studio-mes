@@ -35,6 +35,8 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private List<GangedFormeSection> gangedSections;
     // 反面只记录有画面的分段。来源残版唯一索引只由正面的 gangedSections 占用。
     private List<GangedFormeSection> mirrorSections;
+    // 单图按量拼版预期的全部印版主键，按下发顺序保存。
+    private List<String> quantityGroupPlateIds;
     private Element element;
     private MaterialConfig materialConfig;
     private String oriName;

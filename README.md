@@ -3,6 +3,7 @@
 ## 文档目录
 
 - [规范化排版与残版拼版](docs/normalized-layout.md)
+- [单个排版结果按总数量拼版](docs/quantity-ganging-api.md)
 
 - [印版分组、分页查询与打印状态接口](docs/printing-plate-api.md)
 

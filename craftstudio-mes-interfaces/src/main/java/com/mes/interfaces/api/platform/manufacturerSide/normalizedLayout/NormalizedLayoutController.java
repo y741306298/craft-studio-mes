@@ -6,6 +6,7 @@ import com.mes.domain.base.repository.ApiResponse;
 import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
 import com.mes.interfaces.api.test.CompbusGangingService;
 import com.mes.interfaces.api.test.RemainderBoardGangingService;
+import com.mes.interfaces.api.test.RemainderBoardGangingService.QuantityResult;
 import com.mes.interfaces.api.test.RemainderBoardGangingService.UploadResult;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
@@ -34,6 +35,22 @@ public class NormalizedLayoutController {
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedFactory) {
         return ApiResponse.success(layouts.autoLayout(orderId, authenticatedFactory));
+    }
+
+    @PostMapping("/gangUpByQuantity")
+    public ApiResponse<QuantityResult> gangUpByQuantity(
+            @RequestParam(value = "typesettingResultId", defaultValue = "") String typesettingResultId,
+            @RequestParam(value = "totalQuantity", defaultValue = "") String totalQuantity,
+            @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
+            String authenticatedFactory) throws InterruptedException {
+        int quantity;
+        try {
+            quantity = Integer.parseInt(totalQuantity.trim());
+        } catch (NumberFormatException ex) {
+            throw new IllegalArgumentException("总数量必须为正整数");
+        }
+        return ApiResponse.success(ganging.gangUpByQuantity(typesettingResultId, quantity,
+                authenticatedFactory, compbus.getIfAvailable()));
     }
 
     @PostMapping("/gangUpRemainderBoards")

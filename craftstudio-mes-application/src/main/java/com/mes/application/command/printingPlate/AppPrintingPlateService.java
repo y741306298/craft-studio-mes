@@ -212,6 +212,17 @@ public class AppPrintingPlateService {
     /** 拼版制版回调和晚到的满版回调均可触发同一组。 */
     public void groupAfterNormalizedForme(TypesettingResultInfo finished) {
         String factory = finished.getManufacturerMetaId();
+        List<String> quantityGroup = finished.getQuantityGroupPlateIds();
+        if (quantityGroup != null && !quantityGroup.isEmpty()) {
+            // 按量拼版仅按此次任务的成员分组，先到的余数、满版或任一反面都不能单独下发。
+            if (!layouts.allCompleted(factory, quantityGroup)) {
+                return;
+            }
+            groupForPrinting(factory, "normalized-quantity:" + quantityGroup.getFirst(), quantityGroup, null, true);
+            // 同一订单原本等待此残版的普通满版也需要重新检查，不能一直停留在等待状态。
+            groupWaitingFullBoards(factory, finished.getOrderId());
+            return;
+        }
         if (PrintSource.isMirror(finished.getId(), null)) {
             TypesettingResult front = layouts.findById(PrintSource.frontId(finished.getId()));
             if (!hasMirror(front) || !factory.equals(front.getManufacturerMetaId())
@@ -257,23 +268,27 @@ public class AppPrintingPlateService {
                 groupForPrinting(factory, "normalized-single:" + id, sideIds(id, mirrored), id);
                 return;
             }
-            if (StringUtils.isBlank(orderId)) {
-                return;
+            groupWaitingFullBoards(factory, orderId);
+        }
+    }
+
+    private void groupWaitingFullBoards(String factory, String orderId) {
+        if (StringUtils.isBlank(orderId)) {
+            return;
+        }
+        // 直制残版已离开待拼版队列，满版仍须等它回调后一起打印。
+        boolean waiting = layouts.existsPendingGanging(factory, orderId)
+                || layouts.hasDirectRemainderInProgress(factory, orderId);
+        List<TypesettingResult> gangedBoards = layouts.findCompletedGangingForOrder(factory, orderId);
+        for (TypesettingResult ganged : gangedBoards) {
+            if (ganged.getGangedSections() == null || ganged.getGangedSections().isEmpty()) {
+                groupDirectRemainder(factory, ganged.getId(), orderId, hasMirror(ganged));
+            } else {
+                groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections(), hasMirror(ganged));
             }
-            // 直制残版已离开待拼版队列，满版仍须等它回调后一起打印。
-            boolean waiting = layouts.existsPendingGanging(factory, orderId)
-                    || layouts.hasDirectRemainderInProgress(factory, orderId);
-            List<TypesettingResult> gangedBoards = layouts.findCompletedGangingForOrder(factory, orderId);
-            for (TypesettingResult ganged : gangedBoards) {
-                if (ganged.getGangedSections() == null || ganged.getGangedSections().isEmpty()) {
-                    groupDirectRemainder(factory, ganged.getId(), orderId, hasMirror(ganged));
-                } else {
-                    groupGangedPlates(factory, ganged.getId(), ganged.getGangedSections(), hasMirror(ganged));
-                }
-            }
-            if (gangedBoards.isEmpty() && !waiting) {
-                groupOrderPlates(factory, Set.of(orderId), List.of(), "normalized-order:" + factory + ":" + orderId);
-            }
+        }
+        if (gangedBoards.isEmpty() && !waiting) {
+            groupOrderPlates(factory, Set.of(orderId), List.of(), "normalized-order:" + factory + ":" + orderId);
         }
     }
 
@@ -301,12 +316,17 @@ public class AppPrintingPlateService {
     }
 
     private void groupForPrinting(String factory, String groupKey, List<String> ids, String requiredPlateId) {
+        groupForPrinting(factory, groupKey, ids, requiredPlateId, false);
+    }
+
+    private void groupForPrinting(String factory, String groupKey, List<String> ids, String requiredPlateId,
+                                  boolean wholeGroupCompleted) {
         if (ids.isEmpty()) {
             return;
         }
         // 两个集合之间存在印版已写入、排版记录尚未完成的窗口。必须等待双方回调全部提交。
         List<String> pairs = pairedSides(ids);
-        if (!pairs.isEmpty() && !layouts.allCompleted(factory, pairs)) {
+        if (!wholeGroupCompleted && !pairs.isEmpty() && !layouts.allCompleted(factory, pairs)) {
             return;
         }
         String groupId = UUID.nameUUIDFromBytes(groupKey.getBytes(StandardCharsets.UTF_8)).toString();
@@ -324,6 +344,9 @@ public class AppPrintingPlateService {
             }
         }
         List<PrintingPlate> members = ids.stream().map(byId::get).filter(plate -> canJoinGangedGroup(plate, groupId)).toList();
+        if (wholeGroupCompleted && members.size() != ids.size()) {
+            return;
+        }
         List<PrintingPlate> pending = members.stream().filter(this::readyForGangedPrinting).toList();
         if (pending.isEmpty()) {
             return;

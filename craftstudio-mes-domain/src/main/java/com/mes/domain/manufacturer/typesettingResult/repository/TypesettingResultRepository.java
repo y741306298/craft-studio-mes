@@ -44,7 +44,12 @@ public interface TypesettingResultRepository extends BaseRepository<TypesettingR
 
     void restoreUnsubmittedConfirmations(String workflowId, String reason);
 
-    void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg);
+    default void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg) {
+        prepareDirectForme(manufacturerMetaId, id, parcelNumber, mirrorSvg, null, null);
+    }
+
+    void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg,
+                            Integer quantity, List<String> quantityGroupPlateIds);
 
     boolean hasDirectRemainderInProgress(String manufacturerMetaId, String orderId);
 

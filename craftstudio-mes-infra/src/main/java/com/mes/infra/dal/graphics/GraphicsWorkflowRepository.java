@@ -55,7 +55,7 @@ public class GraphicsWorkflowRepository {
             Document ganging = Document.parse(payload).get("ganging", Document.class);
             if (ganging != null) {
                 doc.put(GANGING_SOURCES, ganging.getList("sections", Document.class).stream()
-                        .map(section -> section.getString("sourceResultId")).toList());
+                        .map(section -> section.getString("sourceResultId")).distinct().toList());
             }
         }
         try { mongo.insert(doc, COLLECTION); return view(doc); }

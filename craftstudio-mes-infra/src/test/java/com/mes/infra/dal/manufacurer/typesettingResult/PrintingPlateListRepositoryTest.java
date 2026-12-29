@@ -298,6 +298,45 @@ class PrintingPlateListRepositoryTest {
         }
     }
 
+    @Test
+    void quantityTailReusesSourceAndCannotBeSelectedOrGroupedAgainByTheOrderScheduler() {
+        var server = new MongoServer(new MemoryBackend());
+        try (var client = MongoClients.create("mongodb://127.0.0.1:" + server.bind().getPort() + "/?retryWrites=false")) {
+            var mongo = new MongoTemplate(client, "quantity");
+            var repository = new TypesettingResultRepositoryImp();
+            ReflectionTestUtils.setField(repository, "mongoTemplate", mongo);
+            var service = new TypesettingResultService(repository, null);
+            var rows = mongo.getCollection("typesettingResult");
+            var id = new ObjectId();
+            String sourceId = id.toHexString();
+            var ids = List.of("sheet", sourceId);
+            rows.insertOne(pending(id).append("orderId", "order").append("typesettingId", "batch")
+                    .append("layoutMode", TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
+                    .append("element", new Document("nestedSvg", "raw.svg")));
+            assertThrows(IllegalArgumentException.class, () -> service.findQuantityGangingSource(sourceId, "other"));
+            assertEquals(sourceId, service.findQuantityGangingSource(sourceId, "factory").getId());
+            var section = new Document("sourceResultId", sourceId).append("orderId", "order");
+            rows.insertOne(layout("sheet").append("status", "pending_forme").append("quantityGroupPlateIds", ids)
+                    .append("gangedSections", java.util.Collections.nCopies(6, section)));
+            assertThrows(IllegalArgumentException.class, () -> service.findQuantityGangingSource(sourceId, "factory"));
+            assertThrows(IllegalStateException.class, () ->
+                    repository.prepareDirectForme("factory", sourceId, 35, null, 5, List.of("other", sourceId)));
+            repository.prepareDirectForme("factory", sourceId, 35, null, 5, ids);
+            var tail = service.findResultInfoById(sourceId);
+            assertEquals(ids, tail.getQuantityGroupPlateIds());
+            assertEquals(5, tail.getQuantity());
+            assertEquals(5, tail.getLeaveQuantity());
+            assertEquals("raw.svg", tail.getElement().getNestedSvg());
+            assertEquals(2, rows.countDocuments());
+            assertTrue(repository.findPendingRemainders("factory", new Date(0), new Date(10)).isEmpty());
+            rows.updateMany(new Document(), new Document("$set", new Document("status", "completed")));
+            assertTrue(repository.allCompleted("factory", ids));
+            assertTrue(repository.findCompletedGangingForOrder("factory", "order").isEmpty());
+        } finally {
+            server.shutdownNow();
+        }
+    }
+
     private Document pending(Object id) {
         return layout(id).append("status", "pending_ganging").append("boardType", "残版").append("createTime", new Date(1));
     }

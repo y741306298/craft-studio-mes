@@ -18,6 +18,13 @@ public class GangedFormeInput {
     private List<Section> sections;
     private String mirrorSvgUrl;
     private List<Section> mirrorSections;
+    /** 仅单图按量拼版设置。普通多来源拼版仍禁止重复来源。 */
+    private Integer totalQuantity;
+
+    public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections,
+                            String mirrorSvgUrl, List<Section> mirrorSections) {
+        this(svgUrl, widthMm, heightMm, sections, mirrorSvgUrl, mirrorSections, null);
+    }
 
     public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections) {
         this(svgUrl, widthMm, heightMm, sections, null, null);

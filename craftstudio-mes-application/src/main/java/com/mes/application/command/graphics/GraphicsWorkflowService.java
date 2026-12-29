@@ -14,6 +14,7 @@ import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
 import com.mes.domain.manufacturer.typesetting.entity.TypesettingInfo;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
+import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.enums.OrderStatus;
@@ -335,6 +336,10 @@ public class GraphicsWorkflowService {
         }
         if (TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
             return true;
+        }
+        if (result instanceof TypesettingResultInfo board && board.getQuantityGroupPlateIds() != null) {
+            return board.getQuantityGroupPlateIds().stream().map(layouts::findById).filter(Objects::nonNull)
+                    .anyMatch(side -> TypesettingResultStatus.PENDING_FORME.getCode().equals(side.getStatus()));
         }
         TypesettingInfo mirror = layouts.findById(PrintSource.mirrorId(payload.getString("id")));
         return mirror != null && TypesettingResultStatus.PENDING_FORME.getCode().equals(mirror.getStatus());

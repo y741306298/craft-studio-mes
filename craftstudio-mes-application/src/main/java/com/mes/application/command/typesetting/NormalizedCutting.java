@@ -15,7 +15,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 final class NormalizedCutting {
-    private static final BigDecimal BORDER_GAP_MM = BigDecimal.valueOf(3);
+    static final BigDecimal BORDER_GAP_MM = BigDecimal.valueOf(3);
 
     private NormalizedCutting() {
     }

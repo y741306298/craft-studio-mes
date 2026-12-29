@@ -159,6 +159,19 @@ class GraphicsWorkflowRepositoryTest {
         assertEquals("retry", repository.insert("retry", "factory", "NORMALIZED_FORME", "layout", payload, "retry").id());
     }
 
+    @Test void repeatedSectionsReserveOneSourceAgainstScheduledGanging() {
+        String payload = """
+                {"ganging":{"totalQuantity":11,"sections":[{"sourceResultId":"A"},{"sourceResultId":"A"}]}}
+                """;
+        repository.insert("copies", "factory", "NORMALIZED_FORME", "sheet", payload, "first");
+        var row = mongo.getCollection("graphics_workflow").find(new Document("_id", "copies")).first();
+        assertEquals(List.of("A"), row.getList("pendingGangingSourceIds", String.class));
+        assertThrows(IllegalStateException.class, () -> repository.insert(
+                "scheduled", "factory", "NORMALIZED_FORME", "other", """
+                {"ganging":{"sections":[{"sourceResultId":"A"},{"sourceResultId":"B"}]}}
+                """, "second"));
+    }
+
     @Test void abandonedWorkIsNotBlindlyReplayedAndResultsSurviveRepositoryRestart(){
         var inserted=repository.insert("job","factory","CONFIRM_LAYOUT","layout","{}","key");
         assertNull(repository.find(inserted.id(),"other-factory"));assertNotNull(repository.claim("old-instance"));

@@ -23,6 +23,8 @@ import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.repository.OrderItemRepository;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.interfaces.api.config.ManufacturerSideAuthInterceptor;
+import com.mes.interfaces.api.handler.ApiControllerHandler;
+import com.mes.interfaces.api.platform.manufacturerSide.normalizedLayout.NormalizedLayoutController;
 import com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
 import org.junit.jupiter.api.Test;
@@ -36,6 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.Set;
@@ -172,6 +175,88 @@ class TestControllerTest {
             assertEquals("VERTICAL", request.direction());
             assertEquals(BigDecimal.ZERO, request.spacing());
         }
+    }
+
+    @Test
+    void quantityRouteGangsSixCopiesOnceAndQueuesTheTailWithTheSheet() throws Exception {
+        var compbus = mock(CompbusGangingService.class);
+        beans.addBean("compbus", compbus);
+        var source = remainder("board", 1, "400");
+        source.setManufacturerMetaId("factory");
+        when(results.findQuantityGangingSource("board", "factory")).thenReturn(source);
+        when(items.findLayoutItems("factory", Set.of("board-order"))).thenReturn(List.of(item("board-order", "平板户内写真")));
+        when(orders.findByOrderIds(Set.of("board-order"))).thenReturn(List.of(order("board-order", 1)));
+        var paths = Collections.nCopies(6, source.getElement().getNestedSvg());
+        var svg = new StringBuilder("<svg width='1200' height='2400'>");
+        for (int i = 0; i < 6; i++) {
+            svg.append("<g id='same' data-ganging-section='%d' data-ganging-top-mm='%d' data-ganging-height-mm='395'/>"
+                    .formatted(i, i * 400));
+        }
+        when(compbus.gangUpVertically(paths, 2400)).thenReturn(svg.append("</svg>").toString().getBytes(StandardCharsets.UTF_8));
+        when(uploads.uploadFile(anyString(), anyString(), any(), eq("image/svg+xml"))).thenReturn("joined.svg");
+        when(typesettingService.submitGangedForme(eq("factory"), any()))
+                .thenReturn(new GangedFormeTask("sheet", "batch", "job", "joined.svg"));
+        var mvc = MockMvcBuilders.standaloneSetup(new NormalizedLayoutController(
+                null, ganging, beans.getBeanProvider(CompbusGangingService.class))).setControllerAdvice(new ApiControllerHandler()).build();
+        String route = "/api/manufacturerSide/normalizedLayout/gangUpByQuantity";
+        for (String invalid : List.of("", "0", "-1", "1.2", "2147483648")) {
+            mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(results, compbus, uploads, typesettingService);
+        mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201")
+                        .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(6))
+                .andExpect(jsonPath("$.data.sheetQuantity").value(200))
+                .andExpect(jsonPath("$.data.directQuantity").value(1))
+                .andExpect(jsonPath("$.data.sheetRecordId").value("sheet"))
+                .andExpect(jsonPath("$.data.directRecordId").value("board"))
+                .andExpect(jsonPath("$.data.graphicsTaskId").value("job"));
+        verify(compbus).gangUpVertically(paths, 2400);
+        verifyNoMoreInteractions(compbus);
+        var input = ArgumentCaptor.forClass(GangedFormeInput.class);
+        verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
+        verifyNoMoreInteractions(typesettingService);
+        assertEquals(1201, input.getValue().getTotalQuantity());
+        assertEquals("joined.svg", input.getValue().getSvgUrl());
+        assertThat(input.getValue().getSections()).hasSize(6).allMatch(s -> s.getSourceResultId().equals("board"));
+    }
+
+    @Test
+    void quantityBelowOneSheetUsesOriginalWithoutCompbusOrWaiting() throws Exception {
+        var source = remainder("board", System.currentTimeMillis(), "400");
+        source.setManufacturerMetaId("factory");
+        when(results.findQuantityGangingSource("board", null)).thenReturn(source);
+        when(items.findLayoutItems("factory", Set.of("board-order"))).thenReturn(List.of(item("board-order", "平板户内写真")));
+        when(orders.findByOrderIds(Set.of("board-order"))).thenReturn(List.of(order("board-order", 1)));
+        when(typesettingService.submitGangedForme(eq("factory"), any()))
+                .thenReturn(new GangedFormeTask("board", "batch", "job", "original.svg"));
+        var submitted = ganging.gangUpByQuantity("board", 5, null, null);
+        assertEquals(0, submitted.sheetQuantity());
+        assertEquals(5, submitted.directQuantity());
+        assertEquals("board", submitted.directRecordId());
+        assertThat(submitted.sheetRecordId()).isNull();
+        verifyNoInteractions(uploads);
+    }
+
+    @Test
+    void quantityGangingFailureCannotQueueOnlyTheTail() throws Exception {
+        var source = remainder("board", 1, "400");
+        source.setManufacturerMetaId("factory");
+        when(results.findQuantityGangingSource("board", "factory")).thenReturn(source);
+        when(items.findLayoutItems("factory", Set.of("board-order"))).thenReturn(List.of(item("board-order", "平板户内写真")));
+        when(orders.findByOrderIds(Set.of("board-order"))).thenReturn(List.of(order("board-order", 1)));
+        var compbus = mock(CompbusGangingService.class);
+        when(compbus.gangUpVertically(any(), eq(2400))).thenThrow(new java.io.IOException("invalid svg"));
+        var mvc = MockMvcBuilders.standaloneSetup(new NormalizedLayoutController(
+                null, ganging, beans.getBeanProvider(CompbusGangingService.class))).setControllerAdvice(new ApiControllerHandler()).build();
+        var request = post("/api/manufacturerSide/normalizedLayout/gangUpByQuantity")
+                .param("typesettingResultId", "board").param("totalQuantity", "1201")
+                .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory");
+        mvc.perform(request).andExpect(status().isServiceUnavailable());
+        beans.addBean("compbus", compbus);
+        mvc.perform(request).andExpect(status().isBadGateway());
+        verifyNoInteractions(uploads, typesettingService);
     }
 
     @Test

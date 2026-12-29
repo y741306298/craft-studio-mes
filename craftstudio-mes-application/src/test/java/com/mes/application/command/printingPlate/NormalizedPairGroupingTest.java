@@ -97,6 +97,49 @@ class NormalizedPairGroupingTest {
     }
 
     @Test
+    void quantityGroupWaitsForBothPlatesAndCountsEveryChildForEachCopy() {
+        var ids = List.of("sheet", "source");
+        var direct = fullCallback("source");
+        direct.setBoardType(TypesettingResult.REMAINDER_BOARD);
+        direct.setQuantityGroupPlateIds(ids);
+        var sheet = fullCallback("sheet");
+        sheet.setQuantityGroupPlateIds(ids);
+        when(results.allCompleted("factory", ids)).thenReturn(false, true);
+        service.groupAfterNormalizedForme(direct);
+        verifyNoInteractions(plates, pieces, devices, tasks);
+
+        var fullPlate = plate("sheet");
+        fullPlate.setLeaveQuantity(200);
+        when(plates.findForGangedGroup("factory", ids)).thenReturn(List.of(plate("source"), fullPlate));
+        when(plates.reserveGangedGroup(eq("factory"), any(), eq("P1"), any())).thenReturn(true);
+        when(devices.findForPrintDispatch("factory")).thenReturn(List.of(first));
+        when(plates.findPrintSources("factory", Set.of("sheet"))).thenReturn(List.of(new PrintSource(
+                "sheet", "batch", java.util.Collections.nCopies(6, cell("TYPESETTING", "source")), null)));
+        source("source", "part");
+        when(results.findNormalizedFullBoardsForOrders("factory", Set.of("order"))).thenReturn(List.of(full("waiting")));
+        service.groupAfterNormalizedForme(sheet);
+        verify(plates).findForGangedGroup("factory", List.of("waiting"));
+        verify(plates).openGangedGroupForPrinting(eq("factory"), argThat(group -> group.plateIds().equals(ids)));
+        verify(pieces).preparePlateForPrinting("factory", "sheet", Map.of("part", 1200));
+        verify(pieces).preparePlateForPrinting("factory", "source", Map.of("part", 1));
+        verify(tasks).insertGroupTasksIfAbsent(argThat(group -> group.size() == 4));
+    }
+
+    @Test
+    void quantityGroupNeverDispatchesAPartialMirroredSet() {
+        var ids = List.of("sheet", "sheet-Mirror", "source", "source-Mirror");
+        var callback = fullCallback("source-Mirror");
+        callback.setQuantityGroupPlateIds(ids);
+        when(results.allCompleted("factory", ids)).thenReturn(false, true);
+        service.groupAfterNormalizedForme(callback);
+        verifyNoInteractions(plates, pieces, devices, tasks);
+        when(plates.findForGangedGroup("factory", ids)).thenReturn(List.of(plate("sheet"), plate("sheet-Mirror")));
+        service.groupAfterNormalizedForme(callback);
+        verify(plates).findForGangedGroup("factory", ids);
+        verifyNoInteractions(pieces, devices, tasks);
+    }
+
+    @Test
     void manualGroupingRejectsHalfPairsAndMovesMirrorImmediatelyAfterFront() {
         var a = full("a");
         a.setElement(new TypesettingResultElement());

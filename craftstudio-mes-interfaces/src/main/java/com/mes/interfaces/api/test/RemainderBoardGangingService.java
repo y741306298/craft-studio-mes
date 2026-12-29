@@ -1,7 +1,9 @@
 package com.mes.interfaces.api.test;
 
+import com.mes.application.command.graphics.GraphicsWorkflowException;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.GangedFormeTask;
+import com.mes.application.command.typesetting.QuantityGangingPlan;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
 import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
@@ -24,6 +26,7 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -47,6 +50,57 @@ public class RemainderBoardGangingService {
     private final AppTypesettingService appTypesettingService;
     private final OrderItemRepository orderItems;
 
+    public record QuantityResult(String typesettingResultId, int totalQuantity, int capacity, int sheetQuantity,
+                                 int directQuantity, String sheetRecordId, String directRecordId, String graphicsTaskId) {
+    }
+
+    /** 同一 SVG 仅拼一次。合版与原尺寸余数共用一个工作流和一次来源占用。 */
+    public QuantityResult gangUpByQuantity(String id, int totalQuantity, String authenticatedFactory,
+                                           CompbusGangingService compbus) throws InterruptedException {
+        if (StringUtils.isBlank(id) || totalQuantity <= 0) {
+            throw new IllegalArgumentException("请指定排版结果 ID 和正整数总数量");
+        }
+        TypesettingResult source = results.findQuantityGangingSource(id.trim(), authenticatedFactory);
+        String factory = source.getManufacturerMetaId();
+        String orderId = source.getOrderId();
+        String reason = itemSkipReason(orderItems.findLayoutItems(factory, Set.of(orderId)));
+        if (reason != null || !loadOrderTimes(factory, List.of(source), true).containsKey(orderId)) {
+            throw new IllegalArgumentException(reason == null ? "未查到本厂有效订单" : reason);
+        }
+        var element = source.getElement();
+        if (source.getMaterialConfig() == null || StringUtils.isBlank(source.getMaterialConfig().getMaterialId())
+                || element == null || StringUtils.isBlank(element.getNestedSvg()) || !positive(element.getWidth())) {
+            throw new IllegalArgumentException("来源残版缺少材料、正面 SVG 或有效宽度");
+        }
+        var plan = QuantityGangingPlan.of(element.getHeight(), totalQuantity);
+        GangedFormeInput input;
+        if (plan.sheetQuantity() > 0) {
+            if (compbus == null) {
+                throw new GraphicsWorkflowException(503, "未启用残版拼版服务");
+            }
+            Board board = toBoard(source, source.getCreateTime());
+            String batchId = UUID.randomUUID().toString();
+            try {
+                input = uploadGangedSvg(compbus, Collections.nCopies(plan.capacity(), board),
+                        QuantityGangingPlan.MAX_HEIGHT_MM, batchId, "normalized-layout/remainder-ganging/" + batchId + "/gang-up-1");
+            } catch (IOException ex) {
+                throw new GraphicsWorkflowException(502, "拼版 SVG 生成失败：" + ex.getMessage());
+            }
+            if (input.getWidthMm().compareTo(element.getWidth()) != 0
+                    || input.getHeightMm().compareTo(element.getHeight().multiply(BigDecimal.valueOf(plan.capacity()))) != 0) {
+                throw new IllegalArgumentException("拼版画布与来源排版尺寸不一致");
+            }
+        } else {
+            input = new GangedFormeInput(element.getNestedSvg(), element.getWidth(), element.getHeight(),
+                    List.of(new GangedFormeInput.Section(source.getId(), source.getId(), BigDecimal.ZERO, element.getHeight())));
+        }
+        input.setTotalQuantity(totalQuantity);
+        var task = appTypesettingService.submitGangedForme(factory, input);
+        return new QuantityResult(source.getId(), totalQuantity, plan.capacity(), plan.sheetQuantity(), plan.directQuantity(),
+                plan.sheetQuantity() > 0 ? task.recordId() : null, plan.directQuantity() > 0 ? source.getId() : null,
+                task.graphicsTaskId());
+    }
+
     /** 正式入口只拼整单工艺匹配的残版。保留未匹配的来源板供后续批次重试。 */
     public UploadResult gangUpEligible(String factory, Date start, Date end, CompbusGangingService compbus)
             throws InterruptedException {
@@ -67,7 +121,8 @@ public class RemainderBoardGangingService {
                 : orderItems.findLayoutItems(factory, ids).stream().collect(Collectors.groupingBy(OrderItem::getOrderId));
         List<TypesettingResult> eligible = new ArrayList<>();
         for (TypesettingResult board : pending) {
-            String reason = itemSkipReason(board.getOrderId(), itemsByOrder);
+            String reason = StringUtils.isBlank(board.getOrderId()) ? "缺少订单号"
+                    : itemSkipReason(itemsByOrder.get(board.getOrderId()));
             if (reason == null) {
                 eligible.add(board);
             } else {
@@ -102,11 +157,7 @@ public class RemainderBoardGangingService {
         return new UploadResult(combined.manifestUrl(), combined.svgUrls(), tasks);
     }
 
-    private static String itemSkipReason(String orderId, Map<String, List<OrderItem>> itemsByOrder) {
-        if (StringUtils.isBlank(orderId)) {
-            return "缺少订单号";
-        }
-        List<OrderItem> items = itemsByOrder.get(orderId);
+    private static String itemSkipReason(List<OrderItem> items) {
         if (items == null || items.isEmpty()) {
             return "未查到本厂订单项";
         }
@@ -166,9 +217,7 @@ public class RemainderBoardGangingService {
             if (orderTime == null) {
                 orderTime = result.getCreateTime();
             }
-            boards.add(new Board(result.getId(), result.getOrderId(), orderTime, result.getCreateTime(),
-                    Boolean.TRUE.equals(result.getSingleBoard()), materialType(result), materialId.trim(),
-                    element.getWidth(), element.getHeight(), element.getNestedSvg(), element.getNestedMirrorSvg()));
+            boards.add(toBoard(result, orderTime));
         }
 
         List<Combination> combinations = RemainderBoardGangingPlanner.plan(boards, NORMALIZED_BOARD_HEIGHTS_MM);
@@ -209,6 +258,30 @@ public class RemainderBoardGangingService {
         return upload(preview, compbus, "test/remainder-ganging/");
     }
 
+    private GangedFormeInput uploadGangedSvg(CompbusGangingService compbus, List<Board> boards, int maxHeight,
+                                               String batchId, String fileBase) throws IOException, InterruptedException {
+        List<String> ids = boards.stream().map(Board::id).toList();
+        byte[] svg = compbus.gangUpVertically(boards.stream().map(Board::svgPath).toList(), maxHeight);
+        var geometry = GangedSvgGeometry.read(svg, ids);
+        String mirrorUrl = null;
+        GangedSvgGeometry mirrorGeometry = null;
+        if (boards.stream().anyMatch(Board::hasMirror)) {
+            byte[] mirror = compbus.gangUpMirrorVertically(boards, maxHeight);
+            mirrorGeometry = GangedSvgGeometry.read(mirror, ids);
+            geometry.requireAligned(mirrorGeometry);
+            mirrorUrl = ossUploads.uploadFile(batchId, fileBase + "-Mirror.svg", mirror, "image/svg+xml");
+            if (StringUtils.isBlank(mirrorUrl)) {
+                throw new IllegalStateException("反面拼版 SVG 上传失败");
+            }
+        }
+        String svgUrl = ossUploads.uploadFile(batchId, fileBase + ".svg", svg, "image/svg+xml");
+        if (StringUtils.isBlank(svgUrl)) {
+            throw new IllegalStateException("正面拼版 SVG 上传失败");
+        }
+        return new GangedFormeInput(svgUrl, geometry.widthMm(), geometry.heightMm(), geometry.sections(),
+                mirrorUrl, mirrorGeometry == null ? null : mirrorGeometry.sections());
+    }
+
     private UploadResult upload(Preview preview, CompbusGangingService compbus, String root) throws InterruptedException {
         String batchId = UUID.randomUUID().toString();
         String prefix = root + batchId + "/";
@@ -220,29 +293,10 @@ public class RemainderBoardGangingService {
             List<SourceBoard> sources = boards.stream()
                     .map(board -> new SourceBoard(board.id(), board.orderId(), board.singleBoard(), board.heightMm()))
                     .toList();
-            String file = prefix + "gang-up-" + (index + 1) + ".svg";
-            String svgUrl;
-            String mirrorUrl = null;
-            GangedSvgGeometry mirrorGeometry = null;
-            GangedSvgGeometry geometry;
+            GangedFormeInput input;
             try {
-                byte[] svg = compbus.gangUpVertically(boards.stream().map(Board::svgPath).toList(),
-                        combination.sourceHeightMm());
-                geometry = GangedSvgGeometry.read(svg, boards.stream().map(Board::id).toList());
-                if (boards.stream().anyMatch(Board::hasMirror)) {
-                    byte[] mirror = compbus.gangUpMirrorVertically(boards, combination.sourceHeightMm());
-                    mirrorGeometry = GangedSvgGeometry.read(mirror, boards.stream().map(Board::id).toList());
-                    geometry.requireAligned(mirrorGeometry);
-                    mirrorUrl = ossUploads.uploadFile(batchId, prefix + "gang-up-" + (index + 1) + "-Mirror.svg",
-                            mirror, "image/svg+xml");
-                    if (StringUtils.isBlank(mirrorUrl)) {
-                        throw new IllegalStateException("反面拼版 SVG 上传失败");
-                    }
-                }
-                svgUrl = ossUploads.uploadFile(batchId, file, svg, "image/svg+xml");
-                if (StringUtils.isBlank(svgUrl)) {
-                    throw new IllegalStateException("正面拼版 SVG 上传失败");
-                }
+                input = uploadGangedSvg(compbus, boards, combination.sourceHeightMm(), batchId,
+                        prefix + "gang-up-" + (index + 1));
             } catch (IOException | IllegalArgumentException | IllegalStateException ex) {
                 log.warn("残版拼版预览生成或上传失败，manufacturerMetaId={}, sources={}",
                         preview.manufacturerMetaId(), sources, ex);
@@ -251,9 +305,7 @@ public class RemainderBoardGangingService {
             }
             GangedFormeTask formeTask = null;
             try {
-                formeTask = appTypesettingService.submitGangedForme(preview.manufacturerMetaId(),
-                        new GangedFormeInput(svgUrl, geometry.widthMm(), geometry.heightMm(), geometry.sections(),
-                                mirrorUrl, mirrorGeometry == null ? null : mirrorGeometry.sections()));
+                formeTask = appTypesettingService.submitGangedForme(preview.manufacturerMetaId(), input);
             } catch (RuntimeException ex) {
                 log.warn("拼版 SVG 已上传，印版任务入队失败，manufacturerMetaId={}, sources={}",
                         preview.manufacturerMetaId(), sources, ex);
@@ -265,9 +317,9 @@ public class RemainderBoardGangingService {
                         formeTask.recordId(), formeTask.graphicsTaskId());
             }
             Board anchor = boards.getFirst();
-            groups.add(new GangedBoard(svgUrl, mirrorUrl, anchor.materialType(), anchor.materialId(), geometry.widthMm(),
-                    combination.sourceHeightMm(), geometry.heightMm(),
-                    BigDecimal.valueOf(combination.sourceHeightMm()).subtract(geometry.heightMm()), sources, formeTask));
+            groups.add(new GangedBoard(input.getSvgUrl(), input.getMirrorSvgUrl(), anchor.materialType(), anchor.materialId(),
+                    input.getWidthMm(), combination.sourceHeightMm(), input.getHeightMm(),
+                    BigDecimal.valueOf(combination.sourceHeightMm()).subtract(input.getHeightMm()), sources, formeTask));
         }
         byte[] manifest = jsonMapper.writeValueAsBytes(new Manifest(preview.manufacturerMetaId(), BigDecimal.ZERO,
                 groups, preview.unmatched(), failures));
@@ -303,6 +355,13 @@ public class RemainderBoardGangingService {
             }
         }
         return times;
+    }
+
+    private static Board toBoard(TypesettingResult result, Date orderTime) {
+        var element = result.getElement();
+        return new Board(result.getId(), result.getOrderId(), orderTime, result.getCreateTime(),
+                Boolean.TRUE.equals(result.getSingleBoard()), materialType(result), result.getMaterialConfig().getMaterialId().trim(),
+                element.getWidth(), element.getHeight(), element.getNestedSvg(), element.getNestedMirrorSvg());
     }
 
     private static String materialType(TypesettingResult result) {

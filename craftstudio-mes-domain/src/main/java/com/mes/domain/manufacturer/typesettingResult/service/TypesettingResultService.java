@@ -6,6 +6,7 @@ import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateElement;
+import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
@@ -50,6 +51,25 @@ public class TypesettingResultService {
                 .stream().filter(board -> !PrintSource.isMirror(board.getId(), board.getTypesettingId())).toList();
         attachRemainderMirrors(manufacturerMetaId, fronts);
         return fronts;
+    }
+
+    public TypesettingResult findQuantityGangingSource(String id, String authenticatedFactory) {
+        TypesettingResult source = resultRepository.findById(id);
+        if (source == null || StringUtils.isBlank(source.getManufacturerMetaId())
+                || (authenticatedFactory != null && !source.getManufacturerMetaId().equals(authenticatedFactory.trim()))
+                || PrintSource.isMirror(source.getId(), source.getTypesettingId())
+                || source.getStatus() != TypesettingResultStatus.PENDING_GANGING
+                || !TypesettingResult.REMAINDER_BOARD.equals(source.getBoardType())
+                || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(source.getLayoutMode())
+                || StringUtils.isBlank(source.getOrderId())
+                || (source.getGangedSections() != null && !source.getGangedSections().isEmpty())) {
+            throw new IllegalArgumentException("找不到本工厂可按量拼版的待拼残版");
+        }
+        if (!resultRepository.findActiveGangedSourceIds(List.of(source.getId())).isEmpty()) {
+            throw new IllegalArgumentException("来源残版已被占用");
+        }
+        attachRemainderMirrors(source.getManufacturerMetaId(), List.of(source));
+        return source;
     }
 
     /** 独立保存的反面按原排版批次和版序匹配，不占第二个拼版位置，时间范围以正面为准。 */
@@ -271,6 +291,12 @@ public class TypesettingResultService {
     public void prepareDirectForme(TypesettingResultInfo source, int parcelNumber) {
         resultRepository.prepareDirectForme(source.getManufacturerMetaId(), source.getId(), parcelNumber,
                 source.getElement().getNestedMirrorSvg());
+    }
+
+    public void prepareQuantityDirectForme(TypesettingResultInfo source, int parcelNumber, int quantity,
+                                           List<String> plateIds) {
+        resultRepository.prepareDirectForme(source.getManufacturerMetaId(), source.getId(), parcelNumber,
+                source.getElement().getNestedMirrorSvg(), quantity, plateIds);
     }
 
     public boolean hasPendingGanging(String manufacturerMetaId, String orderId) {

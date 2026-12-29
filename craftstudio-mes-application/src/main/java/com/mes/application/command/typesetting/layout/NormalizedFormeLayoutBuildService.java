@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -106,9 +107,13 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
             marks = List.of(placeLabel(context, frontMarks == null ? null : frontMarks.get("elementF"),
                     context.getNestedHeight(), BigDecimal.ZERO));
         } else {
-            marks = sections.stream().map(section -> placeLabel(context,
-                    frontMarks == null ? null : frontMarks.get("ganging:" + section.sourceResultId()),
-                    section.heightMm(), section.topMm())).toList();
+            var result = (TypesettingResultInfo) context.getTypesettingInfo();
+            marks = new ArrayList<>(sections.size());
+            for (var section : sections) {
+                String key = result.gangingMarkKey(section, marks.size());
+                marks.add(placeLabel(context, frontMarks == null ? null : frontMarks.get(key),
+                        section.heightMm(), section.topMm()));
+            }
         }
         return buildLayout(context, context.getPlateNameSupplier().get(), context.getPlateNameBBSupplier().get(), marks);
     }

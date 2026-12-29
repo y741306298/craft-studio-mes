@@ -121,6 +121,7 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
         Query query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
                 .and("typesettingId").not().regex("-Mirror$")
                 .and("status").is(TypesettingResultStatus.COMPLETED.getCode())
+                .and("quantityGroupPlateIds").is(null)
                 .orOperator(Criteria.where("gangedSections.orderId").is(orderId),
                         Criteria.where("orderId").is(orderId).and("boardType").is(TypesettingResult.REMAINDER_BOARD)
                                 .and("layoutMode").is(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode())
@@ -238,10 +239,15 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
-    public void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg) {
+    public void prepareDirectForme(String manufacturerMetaId, String id, int parcelNumber, String mirrorSvg,
+                                   Integer quantity, List<String> quantityGroupPlateIds) {
         // 工作流占用来源期间，仍需防止旧任务重试使用已合版的来源。
         Query joined = new SoftDeleteQuery(Criteria.where("gangedSections.sourceResultId").is(id))
                 .withReadPreference(ReadPreference.primary());
+        if (quantityGroupPlateIds != null) {
+            // 同一工作流中已保存的合版可以与原图余数共存，其他合版仍互斥。
+            joined.addCriteria(Criteria.where("_id").nin(quantityGroupPlateIds));
+        }
         if (mongoTemplate.exists(joined, poClass())) {
             throw new IllegalStateException("来源残版已被拼版占用：" + id);
         }
@@ -250,6 +256,10 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
                 .and("status").is(TypesettingResultStatus.PENDING_GANGING.getCode()));
         Update update = new Update().set("status", TypesettingResultStatus.PENDING_FORME.getCode())
                 .set("parcelNumber", parcelNumber).unset("pendingGangingSince").set("updateTime", new Date());
+        if (quantityGroupPlateIds != null) {
+            update.set("quantity", quantity).set("leaveQuantity", quantity)
+                    .set("quantityGroupPlateIds", quantityGroupPlateIds);
+        }
         if (mirrorSvg != null && !mirrorSvg.isBlank()) {
             update.set("element.nestedMirrorSvg", mirrorSvg);
         }
