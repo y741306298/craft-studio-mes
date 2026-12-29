@@ -8,6 +8,7 @@ import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -29,6 +30,7 @@ import java.util.stream.Collectors;
 @Component
 public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildService {
     public static final int LABEL_WIDTH_MM = 15;
+    private static final BigDecimal ANCHOR_SIZE_MM = BigDecimal.ONE;
     private final PackagingBoxService packagingBoxService;
     private final TypesettingResultService results;
     private final QrLayoutRedoResolver redoResolver;
@@ -193,19 +195,27 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeLayoutBuildResult layout = new FormeLayoutBuildResult();
         layout.setMarks(marks);
         var info = (TypesettingResultInfo) context.getTypesettingInfo();
+        // position 为定位点左上角。以板材宽度定位，不能计入印版补白。
+        int rightX = BackFold.stockWidthMm(context.getNestedWidth()).subtract(ANCHOR_SIZE_MM).intValueExact();
         if (PrintSource.isMirror(info.getId(), info.getTypesettingId())) {
-            layout.setAnchorPoints(List.of());
+            layout.setAnchorPoints(List.of(anchorAt(rightX)));
+        } else if (info.hasMirrorSvg()) {
+            layout.setAnchorPoints(List.of(anchorAt(0)));
         } else {
-            var anchor = new FormeGenerationRequest.AnchorPoint();
-            anchor.setImg("basetag-circle.png");
-            anchor.setType(FormeGenerationElementType.ANCHOR_POINT_CIRCLE.getCode());
-            anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
-            anchor.setSize(createSize(BigDecimal.ONE, BigDecimal.ONE));
-            anchor.setPosition(createPosition(0, 0));
-            layout.setAnchorPoints(List.of(anchor));
+            layout.setAnchorPoints(List.of(anchorAt(0), anchorAt(rightX)));
         }
         layout.setOutputs(buildDefaultOutputs(supportMode(), context, normalPlt, reversePlt));
         layout.setUploadPath("printingplate/");
         return layout;
+    }
+
+    private FormeGenerationRequest.AnchorPoint anchorAt(int x) {
+        var anchor = new FormeGenerationRequest.AnchorPoint();
+        anchor.setImg("basetag-circle.png");
+        anchor.setType(FormeGenerationElementType.ANCHOR_POINT_CIRCLE.getCode());
+        anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
+        anchor.setSize(createSize(ANCHOR_SIZE_MM, ANCHOR_SIZE_MM));
+        anchor.setPosition(createPosition(x, 0));
+        return anchor;
     }
 }

@@ -47,6 +47,12 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Setter
     private Integer requestedCopies;
 
+    /** 正面有反面图时会提交两面，反面记录本身只保存本面的 SVG。 */
+    public boolean hasMirrorSvg() {
+        return getElement() != null && getElement().getNestedMirrorSvg() != null
+                && !getElement().getNestedMirrorSvg().isBlank();
+    }
+
     /** 同图分段的来源 ID 相同，最上方的二维码标签不能被其余标签覆盖。 */
     public String gangingMarkKey(GangedFormeSection section, int index) {
         return "ganging:" + section.sourceResultId() + (quantityGroupPlateIds == null ? "" : ":" + index);

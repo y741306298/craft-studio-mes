@@ -34,7 +34,7 @@ class NormalizedCuttingTest {
         var configured = new GlobalMachining();
         var result = NormalizedCutting.withSectionSeparators(configured, element, margin, mirror, sections);
         var item = result.getItems().getFirst();
-        assertEquals("SP3", item.getKnife());
+        assertEquals("SP4", item.getKnife());
         var lines = item.getParams().getFirst().getLines();
         assertEquals(6, lines.size());
         for (int i = 1; i <= 3; i++) {

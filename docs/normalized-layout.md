@@ -18,9 +18,11 @@
 
 `autoLayout` 满版和 `gangUpRemainderBoards` 拼版在调用生成印版算法时，正反面的 `forme.printMode.rotation` 均默认为数字 `270`（度）。可通过 `typesetting.normalized-forme.print-mode.rotation` 覆盖。打印外扩 `forme.printMode.expand` 和加工旋转 `forme.machiningMode.rotation` 仍使用各自的配置。
 
-两种流程通过 `forme.margin` 定位原排版结果。正面在原图左侧、反面在原图右侧各留 15 mm 放置标签。原图宽度加标签不足 1248 mm 时，正面向右补足，反面向左补足。超宽不缩小。上下边距为 0。PLT 的 `forme.machiningMode.expand` 和 `translation` 均为零。
+三个入口 `autoLayout`、`gangUpRemainderBoards` 和 `gangUpByQuantity` 共用[规范化制版定位点规则](forme-generation-request-format.md#规范化制版定位点)。双面时正面定位点在左上角，反面在右上角。单面时两角都有定位点，省略 `machiningMode.flip`。右上角按 1020 或 1220 mm 板宽确定。
 
-每面均设置 `forme.machiningMode.microJoint = false`，按板材宽度生成一组 [SP3 边框切割线](forme-generation-request-format.md#原排版结果边框切割线)。每边正中留出 3 mm。满版和超时直接制版各切一个外框，共 8 段。正常拼版为每张残版切外框，相邻残版共用一条带断口的横边，左右两边按各自的高度居中留桥。正反面共用完整的分段边界，正面从左缘起切，反面从右缘镜像切割，两面均保留标签。物流类型只影响 SP12。
+三种流程通过 `forme.margin` 定位原排版结果。正面在原图左侧、反面在原图右侧各留 15 mm 放置标签。原图宽度加标签不足 1248 mm 时，正面向右补足，反面向左补足。超宽不缩小。上下边距为 0。PLT 的 `forme.machiningMode.expand` 和 `translation` 均为零。
+
+每面均设置 `forme.machiningMode.microJoint = false`。`gangUpByQuantity` 仅下发子版间的 SP4 分隔线。普通满版和残版拼版按板材宽度生成一组 [SP3 边框切割线](forme-generation-request-format.md#原排版结果边框切割线)。每边正中留出 3 mm。满版和超时直接制版各切一个外框，共 8 段。正常拼版为每张残版切外框，相邻残版共用一条带断口的横边，左右两边按各自的高度居中留桥。正反面共用完整的分段边界，正面从左缘起切，反面从右缘镜像切割，两面均保留标签。物流类型只影响 SP12。
 
 正反面各自在二维码前显示本面实际的 PLT 文件名（如 `123.plt`），与二维码内容和 `outputs.plt.objectName.normal` 一致。拼版只在最上方一段显示，单张满版（`1/1`）保留无二维码、无文件名的标签。
 

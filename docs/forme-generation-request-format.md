@@ -39,11 +39,23 @@ confirmLayout、confirmPrint、镜像印版和 confirmed 补偿重试共用请�
 forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadConfig、callbackConfig
 继续使用原有业务规则和运行时配置，示例凭据不写入代码。
 
+## 规范化制版定位点
+
+`autoLayout`、`gangUpRemainderBoards` 和 `gangUpByQuantity` 在制版前按整张印版判断是否有反面。只要合拼结果有反面 SVG，即使只有部分子版需要反印，也按双面处理。
+
+| 印版 | `forme.anchorPoints` | `forme.machiningMode.flip` |
+| --- | --- | --- |
+| 单面 | 左上、右上各一个 | 省略整个字段 |
+| 双面正面 | 左上一个 | 沿用配置，默认 `axis = "x"` |
+| 双面反面 | 右上一个 | 沿用配置，默认 `axis = "x"` |
+
+定位点沿用 1 × 1 mm 的 SP9 圆形图案。`position` 为图案左上角坐标，Y 均为 0。左侧 X 为 0，右侧 X 为板材宽度减 1 mm。原排版宽度不超过 1020 mm 时右侧 X 为 1019，超过时为 1219。两面均按板材宽度定位，1248 mm 画布的补白不参与计算。
+
 ## 原排版结果边框切割线
 
 `autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。跳过 SP12 时仍保留 SP3。正反面均发送 `forme.machiningMode.microJoint = false`，每条边在中点两侧各留 1.5 mm，形成一个 3 mm 的断口。
 
-单图按量拼版 `gangUpByQuantity` 只在相邻子版的分界处下发 SP3 横线，沿用相同的板宽、镜像和居中 3 mm 断口。每面共 `2 × (N − 1)` 段，不切整版四周。只有一张子版时不追加 SP3。
+单图按量拼版 `gangUpByQuantity` 只在相邻子版的分界处下发 SP4 横线，沿用相同的板宽、镜像和居中 3 mm 断口。每面共 `2 × (N − 1)` 段，不切整版四周。只有一张子版时不追加 SP4。
 
 普通满版和超时直接制版从上边开始顺时针切一个外框，共 8 段。普通残版纵向拼版时每张残版都有外框。先切整版顶边，再按从上到下的顺序为每张残版切右边、底边和左边。底边兼作下一张的顶边，公共边只下发一次，由断口两侧的两段线组成。拼入 N 张残版时，每面共 `6 × N + 2` 段。
 

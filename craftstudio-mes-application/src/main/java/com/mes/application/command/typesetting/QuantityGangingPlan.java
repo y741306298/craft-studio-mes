@@ -29,7 +29,7 @@ public record QuantityGangingPlan(int capacity, int sheetQuantity, int directQua
         BigDecimal limit = BigDecimal.valueOf(MAX_HEIGHT_MM);
         if (heightMm == null || heightMm.compareTo(NormalizedCutting.BORDER_GAP_MM) <= 0
                 || heightMm.compareTo(limit) > 0) {
-            throw new IllegalArgumentException("原版高度必须大于 SP3 留桥尺寸且不超过 " + MAX_HEIGHT_MM + " mm");
+            throw new IllegalArgumentException("原版高度必须大于 SP4 留桥尺寸且不超过 " + MAX_HEIGHT_MM + " mm");
         }
     }
 
