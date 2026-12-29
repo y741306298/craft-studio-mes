@@ -23,6 +23,10 @@ public class MongoIndexConfig {
 
     @PostConstruct
     public void ensureIndexes() {
+        mongoTemplate.indexOps("deliveryPkg").ensureIndex(new Index().on("manufacturerMetaId", Sort.Direction.ASC)
+                .on("orderId", Sort.Direction.ASC).named("idx_delivery_pkg_manufacturer_order"));
+        mongoTemplate.indexOps("preOrderLabelTask").ensureIndex(new Index().on("orderId", Sort.Direction.ASC)
+                .on("updateTime", Sort.Direction.DESC).named("idx_pre_order_label_order_update"));
         mongoTemplate.indexOps("deliveryPackagingTask").ensureIndex(new Index().on("state", Sort.Direction.ASC)
                 .on("nextAttemptAt", Sort.Direction.ASC).named("idx_packaging_task_poll"));
         mongoTemplate.indexOps("deliveryPackagingTask").ensureIndex(new Index().on("state", Sort.Direction.ASC)

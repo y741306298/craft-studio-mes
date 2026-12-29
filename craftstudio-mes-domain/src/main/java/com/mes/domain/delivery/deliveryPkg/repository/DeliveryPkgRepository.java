@@ -12,6 +12,9 @@ import java.util.Map;
  */
 public interface DeliveryPkgRepository extends BaseRepository<DeliveryPkg> {
 
+    /** 解包只删除本地包裹，已出过的运单仍算打印历史。 */
+    boolean hasWaybillForOrder(String manufacturerMetaId, String orderId);
+
     /**
      * 根据包裹编码查询
      */

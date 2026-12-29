@@ -5,6 +5,7 @@ import com.mes.application.command.delivery.AppDeliveryPkgService;
 import com.mes.application.command.delivery.GatherPlatformResolver;
 import com.mes.application.command.delivery.JstPrintGuard;
 import com.mes.application.command.delivery.JstPrintUnavailableException;
+import com.mes.application.command.delivery.LogisticsOrderNotifier;
 import com.mes.domain.gatherplatform.wdt.entity.WdtConfig;
 import com.mes.domain.gatherplatform.wdt.entity.WdtLabelRecord;
 import com.mes.domain.gatherplatform.wdt.repository.WdtLabelRecordRepository;
@@ -20,18 +21,13 @@ import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
 import com.mes.domain.order.preOrderLabelTask.entity.PreOrderLabelTask;
 import com.mes.domain.order.preOrderLabelTask.service.PreOrderLabelTaskService;
-import com.mes.infra.mq.LogisticsOrderInfo;
-import com.mes.infra.mq.LogisticsOrderProducer;
 import com.piliofpala.craftstudio.pangolin.domain.gatherplatform.auth.SmsCodeRequiredAuthException;
 import com.piliofpala.craftstudio.pangolin.domain.gatherplatform.platform.vo.GatherPlatformType;
 import com.piliofpala.craftstudio.pangolin.domain.logistics.vo.LogisticsLabel;
 import com.piliofpala.craftstudio.pangolin.infra.gatherplatform.GatherPlatform;
 import com.piliofpala.craftstudio.shared.domain.logistics.vo.LogisticsCarrierPresetType;
-import com.piliofpala.craftstudio.shared.infra.mq.message.Message;
 import io.micrometer.common.util.StringUtils;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.rocketmq.spring.core.RocketMQTemplate;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
@@ -54,16 +50,12 @@ import java.util.stream.Collectors;
 @Service
 public class AppPreOrderLabelTaskService {
     private static final int ORDER_QUERY_PAGE_SIZE = 100;
-    @Autowired
-    LogisticsOrderProducer producer;
 
     private static final long PRE_ORDER_LABEL_TASK_FIXED_RATE_MS = 10 * 60 * 1000L;
     private static final int GATHER_PRINT_MAX_ATTEMPTS = 3;
     private static final long GATHER_PRINT_RETRY_TTL_HOURS = 1L;
     // Keep the historical Redis namespace so in-flight WDT retry counts survive upgrades.
     private static final String GATHER_PRINT_RETRY_KEY_PREFIX = "preOrderLabelTask:wdtPrintRetry:";
-    private static final String LOGISTICS_MQ_TOPIC = "mes-logistics";
-    private static final int MQ_LOGISTICS_ORDER_ID_MAX_LENGTH = 64;
     private static final String SAME_WAREHOUSE_FAILURE = "换仓失败订单仓库和执行仓库相同，不执行换仓";
     private static final String TEST_KUAIDI100_NUM = "TEST_KUAIDI100_NUM";
     private static final String TASK_LOCK_PREFIX = "preOrderLabelTask:processing:";
@@ -97,7 +89,7 @@ public class AppPreOrderLabelTaskService {
     private WdtLabelRecordRepository wdtLabelRecordRepository;
 
     @Autowired
-    private ObjectProvider<RocketMQTemplate> rocketMQTemplateProvider;
+    private LogisticsOrderNotifier logisticsOrderNotifier;
 
     @Autowired
     private RedisTemplate<String, Object> redisTemplate;
@@ -204,7 +196,7 @@ public class AppPreOrderLabelTaskService {
                     result.skippedCount++;
                     continue;
                 }
-                String failureReason = notifyLogisticsOrderInfo(orderInfo, orderInfo.getKuaidiNum());
+                String failureReason = logisticsOrderNotifier.notifyLogisticsOrderInfo(orderInfo, orderInfo.getKuaidiNum());
                 if (StringUtils.isBlank(failureReason)) {
                     result.successCount++;
                 } else {
@@ -343,6 +335,13 @@ public class AppPreOrderLabelTaskService {
             if (isGatherPlatform(orderInfo)) {
                 clearGatherPrintRetryCount(task);
             }
+            // 任务来自批次快照。取得 JST 打印锁时，addPkg 可能已出单、通知并结束该任务。
+            if (isJstOrder(orderInfo) && !isKuaidi100TestEnvironment() && StringUtils.isNotBlank(task.getId())) {
+                PreOrderLabelTask latest = preOrderLabelTaskService.findById(task.getId());
+                if (latest == null || latest.getStatus() != PreOrderLabelTaskStatus.PENDING) {
+                    return;
+                }
+            }
             kuaidiNum = printResult == null ? null : printResult.getKuaidiNum();
             syncPreOrderLabelResult(task, orderInfo, productionPieces, kuaidiNum);
             if (StringUtils.isBlank(kuaidiNum)) {
@@ -354,7 +353,7 @@ public class AppPreOrderLabelTaskService {
                 completePrintFailure(task, orderInfo, failureReason);
                 return;
             }
-            String mqFailureReason = notifyLogisticsOrderInfo(orderInfo, kuaidiNum);
+            String mqFailureReason = logisticsOrderNotifier.notifyLogisticsOrderInfo(orderInfo, kuaidiNum);
             if (StringUtils.isBlank(mqFailureReason)) {
                 preOrderLabelTaskService.markProcessed(task, kuaidiNum);
             } else {
@@ -429,7 +428,7 @@ public class AppPreOrderLabelTaskService {
             }
         }
 
-        String mqFailureReason = notifyLogisticsOrderInfo(orderInfo, failureReason);
+        String mqFailureReason = logisticsOrderNotifier.notifyLogisticsOrderInfo(orderInfo, failureReason);
         if (StringUtils.isNotBlank(mqFailureReason)) {
             log.error("面单打印失败后发送失败原因MQ通知失败: orderId={}, reason={}, mqReason={}",
                     task.getOrderId(), failureReason, mqFailureReason);
@@ -591,70 +590,6 @@ public class AppPreOrderLabelTaskService {
     }
 
     /**
-     * 通知聚单平台物流单号；聚单平台打印重试耗尽时，同一消息字段承载打印失败原因。
-     * 通知失败时返回原因，由任务记录持久化，避免重新下单打印。
-     *
-     * @return 通知失败原因；通知成功时返回 {@code null}
-     */
-    private String notifyLogisticsOrderInfo(OrderInfo orderInfo, String kuaidiNum) {
-        if (StringUtils.isBlank(kuaidiNum)) {
-            return "MQ通知失败：kuaidiNum为空";
-        }
-        String logisticsOrderId = resolveLogisticsOrderId(orderInfo);
-        if (StringUtils.isBlank(logisticsOrderId)) {
-            return "MQ通知失败：订单ID为空";
-        }
-        if (StringUtils.isBlank(orderInfo.getPlatformCode())) {
-            return "MQ通知失败：platformCode为空";
-        }
-        RocketMQTemplate rocketMQTemplate = rocketMQTemplateProvider.getIfAvailable();
-        if (rocketMQTemplate == null) {
-            return "MQ通知失败：RocketMQTemplate未配置";
-        }
-
-//        Map<String, Object> message = buildBaseMessage(LOGISTICS_MQ_TOPIC, orderInfo.getPlatformCode(), logisticsOrderInfo);
-        try {
-            LogisticsOrderInfo logisticsOrderInfo = new LogisticsOrderInfo();
-            logisticsOrderInfo.setOrderId(Long.valueOf(orderInfo.getOrderId()));
-            logisticsOrderInfo.setLogisticsOrderId(truncateLogisticsOrderId(kuaidiNum));
-            producer.send(new Message<>(
-                    LOGISTICS_MQ_TOPIC,orderInfo.getPlatformCode(), logisticsOrderInfo
-            ));
-            log.info("预下快递单批处理任务已发送物流订单信息 MQ 通知: tag={}, orderId={}, LogisticsOrderId={}, manufacturerMetaId={}",
-                    LOGISTICS_MQ_TOPIC+orderInfo.getPlatformCode(), logisticsOrderInfo.getOrderId(),
-                    logisticsOrderInfo.getLogisticsOrderId(), orderInfo.getManufacturerId());
-            return null;
-        } catch (Exception ex) {
-            String failureReason = "MQ通知失败：" + resolveExceptionMessage(ex);
-            log.error("预下快递单批处理任务 MQ 通知失败，记录错误并结束任务: orderId={}, kuaidiNum={}",
-                    orderInfo.getOrderId(), kuaidiNum, ex);
-            return failureReason;
-        }
-    }
-
-    private static String truncateLogisticsOrderId(String value) {
-        if (value == null || value.codePointCount(0, value.length()) <= MQ_LOGISTICS_ORDER_ID_MAX_LENGTH) {
-            return value;
-        }
-        int endIndex = value.offsetByCodePoints(0, MQ_LOGISTICS_ORDER_ID_MAX_LENGTH);
-        return value.substring(0, endIndex);
-    }
-
-    /**
-     * 聚单平台订单使用渠道订单 ID，其他订单使用 MES 订单 ID。
-     */
-    private String resolveLogisticsOrderId(OrderInfo orderInfo) {
-        if (orderInfo == null) {
-            return null;
-        }
-        if (orderInfo.getChannel() != null
-                && orderInfo.getChannel().getType() == OrderChannelType.GATHER_PLATFORM) {
-            return orderInfo.getChannel().getOrderId();
-        }
-        return orderInfo.getOrderId();
-    }
-
-    /**
      * 获取异常链最底层的可读错误信息。
      */
     private String resolveExceptionMessage(Exception ex) {
@@ -690,12 +625,6 @@ public class AppPreOrderLabelTaskService {
             current = current.getCause();
         }
         return false;
-    }
-
-    private Map<String, Object> buildBaseMessage(String topic, String tag, Object info) {
-        Map<String, Object> message = new LinkedHashMap<>();
-        message.put("info", info);
-        return message;
     }
 
     private List<ProductionPiece> findProductionPieces(List<OrderItem> orderItems) {

@@ -31,6 +31,10 @@ public class DeliveryPkgService {
     @Autowired
     private DeliveryPkgRepository deliveryPkgRepository;
 
+    public boolean hasWaybillForOrder(String manufacturerMetaId, String orderId) {
+        return deliveryPkgRepository.hasWaybillForOrder(manufacturerMetaId, orderId);
+    }
+
     /**
      * 创建包裹
      */

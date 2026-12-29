@@ -25,6 +25,16 @@ public class DeliveryPkgRepositoryImp extends BaseRepositoryImp<DeliveryPkg, Del
         return DeliveryPkgPo.class;
     }
 
+    @Override
+    public boolean hasWaybillForOrder(String manufacturerMetaId, String orderId) {
+        // 包含已解包的历史记录，排除无单号的本地包裹和测试占位单号。
+        Criteria criteria = Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
+                .and("orderId").is(orderId)
+                .andOperator(Criteria.where("kuaidiNum").regex("\\S"),
+                        Criteria.where("kuaidiNum").ne("TEST_KUAIDI100_NUM"));
+        return mongoTemplate.exists(Query.query(criteria), poClass());
+    }
+
     /**
      * 根据包裹编码查询
      */

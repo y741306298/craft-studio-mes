@@ -46,6 +46,11 @@ public class PreOrderLabelTaskService {
         return preOrderLabelTaskRepository.findById(id);
     }
 
+    public PreOrderLabelTask findByOrderId(String orderId) {
+        List<PreOrderLabelTask> tasks = preOrderLabelTaskRepository.filterList(1, 1, Map.of("orderId", orderId));
+        return tasks.isEmpty() ? null : tasks.get(0);
+    }
+
     public List<PreOrderLabelTask> findPendingTasks(long current, int size) {
         Map<String, Object> filters = new HashMap<>();
         filters.put("status", PreOrderLabelTaskStatus.PENDING.getCode());

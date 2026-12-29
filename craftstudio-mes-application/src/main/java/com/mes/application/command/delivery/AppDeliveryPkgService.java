@@ -43,6 +43,9 @@ import com.mes.domain.order.orderInfo.entity.OrderInfo;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderInfoService;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
+import com.mes.domain.order.preOrderLabelTask.entity.PreOrderLabelTask;
+import com.mes.domain.order.preOrderLabelTask.enums.PreOrderLabelTaskStatus;
+import com.mes.domain.order.preOrderLabelTask.service.PreOrderLabelTaskService;
 import com.mes.domain.order.enums.OrderStatus;
 import com.mes.domain.order.orderInfo.vo.OrderCustomer;
 import com.mes.domain.shared.utils.IdGenerator;
@@ -124,6 +127,12 @@ public class AppDeliveryPkgService {
 
     @Autowired
     private JstPrintGuard jstPrintGuard;
+
+    @Autowired
+    private PreOrderLabelTaskService preOrderLabelTaskService;
+
+    @Autowired
+    private LogisticsOrderNotifier logisticsOrderNotifier;
 
     private final static String DELIVERYKEY = "lCnjtXBY2496";
     private final static String DELIVERYCUSTOMER = "DAAB0437EF6D9C03B8B4FC96C165FFB1";
@@ -1117,9 +1126,8 @@ public class AppDeliveryPkgService {
             return pkg;
         }
 
-        String channelOrderId = orderInfo.getChannel().getOrderId();
-        WdtLabelRecord record = wdtLabelRecordRepository.findForPlatform(GatherPlatformResolver.resolve(orderInfo.getChannel()).name(), orderInfo.getOrderId(), channelOrderId,
-                orderInfo.getKuaidiNum());
+        GatherPlatformType platformType = GatherPlatformResolver.resolve(orderInfo.getChannel());
+        WdtLabelRecord record = findGatherLabel(platformType, orderInfo);
         boolean reusedLabel = record != null;
         if (record == null) {
             record = printAndSaveWdtLabelRecordForAddPkg(request, orderInfo, presetType, false, remarks);
@@ -1151,6 +1159,15 @@ public class AppDeliveryPkgService {
         orderInfo.setKuaidiNum(null);
         orderInfoService.updateOrder(orderInfo);
         return pkg;
+    }
+
+    private WdtLabelRecord findGatherLabel(GatherPlatformType platformType, OrderInfo order) {
+        WdtLabelRecord record = wdtLabelRecordRepository.findForPlatform(platformType.name(), order.getOrderId(),
+                order.getChannel().getOrderId(), order.getKuaidiNum());
+        if (platformType == GatherPlatformType.JST && record != null && StringUtils.isBlank(record.getLogisticsOrderId())) {
+            return null;
+        }
+        return record;
     }
 
     /**
@@ -1355,8 +1372,13 @@ public class AppDeliveryPkgService {
                         label.getLogisticsOrderId(), request.getPieces(), orderInfo));
                 return wdtLabelRecordRepository.add(record);
             };
-            return recovery ? jstPrintGuard.retryForSmsAuth(operation)
-                    : jstPrintGuard.execute(platformType, operation);
+            if (recovery) {
+                return jstPrintGuard.retryForSmsAuth(operation);
+            }
+            if (platformType == GatherPlatformType.JST) {
+                return jstPrintGuard.execute(platformType, () -> printJstForPacking(orderInfo, manufacturerMetaId, operation));
+            }
+            return jstPrintGuard.execute(platformType, operation);
         } catch (SmsCodeRequiredAuthException | JstPrintUnavailableException ex) {
             throw ex;
         } catch (BusinessNotAllowException ex) {
@@ -1367,6 +1389,44 @@ public class AppDeliveryPkgService {
             failure.initCause(ex);
             throw failure;
         }
+    }
+
+    /** 与定时预打印共用 JST 打印锁，在锁内判断首打并完成通知。 */
+    private WdtLabelRecord printJstForPacking(OrderInfo order, String manufacturerMetaId,
+                                              JstPrintGuard.PrintOperation<WdtLabelRecord> print) throws Exception {
+        // 首次查询到取得锁之间，定时任务可能已生成面单。
+        WdtLabelRecord existing = findGatherLabel(GatherPlatformType.JST, order);
+        if (existing != null) {
+            return existing;
+        }
+
+        // 订单的 kuaidiNum 可能存放失败原因，打包后还会清空。预打印任务和历史包裹才保留真实单号。
+        PreOrderLabelTask task = preOrderLabelTaskService.findByOrderId(order.getOrderId());
+        boolean pending = task != null && task.getStatus() == PreOrderLabelTaskStatus.PENDING;
+        boolean prePrinted = task != null && StringUtils.isNotBlank(task.getKuaidiNum())
+                && !TEST_KUAIDI100_NUM.equals(task.getKuaidiNum());
+        boolean alreadyPrinted = prePrinted || deliveryPkgService.hasWaybillForOrder(manufacturerMetaId, order.getOrderId());
+
+        WdtLabelRecord saved = print.run();
+        if (alreadyPrinted) {
+            if (pending) {
+                preOrderLabelTaskService.markProcessed(task, task.getKuaidiNum(), "已有历史运单，跳过预打印");
+            }
+            return saved;
+        }
+
+        String waybill = saved.getLogisticsOrderId();
+        String failure = logisticsOrderNotifier.notifyLogisticsOrderInfo(order, waybill);
+        if (StringUtils.isNotBlank(failure)) {
+            log.error("JST 打包首次出单通知失败: orderId={}, logisticsOrderId={}, reason={}",
+                    order.getOrderId(), waybill, failure);
+            if (pending) {
+                preOrderLabelTaskService.markFailed(task, waybill, failure);
+            }
+        } else if (pending) {
+            preOrderLabelTaskService.markProcessed(task, waybill);
+        }
+        return saved;
     }
 
     private DeliveryPkg findOrCreateConsumedPkg(DeliveryRecord record, DeliveryPkgAddRequest request,

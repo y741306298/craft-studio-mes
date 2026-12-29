@@ -35,6 +35,10 @@ public class WdtLabelRecordRepositoryImp extends BaseRepositoryImp<WdtLabelRecor
         Criteria platform = "WDT".equals(platformType)
                 ? new Criteria().orOperator(Criteria.where("platformType").is("WDT"), Criteria.where("platformType").is(null))
                 : Criteria.where("platformType").is(platformType);
+        if ("JST".equals(platformType)) {
+            // 历史空单号记录不能遮住后续补打成功的面单。
+            platform.and("logisticsOrderId").regex("\\S");
+        }
         WdtLabelRecordPO po = mongoTemplate.findOne(new Query(new Criteria().andOperator(platform,
                 new Criteria().orOperator(keys.toArray(new Criteria[0])), Criteria.where("deleteAt").is(null))), WdtLabelRecordPO.class);
         return po == null ? null : po.toDO();
