@@ -43,6 +43,8 @@ public class TypesettingResult extends BaseEntity {
     private List<GangedFormeSection> mirrorSections;
     // 单图按量拼版预期的全部印版主键，按下发顺序保存。
     private List<String> quantityGroupPlateIds;
+    // 按量拼版的有效原图张数，最后一张多印的位置不计工件。
+    private Integer requestedCopies;
     private TypesettingResultElement element;
     private MaterialConfig materialConfig;
     private String oriName;

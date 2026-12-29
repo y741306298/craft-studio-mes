@@ -56,8 +56,9 @@ public class RemainderBoardGangingService {
                                  int directQuantity, String sheetRecordId, String directRecordId, String graphicsTaskId) {
     }
 
-    /** 同一 SVG 仅拼一次。合版与原尺寸余数共用一个工作流和一次来源占用。 */
-    public QuantityResult gangUpByQuantity(String id, int totalQuantity, String authenticatedFactory,
+    /** 同一 SVG 仅拼一次。整批共用一种版式，最后一张也按整版印刷。 */
+    public QuantityResult gangUpByQuantity(String id, int totalQuantity, BigDecimal targetWidth,
+                                           int targetHeight, String authenticatedFactory,
                                            CompbusGangingService compbus) throws InterruptedException {
         if (StringUtils.isBlank(id) || totalQuantity <= 0) {
             throw new IllegalArgumentException("请指定排版结果 ID 和正整数总数量");
@@ -74,9 +75,12 @@ public class RemainderBoardGangingService {
                 || element == null || StringUtils.isBlank(element.getNestedSvg()) || !positive(element.getWidth())) {
             throw new IllegalArgumentException("来源残版缺少材料、正面 SVG 或有效宽度");
         }
-        var plan = QuantityGangingPlan.of(element.getHeight(), totalQuantity);
+        if (!positive(targetWidth) || targetWidth.compareTo(element.getWidth()) != 0) {
+            throw new IllegalArgumentException("纵向拼版目标宽度必须与原图宽度一致");
+        }
+        var plan = QuantityGangingPlan.of(element.getHeight(), totalQuantity, targetHeight);
         GangedFormeInput input;
-        if (plan.sheetQuantity() > 0) {
+        if (plan.capacity() > 1) {
             if (compbus == null) {
                 throw new GraphicsWorkflowException(503, "未启用残版拼版服务");
             }
@@ -84,13 +88,13 @@ public class RemainderBoardGangingService {
             String batchId = UUID.randomUUID().toString();
             try {
                 input = uploadGangedSvg(compbus, Collections.nCopies(plan.capacity(), board),
-                        QuantityGangingPlan.MAX_HEIGHT_MM, batchId, "normalized-layout/remainder-ganging/" + batchId + "/gang-up-1");
+                        targetHeight, batchId, "normalized-layout/remainder-ganging/" + batchId + "/gang-up-1");
             } catch (IOException ex) {
                 throw new GraphicsWorkflowException(502, "拼版 SVG 生成失败：" + ex.getMessage());
             }
-            if (input.getWidthMm().compareTo(element.getWidth()) != 0
-                    || input.getHeightMm().compareTo(element.getHeight().multiply(BigDecimal.valueOf(plan.capacity()))) != 0) {
-                throw new IllegalArgumentException("拼版画布与来源排版尺寸不一致");
+            if (input.getWidthMm().compareTo(targetWidth) != 0
+                    || input.getHeightMm().compareTo(BigDecimal.valueOf(targetHeight)) != 0) {
+                throw new IllegalArgumentException("拼版画布与目标尺寸不一致");
             }
         } else {
             input = new GangedFormeInput(element.getNestedSvg(), element.getWidth(), element.getHeight(),
@@ -105,10 +109,10 @@ public class RemainderBoardGangingService {
             }
         }
         input.setTotalQuantity(totalQuantity);
+        input.setTargetHeightMm(targetHeight);
         var task = appTypesettingService.submitGangedForme(factory, input);
-        return new QuantityResult(source.getId(), totalQuantity, plan.capacity(), plan.sheetQuantity(), plan.directQuantity(),
-                plan.sheetQuantity() > 0 ? task.recordId() : null, plan.directQuantity() > 0 ? input.getSections().getFirst().getSourceResultId() : null,
-                task.graphicsTaskId());
+        return new QuantityResult(source.getId(), totalQuantity, plan.capacity(), plan.sheetQuantity(),
+                0, task.recordId(), null, task.graphicsTaskId());
     }
 
     /** 正式入口只拼整单工艺匹配的残版。保留未匹配的来源板供后续批次重试。 */

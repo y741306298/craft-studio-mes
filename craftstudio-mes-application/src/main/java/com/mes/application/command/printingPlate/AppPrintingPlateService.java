@@ -449,7 +449,15 @@ public class AppPrintingPlateService {
 
     private Map<String, Integer> resolvePrintQuantities(Map<String, PrintSource> sources, String plateId, int copies) {
         Map<String, Integer> quantities = new LinkedHashMap<>();
-        accumulate(plateId, copies, sources, new HashSet<>(), quantities);
+        var sheet = sources.get(plateId);
+        if (sheet.requestedCopies() != null) {
+            // 同图各段引用同一来源。保留全部切割位置，只按需求数量划转和报备。
+            var cells = sheet.cells();
+            int effective = (int) Math.min((long) copies * cells.size(), sheet.requestedCopies());
+            accumulate(cells.getFirst().getSourceId(), effective, sources, new HashSet<>(), quantities);
+        } else {
+            accumulate(plateId, copies, sources, new HashSet<>(), quantities);
+        }
         return quantities;
     }
 

@@ -179,21 +179,21 @@ class TestControllerTest {
     }
 
     @Test
-    void quantityRouteGangsSixCopiesOnceAndQueuesTheTailWithTheSheet() throws Exception {
+    void quantityRouteUsesRequested1800CanvasAndRoundsUpWithoutTail() throws Exception {
         var compbus = mock(CompbusGangingService.class);
         beans.addBean("compbus", compbus);
-        var source = remainder("board", 1, "400");
+        var source = remainder("board", 1, "450.0");
         source.setManufacturerMetaId("factory");
         when(results.findQuantityGangingSource("board", "factory")).thenReturn(source);
         when(items.findLayoutItems("factory", Set.of("board-order"))).thenReturn(List.of(item("board-order", "平板户内写真")));
         when(orders.findByOrderIds(Set.of("board-order"))).thenReturn(List.of(order("board-order", 1)));
-        var paths = Collections.nCopies(6, source.getElement().getNestedSvg());
-        var svg = new StringBuilder("<svg width='1200' height='2400'>");
-        for (int i = 0; i < 6; i++) {
-            svg.append("<g id='same' data-ganging-section='%d' data-ganging-top-mm='%d' data-ganging-height-mm='395'/>"
-                    .formatted(i, i * 400));
+        var paths = Collections.nCopies(4, source.getElement().getNestedSvg());
+        var svg = new StringBuilder("<svg width='1200' height='1800'>");
+        for (int i = 0; i < 4; i++) {
+            svg.append("<g id='same' data-ganging-section='%d' data-ganging-top-mm='%d' data-ganging-height-mm='450'/>"
+                    .formatted(i, i * 450));
         }
-        when(compbus.gangUpVertically(paths, 2400)).thenReturn(svg.append("</svg>").toString().getBytes(StandardCharsets.UTF_8));
+        when(compbus.gangUpVertically(paths, 1800)).thenReturn(svg.append("</svg>").toString().getBytes(StandardCharsets.UTF_8));
         when(uploads.uploadFile(anyString(), anyString(), any(), eq("image/svg+xml"))).thenReturn("joined.svg");
         when(typesettingService.submitGangedForme(eq("factory"), any()))
                 .thenReturn(new GangedFormeTask("sheet", "batch", "job", "joined.svg"));
@@ -201,30 +201,40 @@ class TestControllerTest {
                 null, ganging, beans.getBeanProvider(CompbusGangingService.class))).setControllerAdvice(new ApiControllerHandler()).build();
         String route = "/api/manufacturerSide/normalizedLayout/gangUpByQuantity";
         for (String invalid : List.of("", "0", "-1", "1.2", "2147483648")) {
-            mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", invalid))
+            mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", invalid)
+                            .param("targetWidth", "1200").param("targetHeight", "1800"))
                     .andExpect(status().isBadRequest());
         }
+        mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201"))
+                .andExpect(status().isBadRequest());
         verifyNoInteractions(results, compbus, uploads, typesettingService);
         mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201")
+                        .param("targetWidth", "1000").param("targetHeight", "1800")
                         .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(6))
-                .andExpect(jsonPath("$.data.sheetQuantity").value(200))
-                .andExpect(jsonPath("$.data.directQuantity").value(1))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(compbus, uploads, typesettingService);
+        mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201")
+                        .param("targetWidth", "1200").param("targetHeight", "1800")
+                        .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(4))
+                .andExpect(jsonPath("$.data.sheetQuantity").value(301))
+                .andExpect(jsonPath("$.data.directQuantity").value(0))
                 .andExpect(jsonPath("$.data.sheetRecordId").value("sheet"))
-                .andExpect(jsonPath("$.data.directRecordId").value("board"))
+                .andExpect(jsonPath("$.data.directRecordId").doesNotExist())
                 .andExpect(jsonPath("$.data.graphicsTaskId").value("job"));
-        verify(compbus).gangUpVertically(paths, 2400);
+        verify(compbus).gangUpVertically(paths, 1800);
         verifyNoMoreInteractions(compbus);
         var input = ArgumentCaptor.forClass(GangedFormeInput.class);
         verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
         verifyNoMoreInteractions(typesettingService);
         assertEquals(1201, input.getValue().getTotalQuantity());
+        assertEquals(1800, input.getValue().getTargetHeightMm());
         assertEquals("joined.svg", input.getValue().getSvgUrl());
-        assertThat(input.getValue().getSections()).hasSize(6).allMatch(s -> s.getSourceResultId().equals("board"));
+        assertThat(input.getValue().getSections()).hasSize(4).allMatch(s -> s.getSourceResultId().equals("board"));
     }
 
     @Test
-    void quantityBelowOneSheetUsesOriginalWithoutCompbusOrWaiting() throws Exception {
+    void targetMatchingOneOriginalNeedsNoCompbus() throws Exception {
         var source = remainder("board", System.currentTimeMillis(), "400");
         source.setManufacturerMetaId("factory");
         when(results.findQuantityGangingSource("board", null)).thenReturn(source);
@@ -232,24 +242,24 @@ class TestControllerTest {
         when(orders.findByOrderIds(Set.of("board-order"))).thenReturn(List.of(order("board-order", 1)));
         when(typesettingService.submitGangedForme(eq("factory"), any()))
                 .thenReturn(new GangedFormeTask("board", "batch", "job", "original.svg"));
-        var submitted = ganging.gangUpByQuantity("board", 5, null, null);
-        assertEquals(0, submitted.sheetQuantity());
-        assertEquals(5, submitted.directQuantity());
-        assertEquals("board", submitted.directRecordId());
+        var submitted = ganging.gangUpByQuantity("board", 5, BigDecimal.valueOf(1200), 400, null, null);
+        assertEquals(5, submitted.sheetQuantity());
+        assertEquals(0, submitted.directQuantity());
+        assertEquals("board", submitted.sheetRecordId());
 
         source.setStatus(TypesettingResultStatus.COMPLETED);
-        var reprint = ganging.gangUpByQuantity("board", 5, null, null);
-        assertThat(reprint.directRecordId()).startsWith("reprint-");
+        var reprint = ganging.gangUpByQuantity("board", 5, BigDecimal.valueOf(1200), 400, null, null);
+        assertThat(reprint.directRecordId()).isNull();
         var inputs = ArgumentCaptor.forClass(GangedFormeInput.class);
         verify(typesettingService, org.mockito.Mockito.times(2)).submitGangedForme(eq("factory"), inputs.capture());
         assertEquals("board", inputs.getValue().getTemplateResultId());
-        assertEquals(reprint.directRecordId(), inputs.getValue().getSections().getFirst().getSourceResultId());
-        assertThat(submitted.sheetRecordId()).isNull();
+        assertThat(inputs.getValue().getSections().getFirst().getSourceResultId()).startsWith("reprint-");
+        assertThat(submitted.directRecordId()).isNull();
         verifyNoInteractions(uploads);
     }
 
     @Test
-    void quantityGangingFailureCannotQueueOnlyTheTail() throws Exception {
+    void quantityGangingFailureDoesNotQueueAnyPlate() throws Exception {
         var source = remainder("board", 1, "400");
         source.setManufacturerMetaId("factory");
         when(results.findQuantityGangingSource("board", "factory")).thenReturn(source);
@@ -261,6 +271,7 @@ class TestControllerTest {
                 null, ganging, beans.getBeanProvider(CompbusGangingService.class))).setControllerAdvice(new ApiControllerHandler()).build();
         var request = post("/api/manufacturerSide/normalizedLayout/gangUpByQuantity")
                 .param("typesettingResultId", "board").param("totalQuantity", "1201")
+                .param("targetWidth", "1200").param("targetHeight", "2400")
                 .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory");
         mvc.perform(request).andExpect(status().isServiceUnavailable());
         beans.addBean("compbus", compbus);

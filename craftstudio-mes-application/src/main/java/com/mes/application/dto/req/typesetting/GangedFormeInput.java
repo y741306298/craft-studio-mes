@@ -22,10 +22,12 @@ public class GangedFormeInput {
     private Integer totalQuantity;
     /** 非待拼原图仅作模板，分段引用本次任务的独立副本。 */
     private String templateResultId;
+    /** 按量工作流传入的目标板高，历史工作流没有此字段。 */
+    private Integer targetHeightMm;
 
     public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections,
                             String mirrorSvgUrl, List<Section> mirrorSections, Integer totalQuantity) {
-        this(svgUrl, widthMm, heightMm, sections, mirrorSvgUrl, mirrorSections, totalQuantity, null);
+        this(svgUrl, widthMm, heightMm, sections, mirrorSvgUrl, mirrorSections, totalQuantity, null, null);
     }
 
     public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections,

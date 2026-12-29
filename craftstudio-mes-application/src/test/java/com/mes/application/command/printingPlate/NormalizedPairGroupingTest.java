@@ -119,6 +119,29 @@ class NormalizedPairGroupingTest {
     }
 
     @Test
+    void roundedSheetConsumesOnlyRequestedCopiesOnDispatchAndCompletion() {
+        var ids = List.of("sheet");
+        var sheet = fullCallback("sheet");
+        sheet.setQuantityGroupPlateIds(ids);
+        when(results.allCompleted("factory", ids)).thenReturn(true);
+        var fullPlate = plate("sheet");
+        fullPlate.setLeaveQuantity(301);
+        when(plates.findForGangedGroup("factory", ids)).thenReturn(List.of(fullPlate));
+        when(plates.reserveGangedGroup(eq("factory"), any(), eq("P1"), any())).thenReturn(true);
+        when(devices.findForPrintDispatch("factory")).thenReturn(List.of(first));
+        when(plates.findPrintSources("factory", Set.of("sheet"))).thenReturn(List.of(new PrintSource(
+                "sheet", "batch", java.util.Collections.nCopies(4, cell("TYPESETTING", "source")), null, 1201)));
+        source("source", "part");
+        service.groupAfterNormalizedForme(sheet);
+        verify(pieces).preparePlateForPrinting("factory", "sheet", Map.of("part", 1201));
+        var completion = new PrintCompletion("sheet", "factory", "batch", 301, "done");
+        when(plates.beginCompletion("factory", "sheet")).thenReturn(completion);
+        when(plates.completePrinting(completion)).thenReturn(true);
+        service.completeById("factory", "sheet", "factory");
+        verify(pieces).completePrinting("factory", "done", Map.of("part", 1201));
+    }
+
+    @Test
     void quantityGroupWaitsForBothPlatesAndCountsEveryChildForEachCopy() {
         var ids = List.of("sheet", "source");
         var direct = fullCallback("source");

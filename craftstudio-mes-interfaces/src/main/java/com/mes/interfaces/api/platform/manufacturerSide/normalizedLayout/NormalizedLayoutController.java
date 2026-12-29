@@ -16,6 +16,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Date;
@@ -41,6 +42,8 @@ public class NormalizedLayoutController {
     public ApiResponse<QuantityResult> gangUpByQuantity(
             @RequestParam(value = "typesettingResultId", defaultValue = "") String typesettingResultId,
             @RequestParam(value = "totalQuantity", defaultValue = "") String totalQuantity,
+            @RequestParam(value = "targetWidth", defaultValue = "") String targetWidth,
+            @RequestParam(value = "targetHeight", defaultValue = "") String targetHeight,
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedFactory) throws InterruptedException {
         int quantity;
@@ -49,7 +52,15 @@ public class NormalizedLayoutController {
         } catch (NumberFormatException ex) {
             throw new IllegalArgumentException("总数量必须为正整数");
         }
-        return ApiResponse.success(ganging.gangUpByQuantity(typesettingResultId, quantity,
+        BigDecimal width;
+        int height;
+        try {
+            width = new BigDecimal(targetWidth.trim());
+            height = new BigDecimal(targetHeight.trim()).intValueExact();
+        } catch (NumberFormatException | ArithmeticException ex) {
+            throw new IllegalArgumentException("请传入目标宽度 targetWidth 和整数高度 targetHeight，单位为毫米");
+        }
+        return ApiResponse.success(ganging.gangUpByQuantity(typesettingResultId, quantity, width, height,
                 authenticatedFactory, compbus.getIfAvailable()));
     }
 

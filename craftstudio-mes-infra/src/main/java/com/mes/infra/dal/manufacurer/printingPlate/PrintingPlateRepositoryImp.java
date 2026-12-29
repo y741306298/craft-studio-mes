@@ -250,7 +250,7 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
         List<PrintSource> sources = new ArrayList<>();
         Set<String> missing = new HashSet<>(ids);
         for (TypesettingResultPo result : mongoTemplate.find(sourceQuery(manufacturerMetaId, ids), TypesettingResultPo.class)) {
-            sources.add(new PrintSource(result.getId(), result.getTypesettingId(), result.getTypesettingCells(), result.getMarks()));
+            sources.add(new PrintSource(result.getId(), result.getTypesettingId(), result.getTypesettingCells(), result.getMarks(), result.getRequestedCopies()));
             missing.remove(result.getId());
         }
         // 二次排版可能引用拆分前的排版记录，按同层缺失的主键一次补齐。
@@ -265,7 +265,7 @@ public class PrintingPlateRepositoryImp extends BaseRepositoryImp<PrintingPlate,
     private SoftDeleteQuery sourceQuery(String manufacturerMetaId, Collection<String> ids) {
         SoftDeleteQuery query = new SoftDeleteQuery(Criteria.where("manufacturerMetaId").is(manufacturerMetaId)
                 .and("_id").in(ids));
-        query.fields().include("typesettingId").include("marks").include("typesettingCells.sourceId")
+        query.fields().include("typesettingId").include("marks").include("requestedCopies").include("typesettingCells.sourceId")
                 .include("typesettingCells.sourceType").include("typesettingCells.quantity");
         return query;
     }

@@ -42,6 +42,10 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private List<String> quantityGroupPlateIds;
+    // 按量拼版的有效原图张数，最后一张多印的位置不计工件。
+    @Getter
+    @Setter
+    private Integer requestedCopies;
 
     /** 同图分段的来源 ID 相同，最上方的二维码标签不能被其余标签覆盖。 */
     public String gangingMarkKey(GangedFormeSection section, int index) {

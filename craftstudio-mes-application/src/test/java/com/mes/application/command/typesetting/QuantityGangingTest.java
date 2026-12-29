@@ -44,20 +44,26 @@ import static org.springframework.test.util.ReflectionTestUtils.setField;
 
 class QuantityGangingTest {
     @ParameterizedTest
-    @CsvSource({"400,1201,6,200,1", "400,1200,6,200,0", "400,1205,6,200,5", "400,5,6,0,5",
-            "400.01,11,5,2,1", "1300,12,1,0,12", "800,2147483647,3,715827882,1"})
-    void oneLargestSheetAndRawRemainder(String height, int total, int capacity, int sheets, int direct) {
-        var plan = QuantityGangingPlan.of(new BigDecimal(height), total);
-        assertEquals(new QuantityGangingPlan(capacity, sheets, direct), plan);
-        assertEquals(total, plan.capacity() * plan.sheetQuantity() + plan.directQuantity());
+    @CsvSource({"450.0,1800,1201,4,301", "400,1600,1201,4,301", "400,2400,1201,6,201",
+            "400,2400,1200,6,200", "400,2400,5,6,1", "800,2400,2147483647,3,715827883",
+            "1800,1800,7,1,7"})
+    void usesOnlyRequestedCanvasAndRoundsUp(String height, int target, int total, int capacity, int sheets) {
+        assertEquals(new QuantityGangingPlan(capacity, sheets, 0),
+                QuantityGangingPlan.of(new BigDecimal(height), total, target));
+    }
+
+    @Test
+    void alreadyQueuedWorkflowsKeepTheirOriginalSheetAndTail() {
+        assertEquals(new QuantityGangingPlan(5, 240, 1),
+                QuantityGangingPlan.legacy(new BigDecimal("450.0"), 1201));
     }
 
     @Test
     void rejectsUncuttableHeightsAndNonPositiveCounts() {
-        for (int h : List.of(-1, 0, 3, 2401)) {
-            assertThrows(IllegalArgumentException.class, () -> QuantityGangingPlan.of(BigDecimal.valueOf(h), 1));
+        for (int h : List.of(-1, 0, 3, 450, 2401)) {
+            assertThrows(IllegalArgumentException.class, () -> QuantityGangingPlan.of(BigDecimal.valueOf(h), 1, 2400));
         }
-        assertThrows(IllegalArgumentException.class, () -> QuantityGangingPlan.of(BigDecimal.TEN, 0));
+        assertThrows(IllegalArgumentException.class, () -> QuantityGangingPlan.of(BigDecimal.TEN, 0, 2400));
     }
 
     @ParameterizedTest
@@ -133,7 +139,7 @@ class QuantityGangingTest {
         when(images.render(anyString(), anyString(), anyMap())).thenAnswer(call ->
                 new RemoteImage("img", "tag-" + imageIndex.incrementAndGet() + ".png", 15, 400));
 
-        int count = total >= 6 ? 6 : 1;
+        int count = 6;
         String original = reprint ? "reprint-copy" : "source";
         String sheetId = reprint ? "reprint-sheet" : "sheet";
         String id = count > 1 ? sheetId : original;
@@ -141,6 +147,7 @@ class QuantityGangingTest {
                 original, "same-group", BigDecimal.valueOf(i * 400), element.getHeight())).toList();
         var input = new GangedFormeInput(count > 1 ? "sheet.svg" : "original.svg", element.getWidth(),
                 BigDecimal.valueOf(count * 400), sections, mirror ? "sheet-back.svg" : null, mirror ? sections : null, total);
+        input.setTargetHeightMm(2400);
         if (reprint) input.setTemplateResultId("source");
         RemoteGraphics.enter(images, "job");
         try {
@@ -155,25 +162,19 @@ class QuantityGangingTest {
             assertNull(source.getQuantityGroupPlateIds());
         }
         var ids = rows.get(id).getQuantityGroupPlateIds();
-        assertEquals((total >= 6 ? 1 : 0) + (total % 6 > 0 ? 1 : 0), ids.size() / (mirror ? 2 : 1));
+        assertEquals(mirror ? List.of(sheetId, sheetId + "-Mirror") : List.of(sheetId), ids);
         var requests = ArgumentCaptor.forClass(NormalizedFormeGenerationRequest.class);
         verify(algorithm, times(ids.size())).generateNormalizedFormeAsync(requests.capture());
-        if (total >= 6) {
-            var sheet = rows.get(sheetId);
-            assertEquals(TypesettingResult.FULL_BOARD, sheet.getBoardType());
-            assertEquals(6, sheet.getGangedSections().size());
-            assertEquals(6, sheet.getTypesettingCells().size());
-            assertTrue(sheet.getTypesettingCells().stream().allMatch(cell ->
-                    original.equals(cell.getSourceId()) && "TYPESETTING".equals(cell.getSourceType()) && cell.getQuantity() == 1));
-            assertEquals(6, sheet.getMarks().size());
-            assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
-            if (mirror) assertEquals(sheet.getMarks(), rows.get(sheetId + "-Mirror").getMarks());
-        }
-        if (total % 6 > 0) {
-            assertEquals("original.svg", rows.get(original).getElement().getNestedSvg());
-            assertEquals(400, rows.get(original).getElement().getHeight().intValueExact());
-            assertNull(rows.get(original).getGangedSections());
-        }
+        var sheet = rows.get(sheetId);
+        assertEquals(TypesettingResult.FULL_BOARD, sheet.getBoardType());
+        assertEquals(6, sheet.getGangedSections().size());
+        assertEquals(6, sheet.getTypesettingCells().size());
+        assertTrue(sheet.getTypesettingCells().stream().allMatch(cell ->
+                original.equals(cell.getSourceId()) && "TYPESETTING".equals(cell.getSourceType()) && cell.getQuantity() == 1));
+        assertEquals(6, sheet.getMarks().size());
+        assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
+        if (mirror) assertEquals(sheet.getMarks(), rows.get(sheetId + "-Mirror").getMarks());
+        assertEquals(total, sheet.getRequestedCopies());
         for (String plateId : ids.reversed()) {
             var response = new FormeGenerationResponse();
             response.setId(plateId + "#job");
@@ -188,7 +189,7 @@ class QuantityGangingTest {
         var saved = ArgumentCaptor.forClass(PrintingPlate.class);
         verify(plates, times(ids.size())).add(saved.capture());
         for (var plate : saved.getAllValues()) {
-            assertEquals(plate.getId().startsWith(sheetId) ? total / 6 : total % 6, plate.getQuantity());
+            assertEquals(1 + (total - 1) / 6, plate.getQuantity());
             assertEquals(plate.getQuantity(), plate.getLeaveQuantity());
             assertEquals(ids, rows.get(plate.getId()).getQuantityGroupPlateIds());
         }

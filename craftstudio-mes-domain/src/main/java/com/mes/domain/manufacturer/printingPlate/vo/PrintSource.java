@@ -6,7 +6,12 @@ import java.util.List;
 import java.util.Map;
 
 /** 自动下发和报备共用的排版来源，包含残版自己的标记。 */
-public record PrintSource(String id, String typesettingId, List<TypesettingSourceCell> cells, Map<String, String> marks) {
+public record PrintSource(String id, String typesettingId, List<TypesettingSourceCell> cells, Map<String, String> marks,
+                          Integer requestedCopies) {
+    public PrintSource(String id, String typesettingId, List<TypesettingSourceCell> cells, Map<String, String> marks) {
+        this(id, typesettingId, cells, marks, null);
+    }
+
     public static final String REPRINT_PREFIX = "reprint-";
 
     public static boolean isReprint(String id) {

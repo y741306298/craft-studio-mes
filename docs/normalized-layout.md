@@ -73,9 +73,9 @@
 | --- | --- | --- |
 | `/api/manufacturerSide/normalizedLayout/autoLayout` | `orderId` | `layoutId`、`manufacturerMetaId`、`graphicsTaskId` |
 | `/api/manufacturerSide/normalizedLayout/gangUpRemainderBoards` | `manufacturerMetaId`、`startTime`、`endTime` | `manifestUrl`、`svgUrls`、`formeTasks` |
-| [`/api/manufacturerSide/normalizedLayout/gangUpByQuantity`](quantity-ganging-api.md) | `typesettingResultId`、`totalQuantity` | 每版容量、大版及直制数量、对应印版主键、`graphicsTaskId` |
+| [`/api/manufacturerSide/normalizedLayout/gangUpByQuantity`](quantity-ganging-api.md) | `typesettingResultId`、`totalQuantity`、`targetWidth`、`targetHeight` | 每版容量、印刷份数、对应印版主键、`graphicsTaskId` |
 
-`gangUpByQuantity` 按单张来源和最大板高合拼，原尺寸余数立即制版，无需等待超时。原 `gangUpRemainderBoards` 的时间按北京时间解析，格式为 `yyyy-MM-dd HH:mm:ss`，包含起止时刻。双面拼版的 `svgUrls` 依次列出正面和反面，`formeTasks` 每个组合对应一个工作流。没有可拼组合时，返回空任务列表且不上传清单。正式拼版产物保存在 OSS 的 `normalized-layout/remainder-ganging/` 下。
+`gangUpByQuantity` 按传入的目标宽高纵向拼版，份数向上取整，不另制尾版。原 `gangUpRemainderBoards` 的时间按北京时间解析，格式为 `yyyy-MM-dd HH:mm:ss`，包含起止时刻。双面拼版的 `svgUrls` 依次列出正面和反面，`formeTasks` 每个组合对应一个工作流。没有可拼组合时，返回空任务列表且不上传清单。正式拼版产物保存在 OSS 的 `normalized-layout/remainder-ganging/` 下。
 
 ## 部署和排查
 

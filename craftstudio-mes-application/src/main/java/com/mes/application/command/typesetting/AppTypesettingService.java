@@ -4117,8 +4117,11 @@ public class AppTypesettingService {
         if (element == null || StringUtils.isBlank(element.getNestedSvg()) || !isPositiveDimension(element.getWidth())) {
             throw new IllegalArgumentException("来源残版图纸无效：" + sourceId);
         }
-        var plan = QuantityGangingPlan.of(element.getHeight(), input.getTotalQuantity());
-        boolean ganged = plan.sheetQuantity() > 0;
+        var plan = input.getTargetHeightMm() == null
+                ? QuantityGangingPlan.legacy(element.getHeight(), input.getTotalQuantity())
+                : QuantityGangingPlan.of(element.getHeight(), input.getTotalQuantity(), input.getTargetHeightMm());
+        boolean ganged = plan.capacity() > 1 && plan.sheetQuantity() > 0;
+        int directQuantity = ganged ? plan.directQuantity() : input.getTotalQuantity();
         int count = ganged ? plan.capacity() : 1;
         boolean reusesSourceId = sourceId.equals(recordId);
         if (input.getSections().size() != count || reusesSourceId != (count == 1)
@@ -4127,7 +4130,7 @@ public class AppTypesettingService {
                 || element.getHeight().multiply(BigDecimal.valueOf(count)).compareTo(input.getHeightMm()) != 0) {
             throw new IllegalArgumentException("按量拼版任务与来源不一致：" + sourceId);
         }
-        List<String> fronts = ganged && plan.directQuantity() > 0 ? List.of(recordId, sourceId) : List.of(recordId);
+        List<String> fronts = ganged && directQuantity > 0 ? List.of(recordId, sourceId) : List.of(recordId);
         List<String> plateIds = hasMirrorSvg(source)
                 ? fronts.stream().flatMap(id -> Stream.of(id, PrintSource.mirrorId(id))).toList() : fronts;
         if (createCopy) {
@@ -4140,10 +4143,10 @@ public class AppTypesettingService {
             copy.setElement(drawing);
             copy.setId(sourceId);
             copy.setTypesettingId(resultLayoutId(sourceId));
-            copy.setQuantity(plan.directQuantity());
-            copy.setLeaveQuantity(plan.directQuantity());
+            copy.setQuantity(directQuantity);
+            copy.setLeaveQuantity(directQuantity);
             copy.setQuantityGroupPlateIds(plateIds);
-            copy.setStatus((plan.directQuantity() > 0 ? TypesettingResultStatus.PENDING_FORME
+            copy.setStatus((directQuantity > 0 ? TypesettingResultStatus.PENDING_FORME
                     : TypesettingResultStatus.CONFIRMED).getCode());
             if (copy.getParcelNumber() == null) {
                 copy.setParcelNumber(typesettingSequencePoolService.nextSequence(factory,
@@ -4159,7 +4162,7 @@ public class AppTypesettingService {
             source = copy;
         }
         if (!pending && (!plateIds.equals(source.getQuantityGroupPlateIds())
-                || !Objects.equals(source.getQuantity(), plan.directQuantity()))) {
+                || !Objects.equals(source.getQuantity(), directQuantity))) {
             throw new IllegalStateException("来源残版已用于其他制版任务：" + sourceId);
         }
         if (pending) {
@@ -4180,9 +4183,9 @@ public class AppTypesettingService {
                 throw new IllegalStateException("按量拼版结果与任务不匹配：" + recordId);
             }
         }
-        if (pending && plan.directQuantity() > 0) {
+        if (pending && directQuantity > 0) {
             typesettingResultService.prepareQuantityDirectForme(source, source.getParcelNumber(),
-                    plan.directQuantity(), plateIds);
+                    directQuantity, plateIds);
         }
         fronts.forEach(this::generateNormalizedForme);
     }
@@ -4231,12 +4234,16 @@ public class AppTypesettingService {
         result.setStatus(TypesettingResultStatus.PENDING_FORME.getCode());
         result.setTemplateCode("1/1");
         result.setSingleBoard(false);
-        result.setBoardType(isNormalizedFullHeight(input.getHeightMm()) ? FULL_BOARD : REMAINDER_BOARD);
+        result.setBoardType(input.getTargetHeightMm() != null || isNormalizedFullHeight(input.getHeightMm())
+                ? FULL_BOARD : REMAINDER_BOARD);
         result.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
         result.applyLayoutModeConfig();
         result.setQuantity(quantity);
         result.setLeaveQuantity(quantity);
         result.setQuantityGroupPlateIds(plateIds);
+        if (input.getTargetHeightMm() != null) {
+            result.setRequestedCopies(input.getTotalQuantity());
+        }
         result.setMaterialConfig(first.getMaterialConfig());
         result.setMaterialConfigs(first.getMaterialConfigs());
         result.setIsUrgent(sources.stream().anyMatch(source -> Boolean.TRUE.equals(source.getIsUrgent())));
