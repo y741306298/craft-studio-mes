@@ -85,6 +85,7 @@ public class TypesettingPrintTaskRepositoryImp extends BaseRepositoryImp<Typeset
         Query query = new SoftDeleteQuery(criteria).withReadPreference(ReadPreference.primary())
                 .with(Sort.by("createTime", "_id"));
         query.fields().include("typesettingCode").include("data");
+        query.addCriteria(Criteria.where("status").ne(TypesettingPrintTaskStatus.WAITING_GROUP.getCode()));
         return mongoTemplate.find(query, poClass()).stream().map(TypesettingPrintTaskPo::toDO).toList();
     }
 
@@ -118,6 +119,14 @@ public class TypesettingPrintTaskRepositoryImp extends BaseRepositoryImp<Typeset
                     .setOnInsert("status", task.getStatus())
                     .setOnInsert("data", task.getData())
                     .setOnInsert("createTime", now).setOnInsert("updateTime", now));
+            // 仅发布尚未分配设备的任务。回调并发或重试不能重置已领取任务。
+            if (TypesettingPrintTaskStatus.PENDING.getCode().equals(task.getStatus())) {
+                bulk.updateOne(Query.query(Criteria.where("_id").is(id)
+                                .and("manufacturerMetaId").is(task.getManufacturerMetaId())
+                                .and("status").is(TypesettingPrintTaskStatus.WAITING_GROUP.getCode())),
+                        new Update().set("deviceInfoId", task.getDeviceInfoId()).set("deviceCode", task.getDeviceCode())
+                                .set("status", task.getStatus()).set("data", task.getData()).set("updateTime", now));
+            }
         }
         bulk.execute();
     }

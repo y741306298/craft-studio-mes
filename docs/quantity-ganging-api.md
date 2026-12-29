@@ -57,6 +57,19 @@ curl -X POST \
 - 同一次请求共用一个 `NORMALIZED_FORME` 工作流。所有印版制版完成后，按大版、原尺寸尾版的顺序自动分组。双面时每张正面后紧跟对应的 `-Mirror` 反面，反面沿用正面的数量，不重复划转工件。
 - 待拼来源的[自动下发和打印完成](printing-plate-api.md)仍按每张印版的剩余量乘以各子版用量累计工件。请确保原工件的“排版中”数量足够。其他状态的副本独立分组，自动下发和打印完成时不重复划转原工件。接口不会增加订单或工件库存。
 
+## 打印任务
+
+每张印版制版成功后，系统按印版主键在 `typesetting_print_task` 写入一条打印任务和一条 PLT 切割任务。单面 1201 张示例共 4 条任务。满版先完成时可先查到 2 条，状态为“待分组”，设备还不能领取。整组制版完成并分配设备后，任务转为“待领取”。重复回调不会重置已领取的任务。
+
+在 MongoDB 中将两个 ID 换成接口实际返回值，省略为空的 ID。双面印版还需加入对应的 `-Mirror` 主键。
+
+```javascript
+db.typesetting_print_task.find(
+  { typesettingCode: { $in: ["<sheetRecordId>", "<directRecordId>"] } },
+  { typesettingCode: 1, typesettingInfoId: 1, status: 1, deviceCode: 1 }
+)
+```
+
 ## 查询与失败处理
 
 返回 `graphicsTaskId` 表示任务已入队。使用[图形工作流查询与重试接口](imgutil-async-api.md)跟踪提交状态，制版回调后用 `POST /api/manufacturerSide/printingPlate/list` 按订单或组号核对印版、数量和打印状态。工作流提交成功与算法回调完成是两个阶段。

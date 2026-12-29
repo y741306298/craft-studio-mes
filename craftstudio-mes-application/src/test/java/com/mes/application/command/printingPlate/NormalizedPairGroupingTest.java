@@ -98,6 +98,27 @@ class NormalizedPairGroupingTest {
     }
 
     @Test
+    void completedSheetHasPrintAndCutTasksBeforeTailArrives() {
+        var sheet = fullCallback("reprint-sheet");
+        var ids = List.of("reprint-sheet", "reprint-tail");
+        sheet.setQuantityGroupPlateIds(ids);
+        var plate = plate("reprint-sheet");
+        plate.setLeaveQuantity(200);
+        when(plates.findForGangedGroup("factory", List.of("reprint-sheet"))).thenReturn(List.of(plate));
+        when(plates.findPrintSources("factory", Set.of("reprint-sheet"))).thenReturn(List.of(new PrintSource(
+                "reprint-sheet", "batch", java.util.Collections.nCopies(6, cell("TYPESETTING", "reprint-tail")), null)));
+        source("reprint-tail", "part");
+        service.groupAfterNormalizedForme(sheet);
+        verify(tasks).insertGroupTasksIfAbsent(argThat(group -> group.size() == 2
+                && group.stream().allMatch(task -> "待分组".equals(task.getStatus())
+                        && "reprint-sheet".equals(task.getTypesettingCode()))
+                && group.getFirst().getData().getJsons().equals(List.of("reprint-sheet.json"))
+                && group.getLast().getData().getPlts().size() == 2));
+        verifyNoInteractions(devices);
+        verify(pieces, never()).preparePlateForPrinting(any(), any(), any());
+    }
+
+    @Test
     void quantityGroupWaitsForBothPlatesAndCountsEveryChildForEachCopy() {
         var ids = List.of("sheet", "source");
         var direct = fullCallback("source");
@@ -106,8 +127,14 @@ class NormalizedPairGroupingTest {
         var sheet = fullCallback("sheet");
         sheet.setQuantityGroupPlateIds(ids);
         when(results.allCompleted("factory", ids)).thenReturn(false, true);
+        when(plates.findForGangedGroup("factory", List.of("source"))).thenReturn(List.of(plate("source")));
+        source("source", "part");
         service.groupAfterNormalizedForme(direct);
-        verifyNoInteractions(plates, pieces, devices, tasks);
+        verify(tasks).insertGroupTasksIfAbsent(argThat(group -> group.size() == 2 && group.stream()
+                .allMatch(task -> "待分组".equals(task.getStatus()) && task.getDeviceCode().isEmpty()
+                        && "source".equals(task.getTypesettingCode()))));
+        verifyNoInteractions(devices);
+        verify(plates, never()).reserveGangedGroup(any(), any(), any(), any());
 
         var fullPlate = plate("sheet");
         fullPlate.setLeaveQuantity(200);
@@ -154,7 +181,7 @@ class NormalizedPairGroupingTest {
         callback.setQuantityGroupPlateIds(ids);
         when(results.allCompleted("factory", ids)).thenReturn(false, true);
         service.groupAfterNormalizedForme(callback);
-        verifyNoInteractions(plates, pieces, devices, tasks);
+        verifyNoInteractions(pieces, devices, tasks);
         when(plates.findForGangedGroup("factory", ids)).thenReturn(List.of(plate("sheet"), plate("sheet-Mirror")));
         service.groupAfterNormalizedForme(callback);
         verify(plates).findForGangedGroup("factory", ids);

@@ -214,6 +214,8 @@ public class AppPrintingPlateService {
         String factory = finished.getManufacturerMetaId();
         List<String> quantityGroup = finished.getQuantityGroupPlateIds();
         if (quantityGroup != null && !quantityGroup.isEmpty()) {
+            // 每面独立落库，尾版或反面尚未回调时也保留已生成的文件任务。
+            stageQuantityTasks(factory, finished.getId());
             // 按量拼版仅按此次任务的成员分组，先到的余数、满版或任一反面都不能单独下发。
             if (!layouts.allCompleted(factory, quantityGroup)) {
                 return;
@@ -313,6 +315,18 @@ public class AppPrintingPlateService {
                 .forEach(board -> ids.addAll(sideIds(board.getId(), hasMirror(board))));
         ids.addAll(gangedIds);
         groupForPrinting(factory, groupKey, ids, gangedIds.isEmpty() ? null : gangedIds.getFirst());
+    }
+
+    private void stageQuantityTasks(String factory, String plateId) {
+        for (var plate : plates.findForGangedGroup(factory, List.of(plateId))) {
+            if (!readyForGangedPrinting(plate)) {
+                continue;
+            }
+            var sources = loadSources(factory, plateId);
+            var pieces = resolvePrintQuantities(sources, plateId, 1);
+            printTasks.insertGroupTasksIfAbsent(printTaskFactory.buildWaiting(
+                    factory, normalizedFiles(plate, sources), pieces.keySet()));
+        }
     }
 
     private void groupForPrinting(String factory, String groupKey, List<String> ids, String requiredPlateId) {

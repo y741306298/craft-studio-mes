@@ -47,6 +47,32 @@ class GroupDownloadTaskRepositoryTest {
     }
 
     @Test
+    void stagedTaskIsPublishedOnceEvenWhenCallbacksRepeat() {
+        var task = new TypesettingPrintTask();
+        task.setManufacturerMetaId("factory");
+        task.setTypesettingCode("sheet");
+        task.setTypesettingInfoId("batch");
+        var data = new com.mes.domain.manufacturer.typesetting.vo.TypesettingDownloadTaskData();
+        data.setJsons(List.of("sheet.json"));
+        task.setData(data);
+        task.setStatus("待分组");
+        var ids = List.of("sheet");
+        tasks.insertGroupTasksIfAbsent(List.of(task));
+        assertTrue(tasks.findForPlates("factory", ids, PRINT).isEmpty());
+        assertTrue(tasks.claimForPlates("factory", ids, PRINT).isEmpty());
+        task.setStatus("待领取");
+        task.setDeviceCode(List.of("P1"));
+        tasks.insertGroupTasksIfAbsent(List.of(task));
+        assertEquals(List.of("P1"), tasks.findById("normalized:sheet:batch").getDeviceCode());
+        assertEquals(1, tasks.claimForPlates("factory", ids, PRINT).size());
+        tasks.insertGroupTasksIfAbsent(List.of(task));
+        task.setStatus("待分组");
+        tasks.insertGroupTasksIfAbsent(List.of(task));
+        assertEquals("已领取", tasks.findById("normalized:sheet:batch").getStatus());
+        assertEquals(1, mongo.getCollection("typesetting_print_task").countDocuments());
+    }
+
+    @Test
     void claimsOnlyPendingTasksOfRequestedKindAndKeepsAllDownloadsReadable() {
         mongo.getCollection("printingPlate").insertMany(List.of(
                 plate("a", 2), plate("b", 1), plate("c", 3).append("groupId", "other"),

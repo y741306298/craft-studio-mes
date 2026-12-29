@@ -80,6 +80,11 @@ public class PrintTaskFactory {
         return new Targets(factory, device, cutters.isEmpty() ? List.of(device) : cutters);
     }
 
+    /** 生成文件清单，设备在整组就绪时统一分配。 */
+    List<TypesettingPrintTask> buildWaiting(String factory, PlateFiles files, Set<String> pieceIds) {
+        return build(new Targets(factory, null, List.of()), files, pieceIds, false);
+    }
+
     public List<TypesettingPrintTask> build(Targets targets, PlateFiles files, Set<String> pieceIds,
                                              boolean skipPieceMarks) {
         Set<String> images = new LinkedHashSet<>();
@@ -113,7 +118,7 @@ public class PrintTaskFactory {
         main.setJsons(StringUtils.isBlank(files.json()) ? List.of() : List.of(files.json()));
         main.setMarks(new ArrayList<>(marks));
         main.setPlts(List.of());
-        TypesettingPrintTask print = task(targets.factory(), layoutId, files.plateId(), List.of(targets.device()), main);
+        TypesettingPrintTask print = task(targets.factory(), layoutId, files.plateId(), targets.device() == null ? List.of() : List.of(targets.device()), main);
         if (files.plts().isEmpty()) {
             return List.of(print);
         }
@@ -130,7 +135,7 @@ public class PrintTaskFactory {
         List<String> ids = targets.stream().map(ManufacturerDeviceCfg::getDeviceInfoId).distinct().toList();
         List<String> codes = targets.stream().map(ManufacturerDeviceCfg::getDeviceCode).distinct().toList();
         data.setId(plateId);
-        data.setDeviceInfoId(ids.getFirst());
+        data.setDeviceInfoId(ids.isEmpty() ? null : ids.getFirst());
         data.setDeviceInfoIds(ids);
         data.setDeviceCodes(codes);
         TypesettingPrintTask task = new TypesettingPrintTask();
@@ -139,7 +144,8 @@ public class PrintTaskFactory {
         task.setTypesettingCode(plateId);
         task.setDeviceInfoId(ids);
         task.setDeviceCode(codes);
-        task.setStatus(TypesettingPrintTaskStatus.PENDING.getCode());
+        task.setStatus((targets.isEmpty() ? TypesettingPrintTaskStatus.WAITING_GROUP
+                : TypesettingPrintTaskStatus.PENDING).getCode());
         task.setData(data);
         return task;
     }

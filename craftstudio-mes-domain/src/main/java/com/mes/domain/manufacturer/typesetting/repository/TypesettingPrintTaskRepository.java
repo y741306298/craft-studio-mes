@@ -22,6 +22,6 @@ public interface TypesettingPrintTaskRepository extends BaseRepository<Typesetti
     /** 设备轮询只可更新仍待领取、且剩余设备列表未变化的任务。 */
     boolean updatePendingTargets(TypesettingPrintTask task, List<String> expectedDeviceCodes);
 
-    /** 自动分组的重试只补建缺失任务，不重置已领取状态和剩余领取设备。 */
+    /** 补建缺失任务并将待分组任务发布到设备，不重置已领取状态和剩余领取设备。 */
     void insertGroupTasksIfAbsent(List<TypesettingPrintTask> tasks);
 }
