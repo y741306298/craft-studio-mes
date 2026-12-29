@@ -11,7 +11,10 @@
 | `typesettingResultId` | 字符串，必填 | 正面排版结果的 `typesettingResult._id`。可从 `GET /api/manufacturerSide/typesettingResult/listByTypesettingId` 返回的 `id` 获取 |
 | `totalQuantity` | 正整数，必填 | 需要印出的原图总张数，范围为 1 到 2147483647。原图中包含的零件数保持不变 |
 
-来源须为本厂未被占用的规范化待拼残版（`pending_ganging`），有材料、订单号、有效的 `element.nestedSvg` 和原始宽高。订单及工艺条件沿用[正式残版拼版](normalized-layout.md)。接口按来源记录确定工厂，登录工厂须与其一致。定时拼版仍会运行，请在来源被选走或转入直接制版前提交。
+来源须为本厂规范化排版的原始正面残版，有材料、订单号、有效的 `element.nestedSvg` 和原始宽高。订单及工艺条件沿用[正式残版拼版](normalized-layout.md)。接口按来源记录确定工厂，登录工厂须与其一致。来源状态不限，支持 `completed`。
+
+- `pending_ganging` 仍沿用原任务流程，校验占用情况，有余数时沿用来源主键。
+- 其他状态按原图重新制版，每次提交生成独立副本，原排版和原印版保持不变。尾版主键以响应中的 `directRecordId` 为准。重复提交会创建新任务。
 
 ```bash
 curl -X POST \
@@ -19,7 +22,7 @@ curl -X POST \
   "${MES_BASE_URL}/api/manufacturerSide/normalizedLayout/gangUpByQuantity?typesettingResultId=67405e8fa31b2cecf279c314&totalQuantity=1201"
 ```
 
-## 1200 × 400 mm 的单面示例
+## 1200 × 400 mm 的单面示例（待拼来源）
 
 最大板高为 2400 mm，每版可放 6 张。1201 张需要印 200 张大版，剩下的 1 张直接使用原图。成功入队返回 HTTP 200，以下为 `ApiResponse.data` 示例。
 
@@ -52,7 +55,7 @@ curl -X POST \
 - 恰好整除时只生成大版，`directQuantity` 为 0，`directRecordId` 为空。总数不足一张大版或每版只能放一张时，全部按原图直接制版，`sheetQuantity` 为 0，`sheetRecordId` 为空。
 - 余数沿用超时残版的原图、尺寸、包裹、标签和切割规则，无需等待 2 分钟，也不再参与自动拼版。装箱、SP3 和 SP12 规则详见[制版请求格式](forme-generation-request-format.md)。
 - 同一次请求共用一个 `NORMALIZED_FORME` 工作流。所有印版制版完成后，按大版、原尺寸尾版的顺序自动分组。双面时每张正面后紧跟对应的 `-Mirror` 反面，反面沿用正面的数量，不重复划转工件。
-- [自动下发和打印完成](printing-plate-api.md)仍按每张印版的剩余量乘以各子版用量累计工件。请确保原工件的“排版中”数量足够。接口不会增加订单或工件库存。
+- 待拼来源的[自动下发和打印完成](printing-plate-api.md)仍按每张印版的剩余量乘以各子版用量累计工件。请确保原工件的“排版中”数量足够。其他状态的副本独立分组，自动下发和打印完成时不重复划转原工件。接口不会增加订单或工件库存。
 
 ## 查询与失败处理
 
@@ -60,7 +63,7 @@ curl -X POST \
 
 | HTTP 状态 | 处理方式 |
 | --- | --- |
-| 400 | 检查主键、数量、来源状态、工厂、工艺及原图尺寸。来源已占用时先查询已有任务 |
+| 400 | 检查主键、数量、来源版型、工厂、工艺及原图尺寸。来源已占用时先查询已有任务 |
 | 429 | 图形队列积压，稍后重试 |
 | 502 | 检查 Compbus 执行日志和来源 SVG 的 OSS 下载 |
 | 503 | 需要合拼时配置 `mes.compbus.python` 和 `craftstudio-compbus`。仅原尺寸直接制版无需 Compbus |

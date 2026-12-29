@@ -61,9 +61,10 @@ class QuantityGangingTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"1201,false", "1201,true", "1200,false", "5,false", "1205,false"})
+    @CsvSource({"1201,false,false", "1201,true,false", "1200,false,false", "5,false,false", "1205,false,false",
+            "1201,true,true", "1200,false,true", "5,false,true"})
     @SuppressWarnings("unchecked")
-    void rendersOncePerSideAndPersistsCopiesOnCallback(int total, boolean mirror) {
+    void rendersOncePerSideAndPersistsCopiesOnCallback(int total, boolean mirror, boolean reprint) {
         var layouts = mock(TypesettingResultRepository.class);
         var plates = mock(PrintingPlateRepository.class);
         var results = new TypesettingResultService(layouts, plates);
@@ -74,7 +75,7 @@ class QuantityGangingTest {
         source.setOrderId("order");
         source.setTypesettingId("batch");
         source.setBoardType(TypesettingResult.REMAINDER_BOARD);
-        source.setStatus(TypesettingResultStatus.PENDING_GANGING);
+        source.setStatus(reprint ? TypesettingResultStatus.COMPLETED : TypesettingResultStatus.PENDING_GANGING);
         source.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
         source.setTemplateCode("2/2");
         source.setParcelNumber(42);
@@ -133,11 +134,14 @@ class QuantityGangingTest {
                 new RemoteImage("img", "tag-" + imageIndex.incrementAndGet() + ".png", 15, 400));
 
         int count = total >= 6 ? 6 : 1;
-        String id = count > 1 ? "sheet" : "source";
+        String original = reprint ? "reprint-copy" : "source";
+        String sheetId = reprint ? "reprint-sheet" : "sheet";
+        String id = count > 1 ? sheetId : original;
         var sections = IntStream.range(0, count).mapToObj(i -> new GangedFormeInput.Section(
-                "source", "same-group", BigDecimal.valueOf(i * 400), element.getHeight())).toList();
+                original, "same-group", BigDecimal.valueOf(i * 400), element.getHeight())).toList();
         var input = new GangedFormeInput(count > 1 ? "sheet.svg" : "original.svg", element.getWidth(),
                 BigDecimal.valueOf(count * 400), sections, mirror ? "sheet-back.svg" : null, mirror ? sections : null, total);
+        if (reprint) input.setTemplateResultId("source");
         RemoteGraphics.enter(images, "job");
         try {
             var queued = JSON.parseObject(JSON.toJSONString(input), GangedFormeInput.class);
@@ -146,25 +150,29 @@ class QuantityGangingTest {
         } finally {
             RemoteGraphics.exit();
         }
+        if (reprint) {
+            assertEquals(TypesettingResultStatus.COMPLETED, source.getStatus());
+            assertNull(source.getQuantityGroupPlateIds());
+        }
         var ids = rows.get(id).getQuantityGroupPlateIds();
         assertEquals((total >= 6 ? 1 : 0) + (total % 6 > 0 ? 1 : 0), ids.size() / (mirror ? 2 : 1));
         var requests = ArgumentCaptor.forClass(NormalizedFormeGenerationRequest.class);
         verify(algorithm, times(ids.size())).generateNormalizedFormeAsync(requests.capture());
         if (total >= 6) {
-            var sheet = rows.get("sheet");
+            var sheet = rows.get(sheetId);
             assertEquals(TypesettingResult.FULL_BOARD, sheet.getBoardType());
             assertEquals(6, sheet.getGangedSections().size());
             assertEquals(6, sheet.getTypesettingCells().size());
             assertTrue(sheet.getTypesettingCells().stream().allMatch(cell ->
-                    "source".equals(cell.getSourceId()) && "TYPESETTING".equals(cell.getSourceType()) && cell.getQuantity() == 1));
+                    original.equals(cell.getSourceId()) && "TYPESETTING".equals(cell.getSourceType()) && cell.getQuantity() == 1));
             assertEquals(6, sheet.getMarks().size());
             assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
-            if (mirror) assertEquals(sheet.getMarks(), rows.get("sheet-Mirror").getMarks());
+            if (mirror) assertEquals(sheet.getMarks(), rows.get(sheetId + "-Mirror").getMarks());
         }
         if (total % 6 > 0) {
-            assertEquals("original.svg", rows.get("source").getElement().getNestedSvg());
-            assertEquals(400, rows.get("source").getElement().getHeight().intValueExact());
-            assertNull(rows.get("source").getGangedSections());
+            assertEquals("original.svg", rows.get(original).getElement().getNestedSvg());
+            assertEquals(400, rows.get(original).getElement().getHeight().intValueExact());
+            assertNull(rows.get(original).getGangedSections());
         }
         for (String plateId : ids.reversed()) {
             var response = new FormeGenerationResponse();
@@ -180,7 +188,7 @@ class QuantityGangingTest {
         var saved = ArgumentCaptor.forClass(PrintingPlate.class);
         verify(plates, times(ids.size())).add(saved.capture());
         for (var plate : saved.getAllValues()) {
-            assertEquals(plate.getId().startsWith("sheet") ? total / 6 : total % 6, plate.getQuantity());
+            assertEquals(plate.getId().startsWith(sheetId) ? total / 6 : total % 6, plate.getQuantity());
             assertEquals(plate.getQuantity(), plate.getLeaveQuantity());
             assertEquals(ids, rows.get(plate.getId()).getQuantityGroupPlateIds());
         }

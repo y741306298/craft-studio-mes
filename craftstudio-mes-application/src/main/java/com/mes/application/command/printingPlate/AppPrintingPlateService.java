@@ -220,7 +220,7 @@ public class AppPrintingPlateService {
             }
             groupForPrinting(factory, "normalized-quantity:" + quantityGroup.getFirst(), quantityGroup, null, true);
             // 同一订单原本等待此残版的普通满版也需要重新检查，不能一直停留在等待状态。
-            groupWaitingFullBoards(factory, finished.getOrderId());
+            if (!PrintSource.isReprint(finished.getId())) groupWaitingFullBoards(factory, finished.getOrderId());
             return;
         }
         if (PrintSource.isMirror(finished.getId(), null)) {
@@ -370,7 +370,7 @@ public class AppPrintingPlateService {
             Map<String, Integer> quantities = resolvePrintQuantities(sources, plate.getId(), plate.getLeaveQuantity());
             var files = normalizedFiles(plate, sources);
             tasks.addAll(printTaskFactory.build(targets, files, quantities.keySet(), false));
-            if (!PrintSource.isMirror(plate.getId(), plate.getTypesettingId())) {
+            if (!PrintSource.isReprint(plate.getId()) && !PrintSource.isMirror(plate.getId(), plate.getTypesettingId())) {
                 quantitiesByPlate.put(plate.getId(), quantities);
             }
         }
@@ -422,7 +422,7 @@ public class AppPrintingPlateService {
         if (completion == null) {
             throw new IllegalArgumentException("印版不存在、未开始打印或剩余数量无效");
         }
-        if (completion.leaveQuantity() > 0
+        if (completion.leaveQuantity() > 0 && !PrintSource.isReprint(completion.plateId())
                 && !PrintSource.isMirror(completion.plateId(), completion.typesettingId())) {
             productionPieces.completePrinting(manufacturerId, completion.completionId(),
                     resolvePrintQuantities(loadSources(manufacturerId, completion.plateId()),

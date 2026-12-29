@@ -13,6 +13,7 @@ import com.mes.application.command.typesetting.AppTypesettingService.GangedForme
 import com.mes.application.command.typesetting.support.OssTagUploadService;
 import com.mes.application.dto.req.typesetting.GangedFormeInput;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.mes.domain.manufacturer.procedureFlow.entity.ProcedureFlow;
@@ -235,6 +236,14 @@ class TestControllerTest {
         assertEquals(0, submitted.sheetQuantity());
         assertEquals(5, submitted.directQuantity());
         assertEquals("board", submitted.directRecordId());
+
+        source.setStatus(TypesettingResultStatus.COMPLETED);
+        var reprint = ganging.gangUpByQuantity("board", 5, null, null);
+        assertThat(reprint.directRecordId()).startsWith("reprint-");
+        var inputs = ArgumentCaptor.forClass(GangedFormeInput.class);
+        verify(typesettingService, org.mockito.Mockito.times(2)).submitGangedForme(eq("factory"), inputs.capture());
+        assertEquals("board", inputs.getValue().getTemplateResultId());
+        assertEquals(reprint.directRecordId(), inputs.getValue().getSections().getFirst().getSourceResultId());
         assertThat(submitted.sheetRecordId()).isNull();
         verifyNoInteractions(uploads);
     }
@@ -531,6 +540,7 @@ class TestControllerTest {
 
     private static TypesettingResult remainder(String id, long resultTime, String height) {
         TypesettingResult result = new TypesettingResult();
+        result.setStatus(TypesettingResultStatus.PENDING_GANGING);
         result.setId(id);
         result.setOrderId(id + "-order");
         result.setCreateTime(new Date(resultTime));

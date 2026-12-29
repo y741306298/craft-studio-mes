@@ -58,22 +58,30 @@ public class TypesettingResultService {
         if (source == null || StringUtils.isBlank(source.getManufacturerMetaId())
                 || (authenticatedFactory != null && !source.getManufacturerMetaId().equals(authenticatedFactory.trim()))
                 || PrintSource.isMirror(source.getId(), source.getTypesettingId())
-                || source.getStatus() != TypesettingResultStatus.PENDING_GANGING
                 || !TypesettingResult.REMAINDER_BOARD.equals(source.getBoardType())
                 || !TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(source.getLayoutMode())
                 || StringUtils.isBlank(source.getOrderId())
                 || (source.getGangedSections() != null && !source.getGangedSections().isEmpty())) {
-            throw new IllegalArgumentException("找不到本工厂可按量拼版的待拼残版");
+            throw new IllegalArgumentException("找不到本工厂可按量拼版的原始残版");
         }
-        if (!resultRepository.findActiveGangedSourceIds(List.of(source.getId())).isEmpty()) {
+        if (source.getStatus() == TypesettingResultStatus.PENDING_GANGING
+                && !resultRepository.findActiveGangedSourceIds(List.of(source.getId())).isEmpty()) {
             throw new IllegalArgumentException("来源残版已被占用");
         }
-        attachRemainderMirrors(source.getManufacturerMetaId(), List.of(source));
+        attachRemainderMirrors(source.getManufacturerMetaId(), List.of(source), false);
         return source;
     }
 
     /** 独立保存的反面按原排版批次和版序匹配，不占第二个拼版位置，时间范围以正面为准。 */
     private void attachRemainderMirrors(String factory, Collection<TypesettingResult> fronts) {
+        attachRemainderMirrors(factory, fronts, true);
+    }
+
+    public TypesettingResultInfo quantityTemplate(String id, String factory) {
+        return toInfo(findQuantityGangingSource(id, factory), null);
+    }
+
+    private void attachRemainderMirrors(String factory, Collection<TypesettingResult> fronts, boolean pendingOnly) {
         record Template(String batch, String code, String order) {}
         Map<Template, TypesettingResult> missing = new HashMap<>();
         for (TypesettingResult board : fronts) {
@@ -87,9 +95,10 @@ public class TypesettingResultService {
             return;
         }
         List<String> batches = missing.keySet().stream().map(Template::batch).distinct().toList();
-        var mirrors = resultRepository.filterList(1, Integer.MAX_VALUE, Map.of(
-                "manufacturerMetaId", factory, "typesettingId_in", batches,
-                "status", TypesettingResultStatus.PENDING_GANGING.getCode(), "boardType", TypesettingResult.REMAINDER_BOARD));
+        Map<String, Object> filters = new HashMap<>(Map.of("manufacturerMetaId", factory,
+                "typesettingId_in", batches, "boardType", TypesettingResult.REMAINDER_BOARD));
+        if (pendingOnly) filters.put("status", TypesettingResultStatus.PENDING_GANGING.getCode());
+        var mirrors = resultRepository.filterList(1, Integer.MAX_VALUE, filters);
         for (TypesettingResult mirror : mirrors) {
             TypesettingResult front = missing.get(new Template(mirror.getTypesettingId(), mirror.getTemplateCode(),
                     mirror.getOrderId()));

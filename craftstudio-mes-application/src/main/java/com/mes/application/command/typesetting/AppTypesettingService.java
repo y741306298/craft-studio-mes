@@ -4044,13 +4044,17 @@ public class AppTypesettingService {
     private GangedFormeTask enqueueRemainderForme(String manufacturerMetaId, GangedFormeInput input) {
         // 任务独立编号，避免准备阶段失败后下一轮批处理命中已失败的工作流。
         String taskId = UUID.randomUUID().toString();
-        String recordId = taskId;
+        String recordId = input.getTemplateResultId() == null ? taskId : PrintSource.REPRINT_PREFIX + taskId;
         String batchId = resultLayoutId(recordId);
         if (input.getSections().size() == 1) {
             recordId = input.getSections().getFirst().getSourceResultId();
-            var source = typesettingResultService.findResultInfoById(recordId);
-            validateDirectSource(source, manufacturerMetaId);
-            batchId = source.getTypesettingId();
+            if (input.getTemplateResultId() != null) {
+                batchId = resultLayoutId(recordId);
+            } else {
+                var source = typesettingResultService.findResultInfoById(recordId);
+                validateDirectSource(source, manufacturerMetaId);
+                batchId = source.getTypesettingId();
+            }
         }
         var job = graphicsWorkflowService.submit(GraphicsWorkflowService.NORMALIZED_FORME,
                 Map.of("id", recordId, "manufacturerMetaId", manufacturerMetaId, "ganging", input),
@@ -4100,8 +4104,12 @@ public class AppTypesettingService {
     private void generateQuantityFormes(String recordId, String factory, GangedFormeInput input) {
         String sourceId = input.getSections().getFirst().getSourceResultId();
         var source = typesettingResultService.findResultInfoById(sourceId);
+        boolean createCopy = source == null && input.getTemplateResultId() != null;
+        if (createCopy) {
+            source = typesettingResultService.quantityTemplate(input.getTemplateResultId(), factory);
+        }
         validateDirectSource(source, factory);
-        boolean pending = TypesettingResultStatus.PENDING_GANGING.getCode().equals(source.getStatus());
+        boolean pending = !createCopy && TypesettingResultStatus.PENDING_GANGING.getCode().equals(source.getStatus());
         if (pending) {
             source = typesettingResultService.findGangingSourceInfos(factory, List.of(sourceId)).getFirst();
         }
@@ -4122,6 +4130,34 @@ public class AppTypesettingService {
         List<String> fronts = ganged && plan.directQuantity() > 0 ? List.of(recordId, sourceId) : List.of(recordId);
         List<String> plateIds = hasMirrorSvg(source)
                 ? fronts.stream().flatMap(id -> Stream.of(id, PrintSource.mirrorId(id))).toList() : fronts;
+        if (createCopy) {
+            // 仅复制原图与生产资料，避免沿用历史制版文件、工作流和印版主键。
+            var copy = new TypesettingResultInfo();
+            BeanUtils.copyProperties(source, copy, "element", "marks", "confirmationWorkflowId",
+                    "confirmationPreviousStatus", "remark", "createTime", "updateTime", "pendingGangingSince");
+            var drawing = new TypesettingElement();
+            BeanUtils.copyProperties(element, drawing, "json", "formeSvg", "plt");
+            copy.setElement(drawing);
+            copy.setId(sourceId);
+            copy.setTypesettingId(resultLayoutId(sourceId));
+            copy.setQuantity(plan.directQuantity());
+            copy.setLeaveQuantity(plan.directQuantity());
+            copy.setQuantityGroupPlateIds(plateIds);
+            copy.setStatus((plan.directQuantity() > 0 ? TypesettingResultStatus.PENDING_FORME
+                    : TypesettingResultStatus.CONFIRMED).getCode());
+            if (copy.getParcelNumber() == null) {
+                copy.setParcelNumber(typesettingSequencePoolService.nextSequence(factory,
+                        TypesettingSequenceUsageType.NORMALIZED_PARCEL_NUMBER));
+            }
+            if (BoardPacking.isSingleRemainder(copy) && copy.getBoardParcel() == null) {
+                var packing = BoardPacking.planSingleRemainder(copy,
+                        packagingBoxService.findActiveByHeight(factory, BoardPacking.SINGLE_BOX_HEIGHT_MM));
+                copy.setBoardParcel(packing.parcel());
+                copy.setBackFold(packing.items().getFirst().fold());
+            }
+            typesettingResultService.add(copy);
+            source = copy;
+        }
         if (!pending && (!plateIds.equals(source.getQuantityGroupPlateIds())
                 || !Objects.equals(source.getQuantity(), plan.directQuantity()))) {
             throw new IllegalStateException("来源残版已用于其他制版任务：" + sourceId);
@@ -4439,7 +4475,8 @@ public class AppTypesettingService {
         if (ganged) {
             // 同图各段共享工艺和装箱资料。余数直制时，原记录已经离开待拼队列。
             List<String> sourceIds = sections.stream().map(GangedFormeSection::sourceResultId).distinct().toList();
-            if (result.getQuantityGroupPlateIds() != null && result.getQuantityGroupPlateIds().contains(sourceIds.getFirst())) {
+            if (result.getQuantityGroupPlateIds() != null && (PrintSource.isReprint(result.getId())
+                    || result.getQuantityGroupPlateIds().contains(sourceIds.getFirst()))) {
                 var source = typesettingResultService.findResultInfoById(sourceIds.getFirst());
                 validateDirectSource(source, manufacturerMetaId);
                 if (!result.getQuantityGroupPlateIds().equals(source.getQuantityGroupPlateIds())) {

@@ -6,7 +6,9 @@ import com.mes.application.command.typesetting.AppTypesettingService.GangedForme
 import com.mes.application.command.typesetting.QuantityGangingPlan;
 import com.mes.application.command.typesetting.support.OssTagUploadService;
 import com.mes.application.dto.req.typesetting.GangedFormeInput;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.mes.domain.order.enums.OrderStatus;
@@ -94,10 +96,18 @@ public class RemainderBoardGangingService {
             input = new GangedFormeInput(element.getNestedSvg(), element.getWidth(), element.getHeight(),
                     List.of(new GangedFormeInput.Section(source.getId(), source.getId(), BigDecimal.ZERO, element.getHeight())));
         }
+        if (source.getStatus() != TypesettingResultStatus.PENDING_GANGING) {
+            String copyId = PrintSource.REPRINT_PREFIX + UUID.randomUUID();
+            input.setTemplateResultId(source.getId());
+            input.getSections().forEach(section -> section.setSourceResultId(copyId));
+            if (input.getMirrorSections() != null) {
+                input.getMirrorSections().forEach(section -> section.setSourceResultId(copyId));
+            }
+        }
         input.setTotalQuantity(totalQuantity);
         var task = appTypesettingService.submitGangedForme(factory, input);
         return new QuantityResult(source.getId(), totalQuantity, plan.capacity(), plan.sheetQuantity(), plan.directQuantity(),
-                plan.sheetQuantity() > 0 ? task.recordId() : null, plan.directQuantity() > 0 ? source.getId() : null,
+                plan.sheetQuantity() > 0 ? task.recordId() : null, plan.directQuantity() > 0 ? input.getSections().getFirst().getSourceResultId() : null,
                 task.graphicsTaskId());
     }
 

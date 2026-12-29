@@ -11,6 +11,7 @@ import com.mes.domain.manufacturer.printingPlate.entity.PrintingPlate;
 import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
 import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
+import com.mes.domain.manufacturer.printingPlate.vo.PrintCompletion;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintingPlateElement;
 import com.mes.domain.manufacturer.productionPiece.entity.ProductionPiece;
 import com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService;
@@ -123,6 +124,27 @@ class NormalizedPairGroupingTest {
         verify(pieces).preparePlateForPrinting("factory", "sheet", Map.of("part", 1200));
         verify(pieces).preparePlateForPrinting("factory", "source", Map.of("part", 1));
         verify(tasks).insertGroupTasksIfAbsent(argThat(group -> group.size() == 4));
+    }
+
+    @Test
+    void quantityReprintDispatchesAndCompletesWithoutConsumingOriginalPieces() {
+        String id = "reprint-copy";
+        var ids = List.of(id);
+        var copy = fullCallback(id);
+        copy.setQuantityGroupPlateIds(ids);
+        when(results.allCompleted("factory", ids)).thenReturn(true);
+        when(plates.findForGangedGroup("factory", ids)).thenReturn(List.of(plate(id)));
+        when(plates.reserveGangedGroup(eq("factory"), any(), eq("P1"), any())).thenReturn(true);
+        when(devices.findForPrintDispatch("factory")).thenReturn(List.of(first));
+        source(id, "part");
+        service.groupAfterNormalizedForme(copy);
+        verify(plates).openGangedGroupForPrinting(eq("factory"), argThat(group -> group.plateIds().equals(ids)));
+        var completion = new PrintCompletion(id, "factory", "batch", 1, "done");
+        when(plates.beginCompletion("factory", id)).thenReturn(completion);
+        when(plates.completePrinting(completion)).thenReturn(true);
+        service.completeById("factory", id, "factory");
+        verify(pieces, never()).preparePlateForPrinting(any(), any(), any());
+        verify(pieces, never()).completePrinting(any(), any(), any());
     }
 
     @Test

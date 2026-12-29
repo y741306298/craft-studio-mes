@@ -20,6 +20,13 @@ public class GangedFormeInput {
     private List<Section> mirrorSections;
     /** 仅单图按量拼版设置。普通多来源拼版仍禁止重复来源。 */
     private Integer totalQuantity;
+    /** 非待拼原图仅作模板，分段引用本次任务的独立副本。 */
+    private String templateResultId;
+
+    public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections,
+                            String mirrorSvgUrl, List<Section> mirrorSections, Integer totalQuantity) {
+        this(svgUrl, widthMm, heightMm, sections, mirrorSvgUrl, mirrorSections, totalQuantity, null);
+    }
 
     public GangedFormeInput(String svgUrl, BigDecimal widthMm, BigDecimal heightMm, List<Section> sections,
                             String mirrorSvgUrl, List<Section> mirrorSections) {

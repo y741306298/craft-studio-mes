@@ -7,6 +7,12 @@ import java.util.Map;
 
 /** 自动下发和报备共用的排版来源，包含残版自己的标记。 */
 public record PrintSource(String id, String typesettingId, List<TypesettingSourceCell> cells, Map<String, String> marks) {
+    public static final String REPRINT_PREFIX = "reprint-";
+
+    public static boolean isReprint(String id) {
+        return id != null && id.startsWith(REPRINT_PREFIX);
+    }
+
     public static String mirrorId(String frontId) {
         return frontId + "-Mirror";
     }
