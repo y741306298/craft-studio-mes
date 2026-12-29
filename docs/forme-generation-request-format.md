@@ -41,11 +41,15 @@ forme 的刀型、SVG、边距、标记、定位点，以及 outputs、uploadCon
 
 ## 原排版结果边框切割线
 
-`autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。满版、超时直接制版和拼版均按整张板切一个外框，跳过 SP12 时仍保留 SP3。
+`autoLayout` 和 `gangUpRemainderBoards` 制版时，每面在 `forme.machiningManifest.globalMachining.items` 中追加一个 SP3 切割项。跳过 SP12 时仍保留 SP3。正反面均发送 `forme.machiningMode.microJoint = false`，每条边在中点两侧各留 1.5 mm，形成一个 3 mm 的断口。
 
-正反面均发送 `forme.machiningMode.microJoint = false`。SP3 外框从上边开始顺时针切割，每条边在中点两侧各留 1.5 mm，形成一个 3 mm 的缺口。每边两段，合计 8 段。拼版按整张合拼图的高度计算左右两边的中点。外框高度不超过 3 mm 时无法保留两段有效切割线，制版会报错。
+满版和超时直接制版从上边开始顺时针切一个外框，共 8 段。纵向拼版时每张残版都有外框。先切整版顶边，再按从上到下的顺序为每张残版切右边、底边和左边。底边兼作下一张的顶边，公共边只下发一次，由断口两侧的两段线组成。拼入 N 张残版时，每面共 `6 × N + 2` 段。
 
-框宽 W 与竖折板材规格一致，原排版宽度不超过 1020 mm 时取 1020 mm，超过时取 1220 mm。正面从 X=0 到 W，包含左侧 Mark。反面从 X=印版宽度−W 到印版右缘，包含右侧 Mark。印版宽度为左右边距与原排版宽度之和。上下边取 `margin.top` 和 `margin.top + element.height`。
+两面共用正面的完整分段，保留单面残版在反面的占位边界。公共边的 Y 坐标为 `margin.top + 下一段 topMm`，最后一段以合拼图底部为界。左右边的断口按各段画布高度分别居中，包含图形留白。任一段高度不超过 3 mm 时无法保留两段有效切割线，制版会报错。
+
+例如正面按 1020 mm 板宽拼入高 800 mm、600 mm 的两张残版，上边距为 0。公共边在 Y=800 mm，只切 X=1020 到 511.5 mm 和 X=508.5 到 0 mm。左右边的断口中心分别在 Y=400 和 1100 mm，共 14 段切割线。
+
+框宽 W 与竖折板材规格一致，原排版宽度不超过 1020 mm 时取 1020 mm，超过时取 1220 mm。正面从 X=0 到 W，包含左侧 Mark。反面从 X=印版宽度−W 到印版右缘，包含右侧 Mark。印版宽度为左右边距与原排版宽度之和。整版上下边取 `margin.top` 和 `margin.top + element.height`。
 
 例如原排版为 1200 × 800 mm，印版宽 1248 mm，反面 X 范围为 28 到 1248 mm。正面切割项如下。
 

@@ -4268,9 +4268,11 @@ public class AppTypesettingService {
                     : List.of(result.getOrderId());
             Set<String> withoutFolds = NormalizedBackSlot.ordersWithoutFolds(result.getManufacturerMetaId(),
                     orderInfoService.findByOrderIds(orderIds));
-            submitNormalizedSide(result, null, withoutFolds);
+            // 反面分段省略了单面残版的透明占位。两面切框都必须使用正面的完整分段。
+            List<GangedFormeSection> borderSections = ganged ? result.getGangedSections() : List.of();
+            submitNormalizedSide(result, null, withoutFolds, borderSections);
             if (mirror != null) {
-                submitNormalizedSide(mirror, result.getMarks(), withoutFolds);
+                submitNormalizedSide(mirror, result.getMarks(), withoutFolds, borderSections);
             }
         } finally {
             releaseOperationLocks(lockKeys, lockToken);
@@ -4304,7 +4306,7 @@ public class AppTypesettingService {
     }
 
     private void submitNormalizedSide(TypesettingResultInfo result, Map<String, String> frontMarks,
-                                      Set<String> withoutFolds) {
+                                      Set<String> withoutFolds, List<GangedFormeSection> borderSections) {
         String recordId = result.getId();
         boolean ganged = !CollectionUtils.isEmpty(formeSections(result));
         if (!TypesettingResultStatus.PENDING_FORME.getCode().equals(result.getStatus())) {
@@ -4314,7 +4316,8 @@ public class AppTypesettingService {
         String workflowId = currentConfirmationWorkflowId();
         beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
         try {
-            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(result, frontMarks, withoutFolds);
+            NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(
+                    result, frontMarks, withoutFolds, borderSections);
             Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
             List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
             if (ganged) {
@@ -4344,7 +4347,8 @@ public class AppTypesettingService {
     }
 
     private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(
-            TypesettingResultInfo result, Map<String, String> frontMarks, Set<String> withoutFolds) {
+            TypesettingResultInfo result, Map<String, String> frontMarks, Set<String> withoutFolds,
+            List<GangedFormeSection> borderSections) {
         TypesettingElement element = result.getElement();
         List<GangedFormeSection> sections = formeSections(result);
         boolean ganged = !CollectionUtils.isEmpty(sections);
@@ -4410,7 +4414,8 @@ public class AppTypesettingService {
         forme.setMargin(context.getNormalizedMargin());
         forme.setMarks(layout.getMarks());
         forme.setAnchorPoints(layout.getAnchorPoints());
-        globalMachining = NormalizedCutting.withLayoutBorder(globalMachining, element, forme.getMargin(), mirror);
+        globalMachining = NormalizedCutting.withLayoutBorder(
+                globalMachining, element, forme.getMargin(), mirror, borderSections);
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
         forme.setMachiningMode(normalizedFormeProperties.buildMachiningMode());

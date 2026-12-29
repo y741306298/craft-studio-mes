@@ -8,6 +8,7 @@ import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Glob
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Margin;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
+import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -21,29 +22,40 @@ final class NormalizedCutting {
 
     /** 正面从左缘起切，反面沿印版右缘镜像，确保两面都保留 Mark。 */
     static GlobalMachining withLayoutBorder(GlobalMachining configured, TypesettingElement element,
-                                           Margin margin, boolean mirror) {
+                                           Margin margin, boolean mirror, List<GangedFormeSection> sections) {
         BigDecimal width = BackFold.stockWidthMm(element.getWidth());
-        BigDecimal height = element.getHeight();
-        if (height.compareTo(BORDER_GAP_MM) <= 0) {
-            throw new IllegalArgumentException("SP3 外框高度必须大于 " + BORDER_GAP_MM + " mm");
-        }
         BigDecimal right = mirror ? margin.left().add(element.getWidth()).add(margin.right()) : width;
         BigDecimal left = mirror ? right.subtract(width) : BigDecimal.ZERO;
         BigDecimal top = margin.top();
-        BigDecimal bottom = top.add(height);
-
-        // 从每条边的两端各切相同长度，在整张印版的外框上居中留桥。
         BigDecimal horizontal = width.subtract(BORDER_GAP_MM).divide(BigDecimal.TWO);
-        BigDecimal vertical = height.subtract(BORDER_GAP_MM).divide(BigDecimal.TWO);
-        return withLines(configured, "SP3", List.of(
-                line(left, top, left.add(horizontal), top),
-                line(right.subtract(horizontal), top, right, top),
-                line(right, top, right, top.add(vertical)),
-                line(right, bottom.subtract(vertical), right, bottom),
-                line(right, bottom, right.subtract(horizontal), bottom),
-                line(left.add(horizontal), bottom, left, bottom),
-                line(left, bottom, left, bottom.subtract(vertical)),
-                line(left, top.add(vertical), left, top)));
+        BigDecimal gapLeft = left.add(horizontal);
+        BigDecimal gapRight = right.subtract(horizontal);
+
+        // 整版只画一次顶边。此后每段的底边同时是下一段的顶边，公共边只走刀一次。
+        int count = Math.max(1, sections.size());
+        List<Line> lines = new ArrayList<>(6 * count + 2);
+        lines.add(line(left, top, gapLeft, top));
+        lines.add(line(gapRight, top, right, top));
+        for (int i = 0; i < count; i++) {
+            // heightMm 是图形包围盒高度，可能不含留白。以相邻画布起点和合拼图底部为界。
+            BigDecimal end = i + 1 < count ? sections.get(i + 1).topMm() : element.getHeight();
+            BigDecimal bottom = margin.top().add(end);
+            BigDecimal height = bottom.subtract(top);
+            if (height.compareTo(BORDER_GAP_MM) <= 0) {
+                throw new IllegalArgumentException("SP3 第 " + (i + 1) + " 段外框高度必须大于 " + BORDER_GAP_MM + " mm");
+            }
+            BigDecimal vertical = height.subtract(BORDER_GAP_MM).divide(BigDecimal.TWO);
+            BigDecimal gapTop = top.add(vertical);
+            BigDecimal gapBottom = bottom.subtract(vertical);
+            lines.add(line(right, top, right, gapTop));
+            lines.add(line(right, gapBottom, right, bottom));
+            lines.add(line(right, bottom, gapRight, bottom));
+            lines.add(line(gapLeft, bottom, left, bottom));
+            lines.add(line(left, bottom, left, gapBottom));
+            lines.add(line(left, gapTop, left, top));
+            top = bottom;
+        }
+        return withLines(configured, "SP3", lines);
     }
 
     static Line line(BigDecimal x1, BigDecimal y1, BigDecimal x2, BigDecimal y2) {
