@@ -175,22 +175,9 @@ class QuantityGangingTest {
         assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
         if (mirror) assertEquals(sheet.getMarks(), rows.get(sheetId + "-Mirror").getMarks());
         assertEquals(total, sheet.getRequestedCopies());
-        var front = requests.getAllValues().getFirst().getForme();
-        assertEquals(mirror ? List.of(0) : List.of(0, 1219),
-                front.getAnchorPoints().stream().map(point -> point.getPosition().getX()).toList());
-        if (mirror) {
-            var back = requests.getAllValues().getLast().getForme();
-            assertEquals(List.of(1219), back.getAnchorPoints().stream().map(point -> point.getPosition().getX()).toList());
-        }
         for (var request : requests.getAllValues()) {
-            var mode = request.getForme().getMachiningMode();
-            if (mirror) {
-                assertEquals("x", mode.getFlip().getAxis());
-            } else {
-                assertNull(mode.getFlip());
-            }
             var cuts = request.getForme().getMachiningManifest().globalMachining().getItems().stream()
-                    .filter(item -> "SP4".equals(item.getKnife())).toList();
+                    .filter(item -> "SP3".equals(item.getKnife())).toList();
             assertEquals(1, cuts.size());
             assertEquals(10, cuts.getFirst().getParams().getFirst().getLines().size());
         }

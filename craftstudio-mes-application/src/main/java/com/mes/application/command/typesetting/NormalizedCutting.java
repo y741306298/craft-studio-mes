@@ -52,7 +52,7 @@ final class NormalizedCutting {
                 BigDecimal seam = margin.top().add(sections.get(i).topMm());
                 addHorizontalCut(cuts, seam, left, right, gapLeft, gapRight);
             }
-            return withLines(configured, "SP4", cuts);
+            return withLines(configured, "SP3", cuts);
         }
 
         // 整版只画一次顶边。此后每段的底边同时是下一段的顶边，公共边只走刀一次。

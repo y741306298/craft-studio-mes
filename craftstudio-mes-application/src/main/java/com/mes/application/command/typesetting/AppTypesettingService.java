@@ -4131,7 +4131,7 @@ public class AppTypesettingService {
             throw new IllegalArgumentException("按量拼版任务与来源不一致：" + sourceId);
         }
         List<String> fronts = ganged && directQuantity > 0 ? List.of(recordId, sourceId) : List.of(recordId);
-        List<String> plateIds = source.hasMirrorSvg()
+        List<String> plateIds = hasMirrorSvg(source)
                 ? fronts.stream().flatMap(id -> Stream.of(id, PrintSource.mirrorId(id))).toList() : fronts;
         if (createCopy) {
             // 仅复制原图与生产资料，避免沿用历史制版文件、工作流和印版主键。
@@ -4301,12 +4301,12 @@ public class AppTypesettingService {
         var sections = List.of(new GangedFormeInput.Section(source.getId(), source.getId(),
                 BigDecimal.ZERO, element.getHeight()));
         return new GangedFormeInput(element.getNestedSvg(), element.getWidth(), element.getHeight(), sections,
-                element.getNestedMirrorSvg(), source.hasMirrorSvg() ? sections : null);
+                element.getNestedMirrorSvg(), hasMirrorSvg(source) ? sections : null);
     }
 
     static List<GangedFormeSection> mirrorSections(GangedFormeInput input, List<TypesettingResultInfo> sources,
                                                    List<GangedFormeSection> front) {
-        boolean required = sources.stream().anyMatch(TypesettingResultInfo::hasMirrorSvg);
+        boolean required = sources.stream().anyMatch(AppTypesettingService::hasMirrorSvg);
         if (!required && StringUtils.isBlank(input.getMirrorSvgUrl())) {
             return null;
         }
@@ -4322,13 +4322,17 @@ public class AppTypesettingService {
                 throw new IllegalArgumentException("正反拼版来源顺序不一致");
             }
             // 单面占位只保留在 SVG 中，不为它下发工件、开背线或标签。
-            if (sources.get(i).hasMirrorSvg()) {
+            if (hasMirrorSvg(sources.get(i))) {
                 back.add(new GangedFormeSection(section.sourceResultId(), mirror.getSvgGroupId(), mirror.getTopMm(),
                         mirror.getHeightMm(), section.orderId(), section.parcelNumber(), section.templateCode(),
                         section.boardParcel()));
             }
         }
         return back;
+    }
+
+    private static boolean hasMirrorSvg(TypesettingResultInfo board) {
+        return board.getElement() != null && StringUtils.isNotBlank(board.getElement().getNestedMirrorSvg());
     }
 
     private static List<GangedFormeSection> formeSections(TypesettingResultInfo board) {
@@ -4363,7 +4367,7 @@ public class AppTypesettingService {
             }
             // 先创建配对记录再提交，回调可能在另一面提交前到达。重试只补待制版的一面。
             TypesettingResultInfo mirror = null;
-            if (result.hasMirrorSvg()) {
+            if (hasMirrorSvg(result)) {
                 mirror = typesettingResultService.findResultInfoById(PrintSource.mirrorId(recordId));
                 if (mirror == null) {
                     mirror = typesettingResultService.add(newNormalizedMirror(result));
@@ -4541,7 +4545,7 @@ public class AppTypesettingService {
                 : NormalizedCutting.withSectionSeparators(globalMachining, element, forme.getMargin(), mirror, borderSections);
         forme.setMachiningManifest(new NormalizedFormeGenerationRequest.MachiningManifest(
                 machiningItems, globalMachining));
-        forme.setMachiningMode(normalizedFormeProperties.buildMachiningMode(mirror || result.hasMirrorSvg()));
+        forme.setMachiningMode(normalizedFormeProperties.buildMachiningMode());
         forme.setPrintMode(normalizedFormeProperties.getPrintMode());
 
         UploadConfig upload = new UploadConfig();

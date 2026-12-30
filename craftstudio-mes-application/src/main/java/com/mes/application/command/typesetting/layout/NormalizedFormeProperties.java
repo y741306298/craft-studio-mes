@@ -27,10 +27,10 @@ public class NormalizedFormeProperties {
         return new Margin(mirror ? extra : label, BigDecimal.ZERO, mirror ? label : extra, BigDecimal.ZERO);
     }
 
-    public MachiningMode buildMachiningMode(boolean duplex) {
+    public MachiningMode buildMachiningMode() {
         MachiningMode mode = new MachiningMode();
         mode.setRotation(machiningMode.getRotation());
-        mode.setFlip(duplex ? machiningMode.getFlip() : null);
+        mode.setFlip(machiningMode.getFlip());
         return mode;
     }
 }
