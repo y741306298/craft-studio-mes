@@ -29,7 +29,8 @@
 ```json
 [
   {"code": "fuban", "chineseName": "覆板"},
-  {"code": "standard_print", "chineseName": "规范打印"}
+  {"code": "standard_print", "chineseName": "规范打印"},
+  {"code": "normalized_layout", "chineseName": "规范化排版"}
 ]
 ```
 
@@ -69,7 +70,8 @@
 | `name` | string | 选填。省略或传空白时生成 `宽*高` |
 | `width` | integer | 必填，正整数 |
 | `height` | integer | 必填，正整数 |
-| `useType` | string | 必填。覆板传 `fuban`，规范打印传 `standard_print`。服务端会去除首尾空白 |
+| `useType` | string | 必填。覆板传 `fuban`，规范打印传 `standard_print`，规范化排版传 `normalized_layout` |
+| `materialIds` | string[] | 规范化排版新增和编辑时必填，指定适用的材料 ID 列表。其他用途可省略 |
 
 新增请求 `POST /api/configSide/layoutSpec/add` 的请求体示例。
 

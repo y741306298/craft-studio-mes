@@ -11,6 +11,9 @@ import org.springframework.stereotype.Service;
 
 import java.util.List;
 
+import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.NORMALIZED_BOARD_HEIGHTS_MM;
+import static com.mes.domain.manufacturer.typesettingResult.service.BoardPacking.WIDTHS_MM;
+
 @Service
 @RequiredArgsConstructor
 public class LayoutSpecService {
@@ -53,6 +56,31 @@ public class LayoutSpecService {
         return repository.listBindings(required(manufacturerMetaId, "工厂 ID"), useType, enabled);
     }
 
+    /** 一次规范化排版共用一组容器，规格必须覆盖全部待排材料。 */
+    public List<LayoutSpec> normalizedSpecs(String manufacturerMetaId, List<String> materialIds) {
+        if (materialIds.isEmpty() || materialIds.stream().anyMatch(StringUtils::isBlank)) {
+            throw new IllegalArgumentException("规范化排版缺少材料 ID");
+        }
+        var requiredIds = materialIds.stream().map(String::trim).distinct().toList();
+        var specs = listBindings(manufacturerMetaId, LayoutSpecUseType.NORMALIZED_LAYOUT, true).stream()
+                .map(ManufacturerLayoutSpec::layoutSpec)
+                .filter(spec -> spec.getMaterialIds() != null && spec.getMaterialIds().containsAll(requiredIds))
+                .toList();
+        if (specs.isEmpty()) {
+            throw new IllegalArgumentException("工厂 " + manufacturerMetaId + " 未启用适用于材料 " + requiredIds + " 的规范化排版规格");
+        }
+        specs.forEach(this::validateBoardSize);
+        return specs;
+    }
+
+    // 装箱及满版判定目前只支持标准板材。
+    private void validateBoardSize(LayoutSpec spec) {
+        if (spec.getWidth() == null || spec.getHeight() == null
+                || !WIDTHS_MM.contains(spec.getWidth()) || !NORMALIZED_BOARD_HEIGHTS_MM.contains(spec.getHeight())) {
+            throw new IllegalArgumentException("不支持的规范化排版尺寸：" + spec.getWidth() + "*" + spec.getHeight());
+        }
+    }
+
     public void bind(String layoutSpecId, String manufacturerMetaId, Boolean enabled, Integer sortOrder) {
         String id = required(layoutSpecId, "规格 ID");
         var binding = new ManufacturerLayoutSpecBinding(required(manufacturerMetaId, "工厂 ID"),
@@ -82,6 +110,14 @@ public class LayoutSpecService {
         }
         if (spec.getWidth() == null || spec.getWidth() <= 0 || spec.getHeight() == null || spec.getHeight() <= 0) {
             throw new IllegalArgumentException("规格宽度和高度必须大于 0");
+        }
+        if (spec.getUseType() == LayoutSpecUseType.NORMALIZED_LAYOUT) {
+            validateBoardSize(spec);
+            var ids = spec.getMaterialIds();
+            if (ids == null || ids.isEmpty() || ids.stream().anyMatch(StringUtils::isBlank)) {
+                throw new IllegalArgumentException("规范化排版规格必须指定材料 ID");
+            }
+            spec.setMaterialIds(ids.stream().map(String::trim).distinct().toList());
         }
         String name = StringUtils.trimToNull(spec.getName());
         spec.setName(name == null ? spec.getWidth() + "*" + spec.getHeight() : name);

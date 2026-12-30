@@ -46,6 +46,9 @@ public class LayoutSpecRepositoryImp extends BaseRepositoryImp<LayoutSpec, Layou
     public boolean updateSpec(LayoutSpec spec) {
         Update update = new Update().set("name", spec.getName()).set("width", spec.getWidth())
                 .set("height", spec.getHeight()).set("useType", spec.getUseType().getCode()).currentDate("updateTime");
+        if (spec.getMaterialIds() != null) {
+            update.set("materialIds", spec.getMaterialIds());
+        }
         return mongoTemplate.updateFirst(activeSpecQuery(spec.getId()), update, LayoutSpecPo.class)
                 .getMatchedCount() > 0;
     }
@@ -64,7 +67,7 @@ public class LayoutSpecRepositoryImp extends BaseRepositoryImp<LayoutSpec, Layou
         }
         Query query = useTypeQuery(useType)
                 .addCriteria(Criteria.where(MANUFACTURER_BINDINGS).elemMatch(binding));
-        query.fields().include("name").include("width").include("height").include("useType")
+        query.fields().include("name").include("width").include("height").include("useType").include("materialIds")
                 .include("createTime").include("updateTime").elemMatch(MANUFACTURER_BINDINGS, binding);
         return mongoTemplate.find(query, LayoutSpecPo.class).stream()
                 .map(po -> new ManufacturerLayoutSpec(po.toDO(), po.getManufacturerBindings().getFirst()))

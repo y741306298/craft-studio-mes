@@ -1,34 +1,32 @@
-// MongoDB Compass > Open MongoDB Shell，先执行 use <实际 MES 库名>，再粘贴整段。
-// 一条材料文档保存六个宽高对（mm）。保留已有快照、使用尺寸和非空规格。
-
+// Compass > Open MongoDB Shell，先用 use 切换到 MES 数据库，再执行整段。
+// 为所有现有有效工厂初始化水性板材。重复执行保留手工调整、停用和软删除。
 (() => {
-    if (["admin", "config", "local"].includes(db.getName())) {
-        throw new Error("请先切换到 MES 数据库");
-    }
     const materialId = "6b31fcb7da685b6557d17f8a";
-    const active = {materialId, deleteAt: null};
-    const existing = db.material_layout_spec.find(active, {_id: 1}).limit(2).toArray();
-    if (existing.length > 1) {
-        throw new Error("同一材料存在多条有效配置，请先合并：" + materialId);
+    const useType = "normalized_layout";
+    const factories = [...new Set(db.manufacturerMeta.distinct("manufacturerMetaId", {deleteAt: null})
+        .filter(id => typeof id === "string" && id.trim()).map(id => id.trim()))];
+    if (!factories.length) {
+        throw new Error("未找到有效工厂，请核对 MES 数据库和 manufacturerMeta 数据");
     }
+    const sizes = [[1200, 2400], [1200, 1800], [1200, 1600],
+                   [1000, 2400], [1000, 1800], [1000, 1600]];
     const now = new Date();
-    const autoLayoutSizes = [
-        {width: 1200, height: 2400},
-        {width: 1200, height: 1800},
-        {width: 1200, height: 1600},
-        {width: 1000, height: 2400},
-        {width: 1000, height: 1800},
-        {width: 1000, height: 1600}
-    ];
-    if (existing.length) {
-        printjson(db.material_layout_spec.updateOne(
-            {...active, _id: existing[0]._id, $or: [{autoLayoutSizes: null}, {autoLayoutSizes: {$size: 0}}]},
-            {$set: {autoLayoutSizes, updateTime: now}}
-        ));
-    } else {
-        printjson(db.material_layout_spec.updateOne(active, {
-            $setOnInsert: {materialId, autoLayoutSizes, createTime: now, updateTime: now}
-        }, {upsert: true}));
-    }
-    printjson(db.material_layout_spec.findOne(active, {materialId: 1, autoLayoutSizes: 1}));
+    const result = db.layoutSpec.bulkWrite(sizes.map(([width, height], index) => ({
+        updateOne: {
+            filter: {_id: `layout-spec-normalized-${materialId}-${width}x${height}`},
+            update: {$setOnInsert: {
+                name: `${width}*${height}`, width, height, useType,
+                materialIds: [materialId],
+                manufacturerBindings: factories.map(manufacturerMetaId => ({
+                    manufacturerMetaId, enabled: true, sortOrder: index + 1
+                })),
+                createTime: now, updateTime: now
+            }},
+            upsert: true
+        }
+    })));
+    printjson({database: db.getName(), factories: factories.length,
+        inserted: result.upsertedCount, existing: result.matchedCount});
+    printjson(db.layoutSpec.find({useType, materialIds: materialId, deleteAt: null},
+        {name: 1, width: 1, height: 1, materialIds: 1, useType: 1}).toArray());
 })();

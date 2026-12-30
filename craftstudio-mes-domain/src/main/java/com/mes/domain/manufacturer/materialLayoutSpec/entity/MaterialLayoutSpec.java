@@ -4,7 +4,6 @@ import com.mes.domain.base.BaseEntity;
 import com.mes.domain.order.orderInfo.vo.MaterialConfig;
 import com.piliofpala.craftstudio.shared.domain.graphics.vo.Size3D;
 import lombok.Data;
-import java.util.List;
 import lombok.EqualsAndHashCode;
 
 @EqualsAndHashCode(callSuper = true)
@@ -17,8 +16,6 @@ public class MaterialLayoutSpec extends BaseEntity {
      */
     private String materialId;
 
-    public record BoardSize(int width, int height) {}
-
     /**
      * 材料快照，参考 orderItem.material.materialSnapshot。
      */
@@ -28,7 +25,4 @@ public class MaterialLayoutSpec extends BaseEntity {
      * 材料使用尺寸，参考 orderItem.material.usageSize3D。
      */
     private Size3D usageSize3D;
-
-    /** 规范化排版候选板材，单位 mm。未配置时沿用默认规格。 */
-    private List<BoardSize> autoLayoutSizes;
 }

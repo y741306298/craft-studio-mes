@@ -17,6 +17,7 @@ public class LayoutSpecPo extends BasePO<LayoutSpec> {
     private String name;
     private Integer width;
     private Integer height;
+    private List<String> materialIds;
     private String useType;
     private List<ManufacturerLayoutSpecBinding> manufacturerBindings;
 
@@ -27,6 +28,7 @@ public class LayoutSpecPo extends BasePO<LayoutSpec> {
         spec.setName(name);
         spec.setWidth(width);
         spec.setHeight(height);
+        spec.setMaterialIds(materialIds);
         spec.setUseType(LayoutSpecUseType.getByCode(useType));
         return spec;
     }
@@ -36,6 +38,7 @@ public class LayoutSpecPo extends BasePO<LayoutSpec> {
         this.name = spec.getName();
         this.width = spec.getWidth();
         this.height = spec.getHeight();
+        this.materialIds = spec.getMaterialIds();
         LayoutSpecUseType specUseType = spec.getUseType();
         this.useType = specUseType == null ? null : specUseType.getCode();
         return this;

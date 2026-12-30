@@ -64,13 +64,15 @@ public class LayoutSpecController {
         return ApiResponse.success();
     }
 
-    public record LayoutSpecRequest(String id, String name, Integer width, Integer height, String useType) {
+    public record LayoutSpecRequest(String id, String name, Integer width, Integer height, String useType,
+                                    List<String> materialIds) {
         private LayoutSpec toLayoutSpec() {
             LayoutSpec spec = new LayoutSpec();
             spec.setId(id);
             spec.setName(name);
             spec.setWidth(width);
             spec.setHeight(height);
+            spec.setMaterialIds(materialIds);
             spec.setUseType(LayoutSpecUseType.parseCode(useType));
             return spec;
         }

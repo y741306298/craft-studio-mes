@@ -5,7 +5,8 @@ import org.apache.commons.lang3.StringUtils;
 
 public enum LayoutSpecUseType {
     COVER_BOARD("fuban", "覆板"),
-    STANDARD_PRINT("standard_print", "规范打印");
+    STANDARD_PRINT("standard_print", "规范打印"),
+    NORMALIZED_LAYOUT("normalized_layout", "规范化排版");
 
     private final String code;
     private final String chineseName;
