@@ -74,6 +74,7 @@ import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingSequenceUsageType;
 import com.mes.domain.manufacturer.typesetting.enums.LayoutSpecUseType;
 import com.mes.domain.manufacturer.typesetting.service.LayoutSpecService;
+import com.mes.domain.manufacturer.materialLayoutSpec.service.MaterialLayoutSpecService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingContainerWidthInsetService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingPrintTaskService;
 import com.mes.domain.manufacturer.typesetting.service.TypesettingService;
@@ -219,6 +220,8 @@ public class AppTypesettingService {
     private TypesettingContainerWidthInsetService containerWidthInsetService;
     @Autowired
     private LayoutSpecService layoutSpecService;
+    @Autowired
+    private MaterialLayoutSpecService materialLayoutSpecService;
     @Autowired
     private ProductionPieceService productionPieceService;
     @Autowired
@@ -1417,9 +1420,19 @@ public class AppTypesettingService {
         request.setOrderId(orderId.trim());
         request.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
         request.setTypesettingCells(cells);
-        request.setContainers(BoardPacking.WIDTHS_MM.stream()
-                .flatMap(width -> NORMALIZED_BOARD_HEIGHTS_MM.stream()
-                        .map(height -> new LayoutConfirmRequest.ContainerInfo(width, height)))
+        // 历史订单项可能未保存材料，优先使用订单项材料，缺失时从对应工件补取。
+        Map<String, String> itemMaterials = new HashMap<>();
+        for (OrderItem item : items) {
+            if (item.getMaterial() != null && StringUtils.isNotBlank(item.getMaterial().getMaterialId())) {
+                for (String id : layoutOrderItemIds(List.of(item))) {
+                    itemMaterials.put(id, item.getMaterial().getMaterialId());
+                }
+            }
+        }
+        var materialIds = pieces.stream().map(piece -> itemMaterials.getOrDefault(piece.getOrderItemId(),
+                piece.getMaterialConfig() == null ? null : piece.getMaterialConfig().getMaterialId())).toList();
+        request.setContainers(materialLayoutSpecService.autoLayoutSizes(materialIds).stream()
+                .map(size -> new LayoutConfirmRequest.ContainerInfo(size.width(), size.height()))
                 .toList());
         return new NormalizedLayoutInput(request, pieces);
     }

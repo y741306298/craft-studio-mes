@@ -5,6 +5,8 @@ import com.mes.domain.order.orderInfo.vo.MaterialConfig;
 import com.mes.infra.base.BasePO;
 import com.piliofpala.craftstudio.shared.domain.graphics.vo.Size3D;
 import lombok.Data;
+import java.util.List;
+import com.mes.domain.manufacturer.materialLayoutSpec.entity.MaterialLayoutSpec.BoardSize;
 import lombok.EqualsAndHashCode;
 import org.springframework.data.mongodb.core.mapping.Document;
 
@@ -17,6 +19,9 @@ public class MaterialLayoutSpecPo extends BasePO<MaterialLayoutSpec> {
     private MaterialConfig.MaterialSnapshot materialSnapshot;
     private Size3D usageSize3D;
 
+    /** 规范化排版候选板材，单位 mm。未配置时沿用默认规格。 */
+    private List<BoardSize> autoLayoutSizes;
+
     @Override
     public MaterialLayoutSpec toDO() {
         MaterialLayoutSpec spec = new MaterialLayoutSpec();
@@ -24,6 +29,7 @@ public class MaterialLayoutSpecPo extends BasePO<MaterialLayoutSpec> {
         spec.setMaterialId(materialId);
         spec.setMaterialSnapshot(materialSnapshot);
         spec.setUsageSize3D(usageSize3D);
+        spec.setAutoLayoutSizes(autoLayoutSizes);
         return spec;
     }
 
@@ -32,6 +38,7 @@ public class MaterialLayoutSpecPo extends BasePO<MaterialLayoutSpec> {
         this.materialId = spec.getMaterialId();
         this.materialSnapshot = spec.getMaterialSnapshot();
         this.usageSize3D = spec.getUsageSize3D();
+        this.autoLayoutSizes = spec.getAutoLayoutSizes();
         return this;
     }
 }

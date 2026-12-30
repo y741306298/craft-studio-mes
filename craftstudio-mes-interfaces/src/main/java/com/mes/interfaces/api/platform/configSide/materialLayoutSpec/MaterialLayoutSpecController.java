@@ -86,6 +86,9 @@ public class MaterialLayoutSpecController {
             return ApiResponse.fail(ApiResponse.RepStatusCode.badParams, "可配置材料不存在");
         }
         MaterialLayoutSpec spec = request.toDomainEntity();
+        if (request.getAutoLayoutSizes() == null && existing.getMaterialId().equals(spec.getMaterialId())) {
+            spec.setAutoLayoutSizes(existing.getAutoLayoutSizes());
+        }
         spec.setId(existing.getId());
         spec.setCreateTime(existing.getCreateTime());
         appMaterialLayoutSpecService.update(spec);

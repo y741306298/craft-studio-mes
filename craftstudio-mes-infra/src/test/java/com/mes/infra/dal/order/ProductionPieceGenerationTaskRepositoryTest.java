@@ -80,10 +80,12 @@ class ProductionPieceGenerationTaskRepositoryTest {
         var eligible = item("a", null);
         eligible.setProcedureFlow(null);
         eligible.setMtoProduct(JSON.parseObject("""
-                {"processFlow":{"rootProcess":{"processMetaId":"root","processMetaSnapshot":{"name":"制作"},
+                {"materialConfig":{"materialId":"6b31fcb7da685b6557d17f8a"}, "processFlow":{"rootProcess":{"processMetaId":"root","processMetaSnapshot":{"name":"制作"},
                   "next":{"processMetaId":"print","processMetaSnapshot":{"name":"%s"}}}}}
                 """.formatted(processName), MTOProductSpecDTO.class));
-        assertTrue(orderItems.addOrderItem(eligible).hasFlatbedIndoorPhotoProcess());
+        var saved = orderItems.addOrderItem(eligible);
+        assertTrue(saved.hasFlatbedIndoorPhotoProcess());
+        assertEquals("6b31fcb7da685b6557d17f8a", saved.getMaterial().getMaterialId());
         orderItems.addOrderItem(item("b", "平板户内写真覆膜"));
 
         var registered = tasks.findByOrderIds(List.of("o"));

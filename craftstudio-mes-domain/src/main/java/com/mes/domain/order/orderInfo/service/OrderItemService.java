@@ -205,6 +205,13 @@ public class OrderItemService {
             orderItem.setProcedureFlow(orderPreprocessingService.convertProcessFlowToProcedureFlow(orderItem.getMtoProduct()));
         }
 
+        if (orderItem.getMtoProduct() != null && (orderItem.getMaterial() == null
+                || StringUtils.isBlank(orderItem.getMaterial().getMaterialId()))) {
+            var material = orderPreprocessingService.getMaterialConfigFromMTOProduct(orderItem.getMtoProduct());
+            if (material != null && StringUtils.isNotBlank(material.getMaterialId())) {
+                orderItem.setMaterial(material);
+            }
+        }
         OrderItem saved = orderItemRepository.add(orderItem);
         if (orderCount != null) {
             orderInfoRepository.updateCount(saved.getOrderId(), saved.getManufacturerId(), orderCount);
