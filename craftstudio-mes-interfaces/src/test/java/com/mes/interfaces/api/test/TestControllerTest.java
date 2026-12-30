@@ -178,8 +178,9 @@ class TestControllerTest {
         }
     }
 
-    @Test
-    void quantityRouteUsesRequested1800CanvasAndRoundsUpWithoutTail() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"1800,4,1800,301", "2400,5,2250,241"})
+    void quantityRouteStacksWholeBoardsAndRoundsUpWithoutTail(int target, int capacity, int height, int sheets) throws Exception {
         var compbus = mock(CompbusGangingService.class);
         beans.addBean("compbus", compbus);
         var source = remainder("board", 1, "450.0");
@@ -187,13 +188,13 @@ class TestControllerTest {
         when(results.findQuantityGangingSource("board", "factory")).thenReturn(source);
         when(items.findLayoutItems("factory", Set.of("board-order"))).thenReturn(List.of(item("board-order", "平板户内写真")));
         when(orders.findByOrderIds(Set.of("board-order"))).thenReturn(List.of(order("board-order", 1)));
-        var paths = Collections.nCopies(4, source.getElement().getNestedSvg());
-        var svg = new StringBuilder("<svg width='1200' height='1800'>");
-        for (int i = 0; i < 4; i++) {
+        var paths = Collections.nCopies(capacity, source.getElement().getNestedSvg());
+        var svg = new StringBuilder("<svg width='1200' height='%d'>".formatted(height));
+        for (int i = 0; i < capacity; i++) {
             svg.append("<g id='same' data-ganging-section='%d' data-ganging-top-mm='%d' data-ganging-height-mm='450'/>"
                     .formatted(i, i * 450));
         }
-        when(compbus.gangUpVertically(paths, 1800)).thenReturn(svg.append("</svg>").toString().getBytes(StandardCharsets.UTF_8));
+        when(compbus.gangUpVertically(paths, target)).thenReturn(svg.append("</svg>").toString().getBytes(StandardCharsets.UTF_8));
         when(uploads.uploadFile(anyString(), anyString(), any(), eq("image/svg+xml"))).thenReturn("joined.svg");
         when(typesettingService.submitGangedForme(eq("factory"), any()))
                 .thenReturn(new GangedFormeTask("sheet", "batch", "job", "joined.svg"));
@@ -202,35 +203,36 @@ class TestControllerTest {
         String route = "/api/manufacturerSide/normalizedLayout/gangUpByQuantity";
         for (String invalid : List.of("", "0", "-1", "1.2", "2147483648")) {
             mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", invalid)
-                            .param("targetWidth", "1200").param("targetHeight", "1800"))
+                            .param("targetWidth", "1200").param("targetHeight", String.valueOf(target)))
                     .andExpect(status().isBadRequest());
         }
         mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(results, compbus, uploads, typesettingService);
         mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201")
-                        .param("targetWidth", "1000").param("targetHeight", "1800")
+                        .param("targetWidth", "1000").param("targetHeight", String.valueOf(target))
                         .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
                 .andExpect(status().isBadRequest());
         verifyNoInteractions(compbus, uploads, typesettingService);
         mvc.perform(post(route).param("typesettingResultId", "board").param("totalQuantity", "1201")
-                        .param("targetWidth", "1200").param("targetHeight", "1800")
+                        .param("targetWidth", "1200").param("targetHeight", String.valueOf(target))
                         .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(4))
-                .andExpect(jsonPath("$.data.sheetQuantity").value(301))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.capacity").value(capacity))
+                .andExpect(jsonPath("$.data.sheetQuantity").value(sheets))
                 .andExpect(jsonPath("$.data.directQuantity").value(0))
                 .andExpect(jsonPath("$.data.sheetRecordId").value("sheet"))
                 .andExpect(jsonPath("$.data.directRecordId").doesNotExist())
                 .andExpect(jsonPath("$.data.graphicsTaskId").value("job"));
-        verify(compbus).gangUpVertically(paths, 1800);
+        verify(compbus).gangUpVertically(paths, target);
         verifyNoMoreInteractions(compbus);
         var input = ArgumentCaptor.forClass(GangedFormeInput.class);
         verify(typesettingService).submitGangedForme(eq("factory"), input.capture());
         verifyNoMoreInteractions(typesettingService);
         assertEquals(1201, input.getValue().getTotalQuantity());
-        assertEquals(1800, input.getValue().getTargetHeightMm());
+        assertEquals(target, input.getValue().getTargetHeightMm());
+        assertThat(input.getValue().getHeightMm()).isEqualByComparingTo(BigDecimal.valueOf(height));
         assertEquals("joined.svg", input.getValue().getSvgUrl());
-        assertThat(input.getValue().getSections()).hasSize(4).allMatch(s -> s.getSourceResultId().equals("board"));
+        assertThat(input.getValue().getSections()).hasSize(capacity).allMatch(s -> s.getSourceResultId().equals("board"));
     }
 
     @Test
@@ -248,7 +250,7 @@ class TestControllerTest {
         assertEquals("board", submitted.sheetRecordId());
 
         source.setStatus(TypesettingResultStatus.COMPLETED);
-        var reprint = ganging.gangUpByQuantity("board", 5, BigDecimal.valueOf(1200), 950, null, null);
+        var reprint = ganging.gangUpByQuantity("board", 5, BigDecimal.valueOf(1200), 750, null, null);
         assertThat(reprint.directRecordId()).isNull();
         var inputs = ArgumentCaptor.forClass(GangedFormeInput.class);
         verify(typesettingService, org.mockito.Mockito.times(2)).submitGangedForme(eq("factory"), inputs.capture());

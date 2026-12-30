@@ -5,7 +5,7 @@ import java.util.Collections;
 
 import static com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult.NORMALIZED_BOARD_HEIGHTS_MM;
 
-/** 纵向同图拼版，仅按调用方指定的画布计算容量。 */
+/** 纵向同图拼版，在目标高度内尽量多排，至少保留一张原图。 */
 public record QuantityGangingPlan(int capacity, int sheetQuantity, int directQuantity) {
     private static final int MAX_HEIGHT_MM = Collections.max(NORMALIZED_BOARD_HEIGHTS_MM);
 
@@ -14,8 +14,7 @@ public record QuantityGangingPlan(int capacity, int sheetQuantity, int directQua
         if (targetHeight <= 0 || targetHeight > MAX_HEIGHT_MM) {
             throw new IllegalArgumentException("目标高度必须为正整数且不超过 " + MAX_HEIGHT_MM + " mm");
         }
-        var fit = BigDecimal.valueOf(targetHeight).divideAndRemainder(heightMm);
-        int capacity = fit[1].signum() == 0 ? fit[0].intValueExact() : 1;
+        int capacity = Math.max(1, BigDecimal.valueOf(targetHeight).divideToIntegralValue(heightMm).intValueExact());
         return new QuantityGangingPlan(capacity, 1 + (totalQuantity - 1) / capacity, 0);
     }
 

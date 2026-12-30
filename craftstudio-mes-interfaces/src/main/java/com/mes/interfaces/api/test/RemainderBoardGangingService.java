@@ -92,9 +92,10 @@ public class RemainderBoardGangingService {
             } catch (IOException ex) {
                 throw new GraphicsWorkflowException(502, "拼版 SVG 生成失败：" + ex.getMessage());
             }
+            BigDecimal stackedHeight = element.getHeight().multiply(BigDecimal.valueOf(plan.capacity()));
             if (input.getWidthMm().compareTo(targetWidth) != 0
-                    || input.getHeightMm().compareTo(BigDecimal.valueOf(targetHeight)) != 0) {
-                throw new IllegalArgumentException("拼版画布与目标尺寸不一致");
+                    || input.getHeightMm().compareTo(stackedHeight) != 0) {
+                throw new IllegalArgumentException("拼版画布与预期叠加尺寸不一致");
             }
         } else {
             input = new GangedFormeInput(element.getNestedSvg(), element.getWidth(), element.getHeight(),
