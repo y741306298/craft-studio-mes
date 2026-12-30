@@ -677,15 +677,16 @@ public class AppOrderPreprocessingService {
         return false;
     }
 
-    private static final Set<String> COLOR_WHITE_COLOR_PROCESS_NAMES = Set.of(
+    private static final Set<String> EXACT_COLOR_WHITE_COLOR_PROCESS_NAMES = Set.of(
             "弱溶剂彩白彩正喷", "弱溶剂白彩正喷", "弱溶剂彩白正喷", "高清户外彩白彩写真");
 
     static boolean hasColorWhiteColorProcess(OrderItem orderItem) {
         return orderItem != null && orderItem.getProcedureFlow() != null
                 && orderItem.getProcedureFlow().getNodes() != null
                 && orderItem.getProcedureFlow().getNodes().stream().filter(Objects::nonNull)
-                .anyMatch(node -> node.getNodeName() != null
-                        && COLOR_WHITE_COLOR_PROCESS_NAMES.contains(node.getNodeName()));
+                .map(ProcedureFlowNode::getNodeName)
+                .anyMatch(name -> name != null && (EXACT_COLOR_WHITE_COLOR_PROCESS_NAMES.contains(name)
+                        || name.contains("写真板材直喷(水性)")));
     }
 
     /** 在图片更新和后续任务入队均成功后记录完成，重复回调不会再次生成生产零件。 */
