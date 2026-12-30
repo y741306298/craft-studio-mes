@@ -46,7 +46,7 @@ class QuantityGangingTest {
     @ParameterizedTest
     @CsvSource({"450.0,1800,1201,4,301", "400,1600,1201,4,301", "400,2400,1201,6,201",
             "400,2400,1200,6,200", "400,2400,5,6,1", "800,2400,2147483647,3,715827883",
-            "1800,1800,7,1,7"})
+            "1800,1800,7,1,7", "450,2000,7,1,7", "450,300,7,1,7"})
     void usesOnlyRequestedCanvasAndRoundsUp(String height, int target, int total, int capacity, int sheets) {
         assertEquals(new QuantityGangingPlan(capacity, sheets, 0),
                 QuantityGangingPlan.of(new BigDecimal(height), total, target));

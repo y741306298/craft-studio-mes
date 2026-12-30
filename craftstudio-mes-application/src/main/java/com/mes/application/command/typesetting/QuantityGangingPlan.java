@@ -15,10 +15,7 @@ public record QuantityGangingPlan(int capacity, int sheetQuantity, int directQua
             throw new IllegalArgumentException("目标高度必须为正整数且不超过 " + MAX_HEIGHT_MM + " mm");
         }
         var fit = BigDecimal.valueOf(targetHeight).divideAndRemainder(heightMm);
-        if (fit[1].signum() != 0) {
-            throw new IllegalArgumentException("纵向拼版目标高度必须是原图高度的正整数倍");
-        }
-        int capacity = fit[0].intValueExact();
+        int capacity = fit[1].signum() == 0 ? fit[0].intValueExact() : 1;
         return new QuantityGangingPlan(capacity, 1 + (totalQuantity - 1) / capacity, 0);
     }
 

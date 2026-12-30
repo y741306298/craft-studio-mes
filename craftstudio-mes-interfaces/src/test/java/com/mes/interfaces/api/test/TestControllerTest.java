@@ -248,10 +248,11 @@ class TestControllerTest {
         assertEquals("board", submitted.sheetRecordId());
 
         source.setStatus(TypesettingResultStatus.COMPLETED);
-        var reprint = ganging.gangUpByQuantity("board", 5, BigDecimal.valueOf(1200), 400, null, null);
+        var reprint = ganging.gangUpByQuantity("board", 5, BigDecimal.valueOf(1200), 950, null, null);
         assertThat(reprint.directRecordId()).isNull();
         var inputs = ArgumentCaptor.forClass(GangedFormeInput.class);
         verify(typesettingService, org.mockito.Mockito.times(2)).submitGangedForme(eq("factory"), inputs.capture());
+        assertThat(inputs.getValue().getHeightMm()).isEqualByComparingTo("400");
         assertEquals("board", inputs.getValue().getTemplateResultId());
         assertThat(inputs.getValue().getSections().getFirst().getSourceResultId()).startsWith("reprint-");
         assertThat(submitted.directRecordId()).isNull();
