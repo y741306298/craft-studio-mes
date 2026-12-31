@@ -8,6 +8,7 @@ import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
+import com.mes.domain.manufacturer.typesettingResult.vo.NormalizedLabel;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
 import com.mes.infra.base.BasePO;
 import com.piliofpala.craftstudio.shared.domain.product.mtoproduct.vo.MaterialConfig;
@@ -35,6 +36,7 @@ public class TypesettingResultPo extends BasePO<TypesettingResult> {
     private List<GangedFormeSection> gangedSections;
     // 反面只记录有画面的分段。来源残版唯一索引只由正面的 gangedSections 占用。
     private List<GangedFormeSection> mirrorSections;
+    private Map<String, NormalizedLabel> normalizedLabels;
     // 单图按量拼版预期的全部印版主键，按下发顺序保存。
     private List<String> quantityGroupPlateIds;
     // 按量拼版的有效原图张数，最后一张多印的位置不计工件。

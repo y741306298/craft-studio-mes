@@ -87,6 +87,7 @@ import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStat
 import com.mes.domain.manufacturer.typesettingResult.service.BoardPacking;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
+import com.mes.domain.manufacturer.typesettingResult.vo.NormalizedLabel;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.domain.order.orderInfo.entity.OrderItem;
 import com.mes.domain.order.orderInfo.service.OrderItemService;
@@ -4147,7 +4148,7 @@ public class AppTypesettingService {
         if (createCopy) {
             // 仅复制原图与生产资料，避免沿用历史制版文件、工作流和印版主键。
             var copy = new TypesettingResultInfo();
-            BeanUtils.copyProperties(source, copy, "element", "marks", "confirmationWorkflowId",
+            BeanUtils.copyProperties(source, copy, "element", "marks", "normalizedLabels", "confirmationWorkflowId",
                     "confirmationPreviousStatus", "remark", "createTime", "updateTime", "pendingGangingSince");
             var drawing = new TypesettingElement();
             BeanUtils.copyProperties(element, drawing, "json", "formeSvg", "plt");
@@ -4398,7 +4399,7 @@ public class AppTypesettingService {
             List<GangedFormeSection> borderSections = ganged ? result.getGangedSections() : List.of();
             submitNormalizedSide(result, null, withoutFolds, borderSections);
             if (mirror != null) {
-                submitNormalizedSide(mirror, result.getMarks(), withoutFolds, borderSections);
+                submitNormalizedSide(mirror, result.getNormalizedLabels(), withoutFolds, borderSections);
             }
         } finally {
             releaseOperationLocks(lockKeys, lockToken);
@@ -4407,7 +4408,7 @@ public class AppTypesettingService {
 
     static TypesettingResultInfo newNormalizedMirror(TypesettingResultInfo front) {
         TypesettingResultInfo mirror = new TypesettingResultInfo();
-        BeanUtils.copyProperties(front, mirror, "element", "marks", "gangedSections", "confirmationWorkflowId",
+        BeanUtils.copyProperties(front, mirror, "element", "marks", "normalizedLabels", "gangedSections", "confirmationWorkflowId",
                 "confirmationPreviousStatus", "remark", "createTime", "updateTime");
         mirror.setId(PrintSource.mirrorId(front.getId()));
         mirror.setTypesettingId(PrintSource.mirrorId(front.getTypesettingId()));
@@ -4431,7 +4432,7 @@ public class AppTypesettingService {
         return mirror;
     }
 
-    private void submitNormalizedSide(TypesettingResultInfo result, Map<String, String> frontMarks,
+    private void submitNormalizedSide(TypesettingResultInfo result, Map<String, NormalizedLabel> frontLabels,
                                       Set<String> withoutFolds, List<GangedFormeSection> borderSections) {
         String recordId = result.getId();
         boolean ganged = !CollectionUtils.isEmpty(formeSections(result));
@@ -4443,7 +4444,7 @@ public class AppTypesettingService {
         beginConfirmation(result, TypesettingStatus.CONFIRM_IN_PROGRESS, workflowId);
         try {
             NormalizedFormeGenerationRequest request = buildNormalizedFormeGenerationRequest(
-                    result, frontMarks, withoutFolds, borderSections);
+                    result, frontLabels, withoutFolds, borderSections);
             Map<String, String> marks = result.getMarks() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(result.getMarks());
             List<FormeGenerationRequest.Mark> generated = request.getForme().getMarks();
             if (ganged) {
@@ -4473,7 +4474,7 @@ public class AppTypesettingService {
     }
 
     private NormalizedFormeGenerationRequest buildNormalizedFormeGenerationRequest(
-            TypesettingResultInfo result, Map<String, String> frontMarks, Set<String> withoutFolds,
+            TypesettingResultInfo result, Map<String, NormalizedLabel> frontLabels, Set<String> withoutFolds,
             List<GangedFormeSection> borderSections) {
         TypesettingElement element = result.getElement();
         List<GangedFormeSection> sections = formeSections(result);
@@ -4536,9 +4537,9 @@ public class AppTypesettingService {
         context.setQrDataUriGenerator(pltName -> buildQrCodeDataUri(manufacturerMetaId, pltName));
         FormeLayoutBuildResult layout;
         boolean mirror = PrintSource.isMirror(result.getId(), result.getTypesettingId());
-        if (mirror) {
-            // 正面提交时已保存标签，单独重试反面时也从正面记录复用。
-            layout = normalizedFormeLayoutBuildService.buildMirror(context, sections, frontMarks);
+        // 升级前已提交的正面只有图片，反面按本面资料重建标签。
+        if (mirror && frontLabels != null) {
+            layout = normalizedFormeLayoutBuildService.buildMirror(context, sections, frontLabels);
         } else if (ganged) {
             layout = normalizedFormeLayoutBuildService.buildGanged(context, sections, sources);
         } else {

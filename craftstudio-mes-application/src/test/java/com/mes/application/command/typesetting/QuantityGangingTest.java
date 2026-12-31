@@ -173,7 +173,11 @@ class QuantityGangingTest {
                 original.equals(cell.getSourceId()) && "TYPESETTING".equals(cell.getSourceType()) && cell.getQuantity() == 1));
         assertEquals(6, sheet.getMarks().size());
         assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
-        if (mirror) assertEquals(sheet.getMarks(), rows.get(sheetId + "-Mirror").getMarks());
+        if (mirror) {
+            var backMarks = rows.get(sheetId + "-Mirror").getMarks();
+            assertEquals(sheet.getMarks().keySet(), backMarks.keySet());
+            sheet.getMarks().forEach((key, image) -> assertNotEquals(image, backMarks.get(key)));
+        }
         assertEquals(total, sheet.getRequestedCopies());
         for (var request : requests.getAllValues()) {
             var cuts = request.getForme().getMachiningManifest().globalMachining().getItems().stream()

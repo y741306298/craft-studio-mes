@@ -7,6 +7,7 @@ import lombok.Setter;
 
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 
 /** 供排版和印版流程复用现有算法参数的数据视图。 */
 public class TypesettingResultInfo extends TypesettingInfo {
@@ -38,6 +39,9 @@ public class TypesettingResultInfo extends TypesettingInfo {
     @Getter
     @Setter
     private List<GangedFormeSection> mirrorSections;
+    @Getter
+    @Setter
+    private Map<String, NormalizedLabel> normalizedLabels;
     // 单图按量拼版预期的全部印版主键，按下发顺序保存。
     @Getter
     @Setter
