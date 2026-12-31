@@ -72,6 +72,7 @@ class NormalizedFormeLabelTest {
             verify(images).render(eq("job"), eq("CIRCLE_TAG"), argThat(params ->
                     side.equals(params.get("normalizedSide"))
                             && BigDecimal.valueOf(15).equals(params.get("stripHeight"))
+                            && params.get("elementA").toString().startsWith(side.equals("BACK") ? "反面  35" : "35")
                             && params.get("elementA").toString().endsWith(" " + name)
                             && ("qr:" + name).equals(params.get("qrDataUri"))));
         }
@@ -80,9 +81,9 @@ class NormalizedFormeLabelTest {
         assertEquals("back.png", back.getMarks().getFirst().getImg());
         assertEquals(1233, back.getMarks().getFirst().getPosition().getX());
         assertEquals(1, front.getAnchorPoints().size());
-        assertEquals(1, front.getAnchorPoints().getFirst().getPosition().getX());
-        assertEquals(1, front.getAnchorPoints().getFirst().getPosition().getY());
-        assertEquals(1247, back.getAnchorPoints().getFirst().getPosition().getX());
+        assertEquals(0, front.getAnchorPoints().getFirst().getPosition().getX());
+        assertEquals(0, front.getAnchorPoints().getFirst().getPosition().getY());
+        assertEquals(1248, back.getAnchorPoints().getFirst().getPosition().getX());
     }
 
     @Test
@@ -107,10 +108,10 @@ class NormalizedFormeLabelTest {
                 "qr:101.plt".equals(params.get("qrDataUri")) && params.get("elementA").toString().contains("first")));
         verify(images).render(eq("job"), eq("CIRCLE_TAG"), argThat(params ->
                 "BACK".equals(params.get("normalizedSide")) && !params.containsKey("qrDataUri")
-                        && params.get("elementA").toString().contains("second")
+                        && params.get("elementA").toString().startsWith("反面  2  second")
                         && section.heightMm().equals(params.get("stripWidth"))));
         assertEquals(1, back.getAnchorPoints().size());
-        assertEquals(1247, back.getAnchorPoints().getFirst().getPosition().getX());
+        assertEquals(1248, back.getAnchorPoints().getFirst().getPosition().getX());
         assertEquals(1, back.getMarks().size());
         var mark = back.getMarks().getFirst();
         assertEquals(400, mark.getPosition().getY());
@@ -163,8 +164,8 @@ class NormalizedFormeLabelTest {
             var layout = service.build(ctx);
             assertEquals(1, layout.getAnchorPoints().size());
             var point = layout.getAnchorPoints().getFirst();
-            assertEquals(1, point.getPosition().getY());
-            assertEquals(1247, point.getPosition().getX());
+            assertEquals(0, point.getPosition().getY());
+            assertEquals(1248, point.getPosition().getX());
             assertEquals(BigDecimal.ONE, point.getSize().getWidth());
             assertEquals(1233, layout.getMarks().getFirst().getPosition().getX());
         } finally {

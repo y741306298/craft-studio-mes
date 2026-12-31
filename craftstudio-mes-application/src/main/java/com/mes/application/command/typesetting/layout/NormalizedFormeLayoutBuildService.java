@@ -30,7 +30,6 @@ import java.util.stream.Collectors;
 @Component
 public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildService {
     public static final int LABEL_WIDTH_MM = 15;
-    private static final int ANCHOR_INSET_MM = 1;
     private final PackagingBoxService packagingBoxService;
     private final TypesettingResultService results;
     private final QrLayoutRedoResolver redoResolver;
@@ -157,11 +156,11 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         if (content == null) {
             throw new IllegalStateException("缺少印版标签内容：" + context.getBusinessId());
         }
-        String text = content.text();
         String pltName = content.pltName();
         var resultInfo = context.getTypesettingInfo();
         BigDecimal labelWidth = BigDecimal.valueOf(LABEL_WIDTH_MM);
         boolean mirror = PrintSource.isMirror(resultInfo.getId(), resultInfo.getTypesettingId());
+        String text = mirror ? "反面  " + content.text() : content.text();
         String qrData = null;
         if (pltName != null) {
             text += "  " + pltName;
@@ -210,13 +209,13 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
         anchor.setSize(createSize(BigDecimal.ONE, BigDecimal.ONE));
         // 反面定位点以扩边后的画布右缘为基准，包含板材之外的补白。
-        int x = ANCHOR_INSET_MM;
+        int x = 0;
         if (PrintSource.isMirror(info.getId(), info.getTypesettingId())) {
             var margin = context.getNormalizedMargin();
             var canvasWidth = margin.left().add(context.getNestedWidth()).add(margin.right());
-            x = canvasWidth.setScale(0, RoundingMode.HALF_UP).intValueExact() - ANCHOR_INSET_MM;
+            x = canvasWidth.setScale(0, RoundingMode.HALF_UP).intValueExact();
         }
-        anchor.setPosition(createPosition(x, ANCHOR_INSET_MM));
+        anchor.setPosition(createPosition(x, 0));
         layout.setAnchorPoints(List.of(anchor));
         layout.setOutputs(buildDefaultOutputs(supportMode(), context, normalPlt, reversePlt));
         layout.setUploadPath("printingplate/");
