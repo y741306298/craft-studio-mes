@@ -82,7 +82,7 @@ class NormalizedFormeLabelTest {
         assertEquals(1, front.getAnchorPoints().size());
         assertEquals(1, front.getAnchorPoints().getFirst().getPosition().getX());
         assertEquals(1, front.getAnchorPoints().getFirst().getPosition().getY());
-        assertEquals(1019, back.getAnchorPoints().getFirst().getPosition().getX());
+        assertEquals(1247, back.getAnchorPoints().getFirst().getPosition().getX());
     }
 
     @Test
@@ -110,7 +110,7 @@ class NormalizedFormeLabelTest {
                         && params.get("elementA").toString().contains("second")
                         && section.heightMm().equals(params.get("stripWidth"))));
         assertEquals(1, back.getAnchorPoints().size());
-        assertEquals(1019, back.getAnchorPoints().getFirst().getPosition().getX());
+        assertEquals(1247, back.getAnchorPoints().getFirst().getPosition().getX());
         assertEquals(1, back.getMarks().size());
         var mark = back.getMarks().getFirst();
         assertEquals(400, mark.getPosition().getY());
@@ -150,7 +150,7 @@ class NormalizedFormeLabelTest {
 
     @ParameterizedTest
     @CsvSource({"1000,1020", "1020,1020", "1020.01,1220", "1200,1220"})
-    void stockWidthControlsMirrorAnchorAndPlateRecordOnly(BigDecimal width, BigDecimal stock) {
+    void mirrorAnchorUsesCanvasWidthWhilePlateRecordUsesStockWidth(BigDecimal width, BigDecimal stock) {
         var images = mock(ImgUtilClient.class);
         when(images.render(anyString(), anyString(), anyMap())).thenReturn(new RemoteImage("id", "tag.png", 15, 800));
         var ctx = context(true);
@@ -164,7 +164,7 @@ class NormalizedFormeLabelTest {
             assertEquals(1, layout.getAnchorPoints().size());
             var point = layout.getAnchorPoints().getFirst();
             assertEquals(1, point.getPosition().getY());
-            assertEquals(stock.intValueExact() - 1, point.getPosition().getX());
+            assertEquals(1247, point.getPosition().getX());
             assertEquals(BigDecimal.ONE, point.getSize().getWidth());
             assertEquals(1233, layout.getMarks().getFirst().getPosition().getX());
         } finally {

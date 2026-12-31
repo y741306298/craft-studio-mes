@@ -8,7 +8,6 @@ import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
-import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -210,10 +209,13 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         anchor.setType(FormeGenerationElementType.ANCHOR_POINT_CIRCLE.getCode());
         anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
         anchor.setSize(createSize(BigDecimal.ONE, BigDecimal.ONE));
-        // 定位点坐标按板材宽度左右对称，上边和侧边各留 1 mm。
-        int x = PrintSource.isMirror(info.getId(), info.getTypesettingId())
-                ? BackFold.stockWidthMm(context.getNestedWidth()).intValueExact() - ANCHOR_INSET_MM
-                : ANCHOR_INSET_MM;
+        // 反面定位点以扩边后的画布右缘为基准，包含板材之外的补白。
+        int x = ANCHOR_INSET_MM;
+        if (PrintSource.isMirror(info.getId(), info.getTypesettingId())) {
+            var margin = context.getNormalizedMargin();
+            var canvasWidth = margin.left().add(context.getNestedWidth()).add(margin.right());
+            x = canvasWidth.setScale(0, RoundingMode.HALF_UP).intValueExact() - ANCHOR_INSET_MM;
+        }
         anchor.setPosition(createPosition(x, ANCHOR_INSET_MM));
         layout.setAnchorPoints(List.of(anchor));
         layout.setOutputs(buildDefaultOutputs(supportMode(), context, normalPlt, reversePlt));
