@@ -3,8 +3,8 @@ package com.mes.application.command.typesetting;
 import com.mes.application.command.api.req.FormeGenerationRequest.Line;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachining;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.GlobalMachiningItem;
-import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.MachiningMode;
 import com.mes.application.command.api.req.NormalizedFormeGenerationRequest.Margin;
+import com.mes.application.command.typesetting.layout.NormalizedFormeProperties;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -47,8 +47,10 @@ class NormalizedCuttingTest {
     }
 
     @Test
-    void explicitlyDisablesAutomaticMicroJoints() {
-        var mode = JsonMapper.builder().build().valueToTree(new MachiningMode());
+    void serializesDefaultShrinkAndDisablesAutomaticMicroJoints() {
+        var mode = JsonMapper.builder().build().valueToTree(new NormalizedFormeProperties().buildMachiningMode());
+        assertEquals(2, mode.at("/shrink/outContourDistance").intValue());
+        assertEquals(2, mode.at("/shrink/innerContourDistance").intValue());
         assertEquals(BooleanNode.FALSE, mode.get("microJoint"));
     }
 

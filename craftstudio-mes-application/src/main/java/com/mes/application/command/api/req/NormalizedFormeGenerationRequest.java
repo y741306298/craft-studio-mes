@@ -54,9 +54,14 @@ public class NormalizedFormeGenerationRequest {
         private Point translation = new Point();
         private BigDecimal rotation = BigDecimal.ZERO;
         private Flip flip = new Flip();
+        private Shrink shrink = new Shrink(2, 2);
+
         public boolean isMicroJoint() {
             return false;
         }
+    }
+
+    public record Shrink(int outContourDistance, int innerContourDistance) {
     }
 
     @Data
