@@ -4641,7 +4641,6 @@ public class AppTypesettingService {
             applyFormeGenerationResult(result, files);
             TypesettingElement element = result.getElement();
             var margin = normalizedMargin(result);
-            element.setWidth(element.getWidth().add(margin.left()).add(margin.right()));
             element.setHeight(element.getHeight().add(margin.top()).add(margin.bottom()));
             typesettingResultService.saveNormalizedPlate(result, status, workflowId);
             log.info("规范化制版回调已落库，orderId={}, typesettingId={}, resultId={}, templateCode={}, graphicsTaskId={}, plateStatus={}",

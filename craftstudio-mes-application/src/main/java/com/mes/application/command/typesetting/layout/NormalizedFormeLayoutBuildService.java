@@ -8,6 +8,7 @@ import com.mes.domain.delivery.packagingBox.service.PackagingBoxService;
 import com.mes.domain.manufacturer.printingPlate.vo.PrintSource;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService;
 import com.mes.domain.manufacturer.typesettingResult.vo.BoardParcel;
 import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
@@ -30,6 +31,7 @@ import java.util.stream.Collectors;
 @Component
 public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildService {
     public static final int LABEL_WIDTH_MM = 15;
+    private static final int ANCHOR_INSET_MM = 1;
     private final PackagingBoxService packagingBoxService;
     private final TypesettingResultService results;
     private final QrLayoutRedoResolver redoResolver;
@@ -203,17 +205,17 @@ public class NormalizedFormeLayoutBuildService extends AbstractLayoutModeBuildSe
         FormeLayoutBuildResult layout = new FormeLayoutBuildResult();
         layout.setMarks(marks);
         var info = (TypesettingResultInfo) context.getTypesettingInfo();
-        if (PrintSource.isMirror(info.getId(), info.getTypesettingId())) {
-            layout.setAnchorPoints(List.of());
-        } else {
-            var anchor = new FormeGenerationRequest.AnchorPoint();
-            anchor.setImg("basetag-circle.png");
-            anchor.setType(FormeGenerationElementType.ANCHOR_POINT_CIRCLE.getCode());
-            anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
-            anchor.setSize(createSize(BigDecimal.ONE, BigDecimal.ONE));
-            anchor.setPosition(createPosition(0, 0));
-            layout.setAnchorPoints(List.of(anchor));
-        }
+        var anchor = new FormeGenerationRequest.AnchorPoint();
+        anchor.setImg("basetag-circle.png");
+        anchor.setType(FormeGenerationElementType.ANCHOR_POINT_CIRCLE.getCode());
+        anchor.setSvg("https://craftstudio-mes-test.oss-cn-hangzhou.aliyuncs.com/basetag/basetag-circle.svg");
+        anchor.setSize(createSize(BigDecimal.ONE, BigDecimal.ONE));
+        // 定位点坐标按板材宽度左右对称，上边和侧边各留 1 mm。
+        int x = PrintSource.isMirror(info.getId(), info.getTypesettingId())
+                ? BackFold.stockWidthMm(context.getNestedWidth()).intValueExact() - ANCHOR_INSET_MM
+                : ANCHOR_INSET_MM;
+        anchor.setPosition(createPosition(x, ANCHOR_INSET_MM));
+        layout.setAnchorPoints(List.of(anchor));
         layout.setOutputs(buildDefaultOutputs(supportMode(), context, normalPlt, reversePlt));
         layout.setUploadPath("printingplate/");
         return layout;

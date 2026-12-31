@@ -12,7 +12,12 @@ import com.mes.domain.manufacturer.typesettingResult.vo.GangedFormeSection;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo;
 import com.mes.infra.base.BasePO;
 import com.mes.infra.dal.manufacurer.typesettingResult.po.TypesettingResultPo;
+import com.mes.domain.manufacturer.printingPlate.enums.PrintingPlateStatus;
+import com.mes.domain.manufacturer.printingPlate.repository.PrintingPlateRepository;
+import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -74,7 +79,10 @@ class NormalizedFormeLabelTest {
         assertEquals("tag.png", front.getMarks().getFirst().getImg());
         assertEquals("back.png", back.getMarks().getFirst().getImg());
         assertEquals(1233, back.getMarks().getFirst().getPosition().getX());
-        assertTrue(back.getAnchorPoints().isEmpty());
+        assertEquals(1, front.getAnchorPoints().size());
+        assertEquals(1, front.getAnchorPoints().getFirst().getPosition().getX());
+        assertEquals(1, front.getAnchorPoints().getFirst().getPosition().getY());
+        assertEquals(1019, back.getAnchorPoints().getFirst().getPosition().getX());
     }
 
     @Test
@@ -101,6 +109,8 @@ class NormalizedFormeLabelTest {
                 "BACK".equals(params.get("normalizedSide")) && !params.containsKey("qrDataUri")
                         && params.get("elementA").toString().contains("second")
                         && section.heightMm().equals(params.get("stripWidth"))));
+        assertEquals(1, back.getAnchorPoints().size());
+        assertEquals(1019, back.getAnchorPoints().getFirst().getPosition().getX());
         assertEquals(1, back.getMarks().size());
         var mark = back.getMarks().getFirst();
         assertEquals(400, mark.getPosition().getY());
@@ -136,5 +146,38 @@ class NormalizedFormeLabelTest {
                 "BACK".equals(params.get("normalizedSide")) && "qr:101.plt".equals(params.get("qrDataUri"))));
         verify(images).render(eq("job"), eq("CIRCLE_TAG"), argThat(params ->
                 "BACK".equals(params.get("normalizedSide")) && !params.containsKey("qrDataUri")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1000,1020", "1020,1020", "1020.01,1220", "1200,1220"})
+    void stockWidthControlsMirrorAnchorAndPlateRecordOnly(BigDecimal width, BigDecimal stock) {
+        var images = mock(ImgUtilClient.class);
+        when(images.render(anyString(), anyString(), anyMap())).thenReturn(new RemoteImage("id", "tag.png", 15, 800));
+        var ctx = context(true);
+        ctx.setNestedWidth(width);
+        var margin = new NormalizedFormeProperties().marginFor(width, true);
+        ctx.setNormalizedMargin(margin);
+        assertEquals(0, BigDecimal.valueOf(1248).compareTo(margin.left().add(width).add(margin.right())));
+        RemoteGraphics.enter(images, "job");
+        try {
+            var layout = service.build(ctx);
+            assertEquals(1, layout.getAnchorPoints().size());
+            var point = layout.getAnchorPoints().getFirst();
+            assertEquals(1, point.getPosition().getY());
+            assertEquals(stock.intValueExact() - 1, point.getPosition().getX());
+            assertEquals(BigDecimal.ONE, point.getSize().getWidth());
+            assertEquals(1233, layout.getMarks().getFirst().getPosition().getX());
+        } finally {
+            RemoteGraphics.exit();
+        }
+        var results = mock(TypesettingResultRepository.class);
+        var plates = mock(PrintingPlateRepository.class);
+        var info = (TypesettingResultInfo) ctx.getTypesettingInfo();
+        info.setElement(new TypesettingElement());
+        info.getElement().setWidth(width);
+        when(results.completeConfirmation(info.getId(), "job")).thenReturn(true);
+        new TypesettingResultService(results, plates).saveNormalizedPlate(info, PrintingPlateStatus.PENDING_GROUPING, "job");
+        verify(plates).add(argThat(plate -> stock.equals(plate.getElement().getWidth())));
+        assertEquals(width, info.getElement().getWidth());
     }
 }

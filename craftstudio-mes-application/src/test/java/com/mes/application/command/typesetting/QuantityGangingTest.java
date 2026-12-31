@@ -199,6 +199,7 @@ class QuantityGangingTest {
         var saved = ArgumentCaptor.forClass(PrintingPlate.class);
         verify(plates, times(ids.size())).add(saved.capture());
         for (var plate : saved.getAllValues()) {
+            assertEquals(BigDecimal.valueOf(1220), plate.getElement().getWidth());
             assertEquals(1 + (total - 1) / 6, plate.getQuantity());
             assertEquals(plate.getQuantity(), plate.getLeaveQuantity());
             assertEquals(ids, rows.get(plate.getId()).getQuantityGroupPlateIds());

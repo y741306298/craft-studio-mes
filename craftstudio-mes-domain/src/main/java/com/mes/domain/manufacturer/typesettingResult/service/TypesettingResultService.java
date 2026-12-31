@@ -10,6 +10,7 @@ import com.mes.domain.manufacturer.typesetting.enums.TypesettingLayoutMode;
 import com.mes.domain.manufacturer.typesetting.enums.TypesettingStatus;
 import com.mes.domain.manufacturer.typesetting.vo.TypesettingElement;
 import com.mes.domain.manufacturer.typesettingResult.entity.TypesettingResult;
+import com.mes.domain.manufacturer.typesettingResult.enums.BackFold;
 import com.mes.domain.manufacturer.typesettingResult.enums.TypesettingResultStatus;
 import com.mes.domain.manufacturer.typesettingResult.repository.TypesettingResultRepository;
 import com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultElement;
@@ -314,6 +315,8 @@ public class TypesettingResultService {
 
     public void saveNormalizedPlate(TypesettingResultInfo info, PrintingPlateStatus status, String workflowId) {
         PrintingPlate plate = toPlate(info, null, status, true);
+        // 只在印版记录保存板材宽度，原排版和制版文件各自保留原尺寸。
+        plate.getElement().setWidth(BackFold.stockWidthMm(info.getElement().getWidth()));
         plate.setDeviceCode(null);
         plate.setDeviceName(null);
         plate.setRemark(null);
