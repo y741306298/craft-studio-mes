@@ -171,12 +171,17 @@ class QuantityGangingTest {
         assertEquals(6, sheet.getTypesettingCells().size());
         assertTrue(sheet.getTypesettingCells().stream().allMatch(cell ->
                 original.equals(cell.getSourceId()) && "TYPESETTING".equals(cell.getSourceType()) && cell.getQuantity() == 1));
-        assertEquals(6, sheet.getMarks().size());
+        String anchorSvg = requests.getAllValues().getFirst().getForme().getAnchorPoints().getFirst().getSvg();
+        assertEquals(anchorSvg, sheet.getMarks().get("anchorPointSvg_0"));
+        assertEquals(7, sheet.getMarks().size());
         assertEquals(6, requests.getAllValues().getFirst().getForme().getMarks().size());
         if (mirror) {
             var backMarks = rows.get(sheetId + "-Mirror").getMarks();
             assertEquals(sheet.getMarks().keySet(), backMarks.keySet());
-            sheet.getMarks().forEach((key, image) -> assertNotEquals(image, backMarks.get(key)));
+            assertEquals(anchorSvg, backMarks.get("anchorPointSvg_0"));
+            sheet.getMarks().forEach((key, image) -> {
+                if (key.startsWith("ganging:")) assertNotEquals(image, backMarks.get(key));
+            });
         }
         assertEquals(total, sheet.getRequestedCopies());
         for (var request : requests.getAllValues()) {
@@ -199,6 +204,7 @@ class QuantityGangingTest {
         var saved = ArgumentCaptor.forClass(PrintingPlate.class);
         verify(plates, times(ids.size())).add(saved.capture());
         for (var plate : saved.getAllValues()) {
+            assertEquals(anchorSvg, plate.getMarks().get("anchorPointSvg_0"));
             assertEquals(BigDecimal.valueOf(1220), plate.getElement().getWidth());
             assertEquals(1 + (total - 1) / 6, plate.getQuantity());
             assertEquals(plate.getQuantity(), plate.getLeaveQuantity());

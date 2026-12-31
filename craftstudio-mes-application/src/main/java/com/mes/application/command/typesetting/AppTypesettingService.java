@@ -2911,9 +2911,8 @@ public class AppTypesettingService {
                 mirror.getTypesettingId(), mirror.getTemplateCode());
     }
 
-    private void mergeAnchorPointMarks(TypesettingInfo typesettingInfo, FormeGenerationRequest formeRequest) {
-        if (typesettingInfo == null || formeRequest == null || formeRequest.getForme() == null
-                || formeRequest.getForme().getAnchorPoints() == null || formeRequest.getForme().getAnchorPoints().isEmpty()) {
+    private void mergeAnchorPointMarks(TypesettingInfo typesettingInfo, List<FormeGenerationRequest.AnchorPoint> anchors) {
+        if (typesettingInfo == null || CollectionUtils.isEmpty(anchors)) {
             return;
         }
         LinkedHashMap<String, String> markMap = new LinkedHashMap<>();
@@ -2921,7 +2920,7 @@ public class AppTypesettingService {
             markMap.putAll(typesettingInfo.getMarks());
         }
         int anchorIndex = 0;
-        for (FormeGenerationRequest.AnchorPoint anchorPoint : formeRequest.getForme().getAnchorPoints()) {
+        for (FormeGenerationRequest.AnchorPoint anchorPoint : anchors) {
             if (anchorPoint == null || StringUtils.isBlank(anchorPoint.getSvg())) {
                 continue;
             }
@@ -4020,8 +4019,8 @@ public class AppTypesettingService {
                                                                       TypesettingLayoutMode layoutMode,
                                                                       String businessId) {
         FormeGenerationRequest request = buildFormeGenerationRequest(typesettingInfo, layoutMode, businessId);
-        if (layoutMode != TypesettingLayoutMode.LARGE_VISION_LAYOUT) {
-            mergeAnchorPointMarks(typesettingInfo, request);
+        if (layoutMode != TypesettingLayoutMode.LARGE_VISION_LAYOUT && request != null && request.getForme() != null) {
+            mergeAnchorPointMarks(typesettingInfo, request.getForme().getAnchorPoints());
         }
         return request;
     }
@@ -4458,6 +4457,7 @@ public class AppTypesettingService {
                 marks.put("elementF", generated.getFirst().getImg());
             }
             result.setMarks(marks);
+            mergeAnchorPointMarks(result, request.getForme().getAnchorPoints());
             result.setRemark(NORMALIZED_FORME_OPERATION);
             domainTypesettingService.updateTypesetting(result);
             FormeGenerationResponse admission = algorithmCoreApiService.generateNormalizedFormeAsync(request);
