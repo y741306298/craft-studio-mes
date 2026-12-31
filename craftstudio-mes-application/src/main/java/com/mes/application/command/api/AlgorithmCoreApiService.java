@@ -370,7 +370,7 @@ public class AlgorithmCoreApiService {
         record.setMode(mode);
         record.setUrl(url);
         record.setApiPath(apiPath);
-        record.setRequestBody(JSON.toJSONString(requestBody));
+        record.setRequestBody(requestBody instanceof String body ? body : JSON.toJSONString(requestBody));
         Object callbackCustomValue = extractCallbackCustomValue(requestBody);
         record.setCallbackCustomValue(callbackCustomValue == null ? null : JSON.toJSON(callbackCustomValue));
         record.setType(type);
