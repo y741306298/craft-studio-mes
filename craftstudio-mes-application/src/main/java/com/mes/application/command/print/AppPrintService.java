@@ -294,6 +294,9 @@ public class AppPrintService {
                 continue;
             }
             TypesettingInfo info = typesettingService.findById(typesettingId);
+            if (info != null && Boolean.TRUE.equals(info.getNestingFailed())) {
+                throw new IllegalArgumentException("算法回调失败的印版请使用排版释放接口");
+            }
             if (info != null && (TypesettingStatus.isLayoutInProgress(info.getStatus())
                     || TypesettingStatus.DISPATCH_IN_PROGRESS.getCode().equals(info.getStatus()))) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams,

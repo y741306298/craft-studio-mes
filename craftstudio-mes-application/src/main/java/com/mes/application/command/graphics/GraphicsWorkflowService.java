@@ -181,6 +181,42 @@ public class GraphicsWorkflowService {
         }
     }
 
+    public void recordLayoutAcceptance(String id) {
+        repository.recordLayoutAcceptance(id, owner);
+    }
+
+    public List<GraphicsWorkflow> layoutFailures(String factory, Date after, String afterId) {
+        return repository.layoutFailures(factory, after, afterId);
+    }
+
+    public GraphicsWorkflow layoutCallback(GraphicsWorkflow submission) {
+        if (!isLayout(submission.kind()) || submission.layoutId() == null || submission.createdAt() == null) return null;
+        return repository.findLayoutCallback(submission.manufacturerMetaId(), submission.layoutId(), submission.createdAt());
+    }
+
+    /** 只修正接单状态。没有接单证据时禁止重发、退量或把超时当成拒单。 */
+    @Scheduled(scheduler = "layoutRecoveryScheduler", fixedDelayString = "${graphics.workflow.review-ms:15000}")
+    public void reconcileLayoutSubmissions() {
+        for (int i = 0; i < 50; i++) {
+            var review = repository.claimLayoutReview();
+            if (review == null) return;
+            try {
+                var callback = review.accepted() ? null : repository.findLayoutCallback(
+                        review.factory(), review.layoutId(), review.createdAt());
+                if (!review.accepted() && callback == null) continue;
+                // SUCCEEDED 仅表示提交阶段。算法回调失败仍保留失败印版，等待客户释放。
+                String receipt = JSON.toJSONString(Map.of("status", "SUBMITTED", "success", true,
+                        "layoutId", review.layoutId(), "message", "已核实算法接单，请查看印版和回调状态"));
+                if (repository.resolveLayoutReview(review, receipt, callback == null ? null : callback.id())) {
+                    log.info("toLayout step=reconciled taskId={} layoutId={} evidence={}", review.id(),
+                            review.layoutId(), callback == null ? "HTTP" : callback.id());
+                }
+            } catch (RuntimeException error) {
+                log.error("排版接单核对异常，保留待核对状态，taskId={}", review.id(), error);
+            }
+        }
+    }
+
     public void beginLayoutSubmission(String id) {
         if (Thread.currentThread().isInterrupted() || !repository.beginLayoutSubmission(id, owner))
             throw new IllegalStateException("排版工作流已超时或失效，停止提交：" + id);
@@ -320,6 +356,12 @@ public class GraphicsWorkflowService {
         JSONObject payload=JSON.parseObject(old.payload());
         if (old.layoutId() != null && old.submitting() && "RECOVERY_REQUIRED".equals(old.status())) {
             throw new GraphicsWorkflowException(409, "排版算法可能已收到请求，请先核对排版记录：" + old.layoutId());
+        }
+        if (isNestingCallback(old.kind()) && "FAILED".equals(old.status())) {
+            var applied = repository.findLayoutCallback(tenant, old.businessId(), old.createdAt());
+            if (applied != null && old.id().equals(applied.id())) {
+                throw new GraphicsWorkflowException(409, "算法已返回失败，请查看印版备注并手动释放后重新排版");
+            }
         }
         boolean failed = Set.of("FAILED", "RECOVERY_REQUIRED").contains(old.status());
         if (!failed && !canRetryNormalizedForme(old, payload)) {
@@ -463,6 +505,10 @@ public class GraphicsWorkflowService {
         try{
             RemoteGraphics.enter(client,job.id());
             JSONObject p=JSON.parseObject(job.payload());
+            if (isNestingCallback(job.kind())) {
+                executeNestingCallback(job, p.toJavaObject(NestingResponse.class));
+                return;
+            }
             Object result = job.layoutId() != null ? typesetting.getObject().executeReservedLayout(job) : switch(job.kind()){
                 case "TO_LAYOUT" -> typesetting.getObject().toLayout(p.toJavaObject(LayoutConfirmRequest.class));
                 case "RESULT_TO_LAYOUT" -> typesetting.getObject().toLayoutResult(p.toJavaObject(LayoutConfirmRequest.class));
@@ -496,15 +542,6 @@ public class GraphicsWorkflowService {
                     String request=response.getPreprocessRequestId()!=null?response.getPreprocessRequestId():identity.length>1?identity[1]:null;
                     if (current!=null && OrderStatus.FAILED.equals(current.getStatus()) && (request==null || Objects.equals(current.getPreprocessRequestId(),request))) error=current.getFailureReason()==null?"图像蒙版处理失败":current.getFailureReason();
                     yield callbackOutcome(error);
-                }
-                case "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK" -> {
-                    NestingResponse response = p.toJavaObject(NestingResponse.class);
-                    if ("NORMALIZED_NESTING_CALLBACK".equals(job.kind())) {
-                        typesetting.getObject().handleNormalizedNestingCallback(response);
-                    } else {
-                        typesetting.getObject().handleNestingCallback(response);
-                    }
-                    yield callbackOutcome("success".equalsIgnoreCase(response.getStatus())?null:response.getError()==null?"排版异步生成失败":response.getError());
                 }
                 case "PREPROCESS" -> {
                     var item=items.findByOrderItemId(p.getString("orderItemId"));
@@ -543,6 +580,25 @@ public class GraphicsWorkflowService {
         }
         finally{RemoteGraphics.exit();}
     }
+    private static boolean isNestingCallback(String kind) {
+        return "NESTING_CALLBACK".equals(kind) || "NORMALIZED_NESTING_CALLBACK".equals(kind);
+    }
+
+    private void executeNestingCallback(GraphicsWorkflow job, NestingResponse response) {
+        boolean applied = typesetting.getObject().applyNestingCallback(response,
+                "NORMALIZED_NESTING_CALLBACK".equals(job.kind()), job.manufacturerMetaId());
+        if (!active.contains(job.id())) throw new IllegalStateException("图形工作流执行超时");
+        if (!applied) {
+            repository.finish(job.id(), owner, JSON.toJSONString(Map.of("ignored", true)), null);
+            return;
+        }
+        String error = null;
+        if (!"success".equals(response.getStatus())) {
+            error = response.getError() == null || response.getError().isBlank() ? "排版异步生成失败" : response.getError();
+        }
+        repository.finishNestingCallback(job.id(), owner, JSON.toJSONString(callbackOutcome(error)), error);
+    }
+
     private Map<String,Object> callbackOutcome(String error) {
         return error == null ? Map.of("accepted",true,"success",true)
                 : Map.of("accepted",true,"success",false,"message",error);
@@ -565,9 +621,12 @@ public class GraphicsWorkflowService {
         return results;
     }
     private String tenant(String kind,JSONObject p){
-        if ("NESTING_CALLBACK".equals(kind) || "NORMALIZED_NESTING_CALLBACK".equals(kind)) {
-            TypesettingInfo layout = layouts.findTypesettingByTypesettingId(p.getString("id"));
-            return layout == null ? null : layout.getManufacturerMetaId();
+        if (isNestingCallback(kind)) {
+            String layoutId = p.getString("id");
+            var factories = layouts.findByExactTypesettingIdFromPrimary(layoutId).stream()
+                    .filter(info -> Objects.equals(layoutId, info.getTypesettingId()))
+                    .map(TypesettingInfo::getManufacturerMetaId).distinct().toList();
+            return factories.size() == 1 ? factories.getFirst() : null;
         }
         if("PREPROCESS".equals(kind)){var item=items.findByOrderItemId(p.getString("orderItemId"));return item==null?null:item.getManufacturerId();}
         if("MASK_CALLBACK".equals(kind)){String callback=p.getString("callbackId");var item=items.findByOrderItemId(callback.split("#",2)[0]);return item==null?null:item.getManufacturerId();}

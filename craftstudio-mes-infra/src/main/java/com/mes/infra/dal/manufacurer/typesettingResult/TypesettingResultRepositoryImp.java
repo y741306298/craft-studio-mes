@@ -35,6 +35,13 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
     }
 
     @Override
+    public List<TypesettingResult> findExactBatchFromPrimary(String typesettingId) {
+        Query query = new SoftDeleteQuery(Criteria.where("typesettingId").is(typesettingId))
+                .withReadPreference(ReadPreference.primary());
+        return mongoTemplate.find(query, poClass()).stream().map(TypesettingResultPo::toDO).toList();
+    }
+
+    @Override
     public Map<String, TypesettingResult> findForPlateList(String manufacturerMetaId, Collection<String> plateIds) {
         if (plateIds.isEmpty()) {
             return Map.of();
@@ -311,8 +318,9 @@ public class TypesettingResultRepositoryImp extends BaseRepositoryImp<Typesettin
 
     @Override
     public void markFailed(Collection<String> ids, String remark) {
-        mongoTemplate.updateMulti(new SoftDeleteQuery(Criteria.where("_id").in(ids)),
-                new Update().set("status", TypesettingResultStatus.FAILED.getCode())
+        mongoTemplate.updateMulti(new SoftDeleteQuery(Criteria.where("_id").in(ids)
+                        .and("status").is(TypesettingResultStatus.IN_PROGRESS.getCode())),
+                new Update().set("nestingFailed", true).set("status", TypesettingResultStatus.FAILED.getCode())
                         .set("remark", remark).set("updateTime", new Date()), poClass());
     }
 }

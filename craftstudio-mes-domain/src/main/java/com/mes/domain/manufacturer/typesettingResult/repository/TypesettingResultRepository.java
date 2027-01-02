@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.Set;
 
 public interface TypesettingResultRepository extends BaseRepository<TypesettingResult> {
+    List<TypesettingResult> findExactBatchFromPrimary(String typesettingId);
+
     /** 按当前页印版主键批量读取打印列表所需的排版字段。 */
     Map<String, TypesettingResult> findForPlateList(String manufacturerMetaId, Collection<String> plateIds);
 

@@ -28,6 +28,10 @@ public class GraphicsWorkflowRepository {
                 .on("status",Sort.Direction.ASC).on("createdAt",Sort.Direction.ASC));
         mongo.indexOps(COLLECTION).ensureIndex(new Index().on("expireAt",Sort.Direction.ASC).expire(Duration.ZERO));
         mongo.indexOps(COLLECTION).ensureIndex(new Index().on("manufacturerMetaId",Sort.Direction.ASC).on("businessId",Sort.Direction.ASC));
+        mongo.indexOps(COLLECTION).ensureIndex(new Index().on("status", Sort.Direction.ASC)
+                .on("submitting", Sort.Direction.ASC).on("nextReviewAt", Sort.Direction.ASC));
+        mongo.indexOps(COLLECTION).ensureIndex(new Index().on("manufacturerMetaId", Sort.Direction.ASC)
+                .on("status", Sort.Direction.ASC).on("updatedAt", Sort.Direction.DESC).on("_id", Sort.Direction.DESC));
     }
     public GraphicsWorkflow insert(String id,String tenant,String kind,String business,String payload,String dedup){
         return insert(id, tenant, kind, business, payload, dedup, "QUEUED", null);
@@ -102,7 +106,7 @@ public class GraphicsWorkflowRepository {
 
     public void finishCancelledConfirmation(String id) {
         Date now = new Date();
-        mongo.updateFirst(inState(id, "CANCELLING"), new Update().set("status", "FAILED")
+        mongo.updateFirst(inState(id, "CANCELLING"), new Update().set("status", "FAILED").unset("submitting")
                 .set("updatedAt", now).set("expireAt", new Date(now.getTime() + Duration.ofDays(7).toMillis())), COLLECTION);
     }
 
@@ -154,7 +158,7 @@ public class GraphicsWorkflowRepository {
 
     public boolean cancelRejectedLayout(String id, String owner, String error) {
         Query query = inState(id, "RUNNING").addCriteria(Criteria.where("owner").is(owner).and("submitting").is(true));
-        return mongo.updateFirst(query, cancelPreparation(error).unset("submitting"), COLLECTION).getModifiedCount() == 1;
+        return mongo.updateFirst(query, cancelPreparation(error), COLLECTION).getModifiedCount() == 1;
     }
 
     public void markUncertain(String id, String owner, String reason) {
@@ -164,11 +168,90 @@ public class GraphicsWorkflowRepository {
                         .set("updatedAt", new Date()).unset("leaseUntil")
                         .set("expireAt", new Date(System.currentTimeMillis() + Duration.ofDays(7).toMillis())), COLLECTION);
     }
-    public void finish(String id,String owner,String result,String error){
-        Query query=Query.query(Criteria.where("_id").is(id).and("status").is("RUNNING").and("owner").is(owner));
-        Date now=new Date();
-        mongo.updateFirst(query,new Update().set("status",error==null?"SUCCEEDED":"FAILED").set("result",result).set("error",error).set("updatedAt",now).set("expireAt",new Date(now.getTime()+Duration.ofDays(7).toMillis())).unset("leaseUntil").unset(GANGING_SOURCES),COLLECTION);
+    public void recordLayoutAcceptance(String id, String owner) {
+        // 可能刚刚超出执行期限；只记录同一 worker 发出的这一笔请求。
+        Query query = Query.query(Criteria.where("_id").is(id).and("owner").is(owner)
+                .and("submitting").is(true).and("status").in("RUNNING", "RECOVERY_REQUIRED"));
+        mongo.updateFirst(query, new Update().set("algorithmAcceptedAt", new Date()), COLLECTION);
     }
+
+    public void finish(String id, String owner, String result, String error) {
+        finish(id, owner, result, error, false);
+    }
+
+    public void finishNestingCallback(String id, String owner, String result, String error) {
+        finish(id, owner, result, error, true);
+    }
+
+    private void finish(String id, String owner, String result, String error, boolean callbackApplied) {
+        Query query = Query.query(Criteria.where("_id").is(id).and("status").is("RUNNING").and("owner").is(owner));
+        Date now = new Date();
+        Update update = new Update().set("status", error == null ? "SUCCEEDED" : "FAILED")
+                .set("result", result).set("error", error).set("updatedAt", now)
+                .set("expireAt", new Date(now.getTime() + Duration.ofDays(7).toMillis()))
+                .unset("leaseUntil").unset(GANGING_SOURCES);
+        if (callbackApplied) update.set("callbackApplied", true);
+        mongo.updateFirst(query, update, COLLECTION);
+    }
+
+    /** 未经处理、处理异常、已忽略的重复回调均不能证明提交结果。 */
+    public GraphicsWorkflow findLayoutCallback(String factory, String layoutId, Date createdAt) {
+        var query = Query.query(Criteria.where("manufacturerMetaId").is(factory).and("businessId").is(layoutId)
+                        .and("kind").in("NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK")
+                        .and("callbackApplied").is(true).and("createdAt").gte(createdAt))
+                .withReadPreference(ReadPreference.primary()).with(Sort.by("createdAt", "_id"));
+        query.fields().include("manufacturerMetaId", "businessId", "kind", "status", "error", "updatedAt");
+        Document doc = mongo.findOne(query, Document.class, COLLECTION);
+        return doc == null ? null : view(doc);
+    }
+
+    /** 直接从持久化的工作流读取，跨实例可补查。相同毫秒用任务 ID 分页。 */
+    public List<GraphicsWorkflow> layoutFailures(String factory, Date after, String afterId) {
+        Criteria criteria = Criteria.where("manufacturerMetaId").is(factory)
+                .and("kind").in("TO_LAYOUT", "RESULT_TO_LAYOUT", "NESTING_CALLBACK", "NORMALIZED_NESTING_CALLBACK")
+                .and("status").in("FAILED", "RECOVERY_REQUIRED");
+        if (after != null) {
+            criteria.orOperator(Criteria.where("updatedAt").gt(after),
+                    Criteria.where("updatedAt").is(after).and("_id").gt(afterId));
+        }
+        var direction = after == null ? Sort.Direction.DESC : Sort.Direction.ASC;
+        Query query = Query.query(criteria).withReadPreference(ReadPreference.primary())
+                .with(Sort.by(direction, "updatedAt", "_id")).limit(50);
+        query.fields().include("manufacturerMetaId", "kind", "businessId", "layoutId", "status", "updatedAt");
+        List<Document> docs = mongo.find(query, Document.class, COLLECTION);
+        return (after == null ? docs.reversed() : docs).stream().map(this::view).toList();
+    }
+
+    public record Review(String id, String factory, String layoutId, Date createdAt, boolean accepted) {}
+
+    private Criteria pendingReview() {
+        return Criteria.where("status").is("RECOVERY_REQUIRED").and("submitting").is(true)
+                .and("kind").in("TO_LAYOUT", "RESULT_TO_LAYOUT")
+                .and("restoreUnsubmitted").exists(false);
+    }
+
+    /** 原子延迟下次检查，避免无回执的旧任务阻塞后续批次或多实例同时核对。 */
+    public Review claimLayoutReview() {
+        Date now = new Date();
+        Query query = Query.query(pendingReview().and("layoutId").ne(null).orOperator(Criteria.where("nextReviewAt").exists(false),
+                        Criteria.where("nextReviewAt").lte(now))).with(Sort.by("nextReviewAt"));
+        query.fields().include("manufacturerMetaId", "layoutId", "createdAt", "algorithmAcceptedAt");
+        Document doc = mongo.findAndModify(query, new Update().set("nextReviewAt", new Date(now.getTime() + 60_000)),
+                Document.class, COLLECTION);
+        return doc == null ? null : new Review(doc.getString("_id"), doc.getString("manufacturerMetaId"),
+                doc.getString("layoutId"), doc.getDate("createdAt"), doc.getDate("algorithmAcceptedAt") != null);
+    }
+
+    public boolean resolveLayoutReview(Review review, String result, String callbackId) {
+        var criteria = pendingReview().and("_id").is(review.id()).and("manufacturerMetaId").is(review.factory())
+                .and("layoutId").is(review.layoutId());
+        if (callbackId == null) criteria.and("algorithmAcceptedAt").exists(true);
+        var update = new Update().set("status", "SUCCEEDED").set("result", result)
+                .set("reconciledBy", callbackId == null ? "HTTP" : callbackId).set("updatedAt", new Date())
+                .unset("nextReviewAt").unset("error");
+        return mongo.updateFirst(Query.query(criteria), update, COLLECTION).getModifiedCount() == 1;
+    }
+
     public void heartbeat(String owner,Collection<String> ids){if(!ids.isEmpty())mongo.updateMulti(Query.query(Criteria.where("_id").in(ids).and("owner").is(owner).and("status").is("RUNNING")),new Update().set("leaseUntil",new Date(System.currentTimeMillis()+120000)),COLLECTION);}
     public void failAbandoned(){
         Date now=new Date();

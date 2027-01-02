@@ -32,6 +32,7 @@ class WorkflowSchedulingConfigTest {
                     var label = new CompletableFuture<String>();
                     var dispatch = new CompletableFuture<String>();
                     var heartbeat = new CompletableFuture<String>();
+                    var review = new CompletableFuture<String>();
                     var labels = mock(AppPreOrderLabelTaskService.class);
                     var workflows = mock(GraphicsWorkflowService.class);
                     doAnswer(call -> {
@@ -47,6 +48,10 @@ class WorkflowSchedulingConfigTest {
                         heartbeat.complete(Thread.currentThread().getName());
                         return null;
                     }).when(workflows).heartbeat();
+                    doAnswer(call -> {
+                        review.complete(Thread.currentThread().getName());
+                        return null;
+                    }).when(workflows).reconcileLayoutSubmissions();
 
                     // 让 Spring 解析业务类上的真实 @Scheduled 注解，跳过数据库和外部服务注入。
                     var factory = context.getAutowireCapableBeanFactory();
@@ -56,6 +61,7 @@ class WorkflowSchedulingConfigTest {
                         factory.initializeBean(workflows, "workflows");
                         assertTrue(dispatch.get(3, TimeUnit.SECONDS).startsWith("mes-graphics-dispatch-"));
                         assertTrue(heartbeat.get(3, TimeUnit.SECONDS).startsWith("default-test-"));
+                        assertTrue(review.get(3, TimeUnit.SECONDS).startsWith("mes-layout-review-"));
                     } finally {
                         release.countDown();
                     }

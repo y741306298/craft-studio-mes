@@ -31,6 +31,8 @@ public class PrintingPlatePo extends BasePO<PrintingPlate> {
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.util.List<String> layoutReleaseIds;
     /** 整版完成处理中的幂等标识，仅用于仓储层并发控制。 */
     private String completionId;
     private String deviceCode;

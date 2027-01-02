@@ -233,4 +233,102 @@ class GraphicsWorkflowRepositoryTest {
         assertThrows(IllegalArgumentException.class,()->inbox.expect("task","foreign"));
         assertEquals("{\"status\":\"success\"}",inbox.completed("task"));
     }
+
+    @Test void failurePreservesBothKindsOfPlateAndFirstReasonUntilRelease() {
+        var layouts = new TypesettingRepositoryImp();
+        var normalized = new com.mes.infra.dal.manufacurer.typesettingResult.TypesettingResultRepositoryImp();
+        ReflectionTestUtils.setField(layouts, "mongoTemplate", mongo);
+        ReflectionTestUtils.setField(normalized, "mongoTemplate", mongo);
+        for (String collection : List.of("typesetting", "typesettingResult")) {
+            mongo.insert(new Document("_id", "sheet").append("typesettingId", "LAYOUT-1").append("status", "in_progress")
+                    .append("typesettingCells", List.of(new Document("sourceId", "part").append("quantity", 3))), collection);
+            mongo.insert(new Document("_id", "done").append("typesettingId", "LAYOUT-10").append("status", "confirming"), collection);
+        }
+        assertEquals(1, normalized.findExactBatchFromPrimary("LAYOUT-1").size());
+        for (String reason : List.of("算法失败", "迟到的回调")) {
+            layouts.batchUpdateCallbackFailure(List.of("sheet", "done"), "failed", reason);
+            normalized.markFailed(List.of("sheet", "done"), reason);
+        }
+        for (String collection : List.of("typesetting", "typesettingResult")) {
+            assertTrue(layouts.findById("sheet").getNestingFailed());
+            assertTrue(normalized.findById("sheet").getNestingFailed());
+            var sheet = mongo.findById("sheet", Document.class, collection);
+            assertEquals("failed", sheet.getString("status"));
+            assertEquals("算法失败", sheet.getString("remark"));
+            assertTrue(sheet.getBoolean("nestingFailed"));
+            assertEquals(3, sheet.getList("typesettingCells", Document.class).getFirst().getInteger("quantity"));
+            assertEquals("confirming", mongo.findById("done", Document.class, collection).getString("status"));
+        }
+    }
+
+    @Test void repeatedManualReleaseDoesNotConsumeAnotherPlatesReservation() {
+        var pieces = new com.mes.infra.dal.manufacurer.ProductionPiece.ProductionPieceRepositoryImp();
+        ReflectionTestUtils.setField(pieces, "mongoTemplate", mongo);
+        var service = new com.mes.domain.manufacturer.productionPiece.service.ProductionPieceService();
+        ReflectionTestUtils.setField(service, "productionPieceRepository", pieces);
+        for (String id : List.of("part1", "part2")) {
+            var nodes = List.of(new Document("nodeName","待排版").append("nodeId","NODE_TYPESETTING").append("pieceQuantity",0),
+                    new Document("nodeName","排版中").append("nodeId","NODE_TYPESETTING_IN_PROGRESS").append("pieceQuantity",6));
+            mongo.insert(new Document("_id",id).append("manufacturerId","factory").append("quantity",6)
+                    .append("procedureFlow", new Document("nodes",nodes)), "productionPiece");
+        }
+        var transfers = List.of("part1","part2").stream().map(id ->
+                new com.mes.domain.manufacturer.productionPiece.entity.PieceQuantityTransfer(id,
+                        "NODE_TYPESETTING_IN_PROGRESS","NODE_TYPESETTING",3)).toList();
+        assertThrows(IllegalArgumentException.class, () -> service.releaseLayoutOnce("other","sheet",transfers));
+        service.releaseLayoutOnce("factory","sheet",transfers.subList(0,1));
+        service.releaseLayoutOnce("factory","sheet",transfers);
+        service.releaseLayoutOnce("factory","sheet",transfers);
+        for (String id : List.of("part1", "part2")) {
+            var piece = pieces.findById(id);
+            assertEquals(List.of("sheet"), piece.getLayoutReleaseIds());
+            assertEquals(1L, piece.getPackagingRevision());
+            assertEquals(3, piece.getProcedureFlow().getNodes().getFirst().getPieceQuantity());
+            assertEquals(3, piece.getProcedureFlow().getNodes().getLast().getPieceQuantity());
+        }
+    }
+
+    @Test void recoveryRequiresEvidenceAndKeepsCallbackFailureSeparateFromSubmission() {
+        repository.prepareLayout("submission","factory","TO_LAYOUT","batch","{}","key","L");
+        repository.publishConfirmation("submission");
+        var original = repository.claim("owner");
+        assertTrue(repository.beginLayoutSubmission("submission","owner"));
+        repository.markUncertain("submission","owner","timeout");
+        assertNull(repository.claimLayoutReview());
+        repository.finishUnsubmittedRecovery("submission");
+        var review = repository.claimLayoutReview();
+        assertFalse(review.accepted());
+        assertNull(repository.claimLayoutReview());
+        assertFalse(repository.resolveLayoutReview(review, "{}", null));
+        repository.insert("callback","factory","NESTING_CALLBACK","L","{}","cb");
+        repository.claim("callback-worker");
+        assertNull(repository.findLayoutCallback("factory","L",original.createdAt()));
+        repository.finishNestingCallback("callback","callback-worker","{}", "算法失败");
+        assertNull(repository.findLayoutCallback("other","L",original.createdAt()));
+        assertNull(repository.findLayoutCallback("factory","L-extra",original.createdAt()));
+        var callback = repository.findLayoutCallback("factory","L",original.createdAt());
+        assertEquals("FAILED", callback.status());
+        assertTrue(repository.resolveLayoutReview(review, "{}", callback.id()));
+        assertFalse(repository.resolveLayoutReview(review, "{}", callback.id()));
+        assertEquals("SUCCEEDED", repository.findStatus("submission","factory").status());
+        var alerts = repository.layoutFailures("factory", null, null);
+        assertEquals(List.of("callback"), alerts.stream().map(job -> job.id()).toList());
+        assertNull(alerts.getFirst().payload());
+        assertTrue(repository.layoutFailures("other",null,null).isEmpty());
+        assertTrue(repository.layoutFailures("factory",alerts.getFirst().updatedAt(),"callback").isEmpty());
+    }
+
+    @Test void onlyOwnedHttpAcceptanceCanResolveWithoutCallback() {
+        repository.prepareLayout("job","factory","TO_LAYOUT","batch","{}","key","L");
+        repository.publishConfirmation("job");
+        repository.claim("owner");
+        repository.beginLayoutSubmission("job","owner");
+        repository.recordLayoutAcceptance("job","owner");
+        repository.markUncertain("job","owner","清理超时");
+        repository.finishUnsubmittedRecovery("job");
+        var review = repository.claimLayoutReview();
+        assertTrue(review.accepted());
+        assertTrue(repository.resolveLayoutReview(review,"{}",null));
+        assertNull(repository.findStatus("job","factory").error());
+    }
 }

@@ -21,6 +21,9 @@ import java.util.Map;
 public class ProductionPiece extends BaseEntity {
     @JsonIgnore
     private List<String> printCompletionIds;
+    /** 客户释放已划回的印版记录 ID，与工艺数量及 packagingRevision 一起写入。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private List<String> layoutReleaseIds;
     /** 已从排版中划转到打印中的自动分组印版 ID。 */
     private List<String> printPreparationIds;
     private List<String> packagingAppliedJobIds;

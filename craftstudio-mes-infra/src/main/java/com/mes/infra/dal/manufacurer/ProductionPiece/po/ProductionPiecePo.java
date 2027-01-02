@@ -22,6 +22,9 @@ import java.util.Map;
 @Document(collection = "productionPiece")
 public class ProductionPiecePo extends BasePO<ProductionPiece> {
     private List<String> printCompletionIds;
+    /** 客户释放已划回的印版记录 ID，与工艺数量及 packagingRevision 一起写入。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private List<String> layoutReleaseIds;
     private List<String> printPreparationIds;
     private List<String> packagingAppliedJobIds;
     private Long packagingRevision;
@@ -75,6 +78,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         ProductionPiece piece = new ProductionPiece();
         piece.setId(getId());
         piece.setPrintCompletionIds(this.printCompletionIds);
+        piece.setLayoutReleaseIds(layoutReleaseIds);
         piece.setPrintPreparationIds(this.printPreparationIds);
         piece.setPackagingAppliedJobIds(this.packagingAppliedJobIds);
         piece.setPackagingRevision(this.packagingRevision);
@@ -135,6 +139,7 @@ public class ProductionPiecePo extends BasePO<ProductionPiece> {
         }
 
         this.printCompletionIds = _do.getPrintCompletionIds();
+        this.layoutReleaseIds = _do.getLayoutReleaseIds();
         this.printPreparationIds = _do.getPrintPreparationIds();
         this.packagingAppliedJobIds = _do.getPackagingAppliedJobIds();
         this.packagingRevision = _do.getPackagingRevision();

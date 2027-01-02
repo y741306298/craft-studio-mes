@@ -24,6 +24,8 @@ public class PrintingPlate extends BaseEntity {
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.util.List<String> layoutReleaseIds;
     private String deviceCode;
     private String deviceName;
     private String remark;

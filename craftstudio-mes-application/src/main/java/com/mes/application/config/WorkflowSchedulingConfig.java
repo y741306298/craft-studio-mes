@@ -18,6 +18,11 @@ public class WorkflowSchedulingConfig {
         return singleThreadScheduler("mes-preorder-label-");
     }
 
+    @Bean(defaultCandidate = false)
+    ThreadPoolTaskScheduler layoutRecoveryScheduler() {
+        return singleThreadScheduler("mes-layout-review-");
+    }
+
     private static ThreadPoolTaskScheduler singleThreadScheduler(String prefix) {
         var scheduler = new ThreadPoolTaskScheduler();
         scheduler.setPoolSize(1);

@@ -212,8 +212,9 @@ public class TypesettingRepositoryImp extends BaseRepositoryImp<TypesettingInfo,
         if (mongoIds.isEmpty()) {
             return;
         }
-        Query query = new SoftDeleteQuery(Criteria.where("_id").in(mongoIds));
+        Query query = new SoftDeleteQuery(Criteria.where("_id").in(mongoIds).and("status").is(TypesettingStatus.IN_PROGRESS.getCode()));
         Update update = new Update()
+                .set("nestingFailed", true)
                 .set("status", status)
                 .set("remark", remark)
                 .set("updateTime", new Date());

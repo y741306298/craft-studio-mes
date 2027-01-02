@@ -50,6 +50,10 @@ public class TypesettingInfo extends BaseEntity {
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.util.List<String> layoutReleaseIds;
+    /** 算法回调失败，保留来源，客户通过排版释放接口处理。 */
+    private Boolean nestingFailed;
     private List<TypesettingSourceCell> typesettingCells;
     private ProcedureFlow procedureFlow;
     private String remark;

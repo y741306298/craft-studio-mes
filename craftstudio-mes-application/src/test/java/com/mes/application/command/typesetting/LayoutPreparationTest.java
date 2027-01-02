@@ -151,4 +151,103 @@ class LayoutPreparationTest {
         assertEquals("提交超时", assertThrows(IllegalStateException.class, () -> app.executeReservedLayout(job)).getMessage());
         verify(redis).delete(KEY);
     }
+
+    @Test void failedCallbackOnlyMarksThePlateUntilCustomerReleasesIt() {
+        var sheet = new TypesettingInfo();
+        sheet.setManufacturerMetaId("factory");
+        sheet.setTypesettingId("layout");
+        sheet.setId("sheet");
+        sheet.setStatus(TypesettingStatus.IN_PROGRESS.getCode());
+        var cell = new com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell();
+        cell.setSourceType("PRODUCTION_PIECE");
+        cell.setSourceId("a");
+        cell.setQuantity(3);
+        sheet.setTypesettingCells(List.of(cell));
+        when(layouts.findByExactTypesettingIdFromPrimary("layout")).thenReturn(List.of(sheet));
+        when(layouts.findById("sheet")).thenReturn(sheet);
+        var response = new com.mes.application.command.api.resp.NestingResponse();
+        response.setId("layout");
+        response.setStatus("error");
+        response.setError("算法无法放入");
+        assertThrows(IllegalArgumentException.class, () -> app.applyNestingCallback(response, false, "other"));
+        assertTrue(app.applyNestingCallback(response, false, "factory"));
+        verify(layouts).batchUpdateCallbackFailure(List.of(sheet), "算法无法放入");
+        sheet.setStatus(TypesettingStatus.FAILED.getCode());
+        sheet.setNestingFailed(true);
+        assertFalse(app.applyNestingCallback(response, false, "factory"));
+        assertThrows(IllegalArgumentException.class, () -> app.releaseLayout(List.of("sheet"), "other"));
+        assertThrows(IllegalArgumentException.class, () -> app.completeReleaseLayout(List.of("sheet")));
+        verifyNoInteractions(pieces);
+        var result = app.releaseLayout(List.of("sheet","sheet"), "factory");
+        assertTrue(result.isSuccess(), result.getMessage());
+        var ordered = inOrder(pieces, layouts);
+        ordered.verify(pieces).releaseLayoutOnce(eq("factory"), eq("sheet"),
+                argThat(rows -> rows.size() == 1 && rows.getFirst().getQuantity() == 3));
+        ordered.verify(layouts).deleteTypesetting("sheet");
+    }
+
+    @Test void earlyCallbackWinsOverLaterSubmissionError() {
+        var sheet = layouts.findByExactTypesettingIdFromPrimary("layout").getFirst();
+        sheet.setStatus(TypesettingStatus.FAILED.getCode());
+        sheet.setNestingFailed(true);
+        sheet.setRemark("算法已返回失败");
+        app.rollbackLayout(job, "迟到的提交错误");
+        verify(pieces).commitLayoutPieces("task", Set.of("a"));
+        verify(pieces, never()).releaseLayoutPieces(any(), any());
+        verify(layouts, never()).updateTypesetting(any());
+        assertEquals("算法已返回失败", sheet.getRemark());
+    }
+
+    @Test void malformedCallbackIsNotEvidenceOfAcceptance() {
+        var response = new com.mes.application.command.api.resp.NestingResponse();
+        response.setId("layout");
+        response.setStatus("queued");
+        assertThrows(IllegalArgumentException.class, () -> app.applyNestingCallback(response, false, "factory"));
+        verify(layouts, never()).batchUpdateCallbackFailure(any(), any());
+        verifyNoInteractions(pieces);
+    }
+
+    @Test void releasingAfterDeleteFailureOnlyReturnsSourcePlateOnce() {
+        var sheet = JSON.parseObject("""
+                {"id":"sheet","manufacturerMetaId":"factory","typesettingId":"layout","status":"failed",
+                 "nestingFailed":true,"typesettingCells":[{"sourceType":"TYPESETTING","sourceId":"source","quantity":3}]}
+                """, TypesettingInfo.class);
+        var source = JSON.parseObject("""
+                {"id":"source","manufacturerMetaId":"factory","typesettingId":"original","leaveQuantity":2}
+                """, TypesettingInfo.class);
+        when(layouts.findById("sheet")).thenReturn(sheet);
+        when(layouts.findById("source")).thenReturn(source);
+        doThrow(new IllegalStateException("删除失败")).doNothing().when(layouts).deleteTypesetting("sheet");
+        var initial = app.releaseLayout(List.of("sheet"), "factory");
+        assertFalse(initial.isSuccess());
+        assertTrue(initial.getMessage().contains("删除失败"), initial.getMessage());
+        var retried = app.releaseLayout(List.of("sheet"), "factory");
+        assertTrue(retried.isSuccess(), retried.getMessage());
+        assertEquals(5, source.getLeaveQuantity());
+        assertEquals(List.of("sheet"), source.getLayoutReleaseIds());
+        verify(layouts, times(1)).updateTypesetting(source);
+    }
+
+    @Test void normalizedFailureWithoutTextUsesDefaultRemarkAndPreservesCells() {
+        var sheet = new com.mes.domain.manufacturer.typesettingResult.vo.TypesettingResultInfo();
+        sheet.setManufacturerMetaId("factory");
+        sheet.setTypesettingId("LAYOUT-RESULT-1");
+        sheet.setId("sheet");
+        sheet.setLayoutMode(TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode());
+        sheet.setOrderId("order");
+        sheet.setStatus(TypesettingStatus.IN_PROGRESS.getCode());
+        var cell = new com.mes.domain.manufacturer.typesetting.vo.TypesettingSourceCell();
+        cell.setSourceType("PRODUCTION_PIECE");
+        cell.setSourceId("a");
+        cell.setQuantity(3);
+        sheet.setTypesettingCells(List.of(cell));
+        when(layouts.findByExactTypesettingIdFromPrimary("LAYOUT-RESULT-1")).thenReturn(List.of(sheet));
+        var response = new com.mes.application.command.api.resp.NestingResponse();
+        response.setId("LAYOUT-RESULT-1");
+        response.setStatus("FAILED");
+        assertTrue(app.applyNestingCallback(response, true, "factory"));
+        verify(layouts).batchUpdateCallbackFailure(List.of(sheet), "排版异步生成失败");
+        assertEquals(List.of(cell), sheet.getTypesettingCells());
+        verifyNoInteractions(pieces);
+    }
 }

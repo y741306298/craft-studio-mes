@@ -154,4 +154,59 @@ class GraphicsWorkflowIsolationTest {
             server.stop(0);
         }
     }
+
+    @Test void reviewDoesNotResubmitOrReleaseWhenEvidenceIsMissing() {
+        var review = new GraphicsWorkflowRepository.Review("job", "factory", "L", new Date(), false);
+        when(jobs.claimLayoutReview()).thenReturn(review).thenReturn(null);
+        service.reconcileLayoutSubmissions();
+        verify(jobs, never()).resolveLayoutReview(any(), anyString(), any());
+        verifyNoInteractions(app);
+    }
+
+    @Test void lateFailureCallbackOnlyConfirmsHandoff() {
+        var review = new GraphicsWorkflowRepository.Review("job", "factory", "L", new Date(), false);
+        when(jobs.claimLayoutReview()).thenReturn(review).thenReturn(null);
+        when(jobs.findLayoutCallback("factory", "L", review.createdAt())).thenReturn(
+                new GraphicsWorkflow("cb","factory","NESTING_CALLBACK","L","FAILED","{}",null,"错误",new Date(),new Date(),null));
+        service.reconcileLayoutSubmissions();
+        verify(jobs).resolveLayoutReview(eq(review), contains("SUBMITTED"), eq("cb"));
+        verifyNoInteractions(app);
+    }
+
+    @Test void failedNormalizedCallbackRecordsErrorWithoutRollbackOrResubmission() {
+        var callback = new GraphicsWorkflow("cb", "factory", "NORMALIZED_NESTING_CALLBACK", "LAYOUT-RESULT-1",
+                "RUNNING", """
+                {"id":"LAYOUT-RESULT-1","status":"error","error":"算法未能放入"}
+                """, null, null, new Date(), new Date(), "owner");
+        enqueue(callback);
+        when(app.applyNestingCallback(any(), eq(true), eq("factory"))).thenReturn(true);
+        service.dispatch();
+        verify(jobs, timeout(3000)).finishNestingCallback(eq("cb"), anyString(), contains("算法未能放入"), eq("算法未能放入"));
+        verify(jobs, never()).finish(eq("cb"), any(), any(), any());
+        verify(app, never()).rollbackLayout(any(), any());
+        verify(app, never()).executeReservedLayout(any());
+    }
+
+    @Test void ignoredLateCallbackIsNotReportedAsAnAppliedFailure() {
+        var callback = new GraphicsWorkflow("late", "factory", "NESTING_CALLBACK", "L", "RUNNING",
+                """
+                {"id":"L","status":"error","error":"迟到"}
+                """, null, null, new Date(), new Date(), "owner");
+        enqueue(callback);
+        when(app.applyNestingCallback(any(), eq(false), eq("factory"))).thenReturn(false);
+        service.dispatch();
+        verify(jobs, timeout(3000)).finish(eq("late"), anyString(), contains("ignored"), isNull());
+        verify(jobs, never()).finishNestingCallback(any(), any(), any(), any());
+    }
+
+    @Test void appliedErrorCannotBeRetriedAsANewCallback() {
+        var failed = new GraphicsWorkflow("cb", "factory", "NESTING_CALLBACK", "L", "FAILED",
+                "{}", null, "排版失败", new Date(), new Date(), "owner");
+        when(jobs.find("cb", "factory")).thenReturn(failed);
+        when(jobs.findLayoutCallback("factory", "L", failed.createdAt())).thenReturn(failed);
+        var error = assertThrows(GraphicsWorkflowException.class, () -> service.retry("cb", "factory"));
+        assertEquals(409, error.status());
+        assertTrue(error.getMessage().contains("手动释放"));
+        verifyNoInteractions(app);
+    }
 }

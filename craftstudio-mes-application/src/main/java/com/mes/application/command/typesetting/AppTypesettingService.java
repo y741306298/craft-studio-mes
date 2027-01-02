@@ -1588,6 +1588,9 @@ public class AppTypesettingService {
                     throw new IllegalArgumentException("排版信息不存在：" + cell.getSourceId());
                 }
                 if (!Objects.equals(request.getManufacturerMetaId(), dbTypesettingInfo.getManufacturerMetaId())) throw new IllegalArgumentException("不能排版其他工厂的印版");
+                if (Boolean.TRUE.equals(dbTypesettingInfo.getNestingFailed())) {
+                    throw new IllegalArgumentException("排版失败，请先释放印版：" + cell.getSourceId());
+                }
                 if (TypesettingStatus.isLayoutInProgress(dbTypesettingInfo.getStatus())) {
                     throw new IllegalArgumentException("印版正在排版，暂不能用于排版：" + dbTypesettingInfo.getId());
                 }
@@ -1742,13 +1745,11 @@ public class AppTypesettingService {
         return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
     }
 
-    private TypesettingInfo pendingLayout(GraphicsWorkflow job, boolean rollback) {
+    private List<TypesettingInfo> layoutRecords(GraphicsWorkflow job) {
         return domainTypesettingService.findByExactTypesettingIdFromPrimary(job.layoutId()).stream()
                 .filter(info -> job.layoutId().equals(info.getTypesettingId()))
                 .filter(info -> job.manufacturerMetaId().equals(info.getManufacturerMetaId()))
-                .filter(info -> TypesettingStatus.LAYOUT_PROCESSING.getCode().equals(info.getStatus())
-                        || (rollback && TypesettingStatus.IN_PROGRESS.getCode().equals(info.getStatus())))
-                .findFirst().orElse(null);
+                .toList();
     }
 
     /** 已进入交接，保留排版记录和工艺数量，仅清理不再允许自动回退的临时凭据。 */
@@ -1759,15 +1760,29 @@ public class AppTypesettingService {
     }
 
     public void rollbackLayout(GraphicsWorkflow job, String reason) {
-        layoutPieceSnapshots.clear(job);
-        LayoutConfirmRequest request = JSON.parseObject(job.payload(), LayoutConfirmRequest.class);
-        productionPieceService.releaseLayoutPieces(job.id(), requestedPieceQuantities(request));
-        TypesettingInfo info = pendingLayout(job, true);
-        if (info != null) {
-            info.setStatus(TypesettingStatus.FAILED.getCode());
-            info.setRemark(reason);
-            info.setTypesettingCells(List.of());
-            domainTypesettingService.updateTypesetting(info);
+        // 回调可能先于提交响应。与回调、客户释放串行判断，已有终态时绝不自动退量。
+        List<String> keys = List.of(buildNestingCallbackLockKey(job.layoutId()));
+        String token = acquireOperationLocks(keys, "印版回调或释放正在处理，稍后重试回退");
+        try {
+            var records = layoutRecords(job);
+            boolean alreadyReleased = records.isEmpty() && (job.submitting() || "RUNNING".equals(job.status()));
+            if (alreadyReleased || records.stream().anyMatch(info -> Boolean.TRUE.equals(info.getNestingFailed())
+                    || (!TypesettingStatus.LAYOUT_PROCESSING.getCode().equals(info.getStatus())
+                    && !TypesettingStatus.IN_PROGRESS.getCode().equals(info.getStatus())))) {
+                clearLayoutReceipts(job);
+                return;
+            }
+            layoutPieceSnapshots.clear(job);
+            LayoutConfirmRequest request = JSON.parseObject(job.payload(), LayoutConfirmRequest.class);
+            productionPieceService.releaseLayoutPieces(job.id(), requestedPieceQuantities(request));
+            for (TypesettingInfo info : records) {
+                info.setStatus(TypesettingStatus.FAILED.getCode());
+                info.setRemark(reason);
+                info.setTypesettingCells(List.of());
+                domainTypesettingService.updateTypesetting(info);
+            }
+        } finally {
+            releaseOperationLocks(keys, token);
         }
     }
 
@@ -1778,7 +1793,9 @@ public class AppTypesettingService {
             try (var ignored = lockLayoutSources(request)) {
                 log.info("toLayout step=workerLock taskId={} layoutId={} elapsedMs={}",
                         job.id(), job.layoutId(), elapsedMs(start));
-                TypesettingInfo info = pendingLayout(job, false);
+                TypesettingInfo info = layoutRecords(job).stream()
+                        .filter(row -> TypesettingStatus.LAYOUT_PROCESSING.getCode().equals(row.getStatus()))
+                        .findFirst().orElse(null);
                 if (info == null) throw new IllegalStateException("排版占用记录不存在或已失效：" + job.layoutId());
                 return doToLayout(request, info, job);
             }
@@ -1860,6 +1877,8 @@ public class AppTypesettingService {
             throw ex;
         }
         if (reserved != null) {
+            // 仅真实接单后记录，调用前保存的请求日志不能作为接单凭据。
+            graphicsWorkflowService.recordLayoutAcceptance(reserved.id());
             productionPieceService.commitLayoutPieces(reserved.id(), requestedPieceQuantities(request).keySet());
         }
 
@@ -5300,6 +5319,10 @@ public class AppTypesettingService {
      * @return 操作结果
      */
     public ReleaseLayoutResult releaseLayout(List<String> typesettingIds) {
+        return releaseLayout(typesettingIds, null);
+    }
+
+    public ReleaseLayoutResult releaseLayout(List<String> typesettingIds, String factory) {
         if (typesettingIds == null || typesettingIds.isEmpty()) {
             throw new RuntimeException("排版ID列表不能为空");
         }
@@ -5309,24 +5332,32 @@ public class AppTypesettingService {
                 .distinct()
                 .flatMap(id -> {
                     TypesettingInfo info = domainTypesettingService.findById(id);
+                    if (info != null && factory != null && !factory.equals(info.getManufacturerMetaId())) {
+                        throw new IllegalArgumentException("禁止释放其他工厂的印版");
+                    }
                     Stream<String> recordLocks = buildTypesettingOperationLockKeys(info, id).stream();
                     if (info == null || StringUtils.isBlank(info.getTypesettingId())) {
                         return recordLocks;
                     }
-                    return Stream.concat(recordLocks, Stream.of(buildNestingCallbackLockKey(info.getTypesettingId())));
+                    Stream<String> plates = info.getTypesettingCells() == null ? Stream.empty()
+                            : info.getTypesettingCells().stream().filter(Objects::nonNull)
+                            .filter(cell -> TypesettingSourceType.TYPESETTING.getCode().equals(cell.getSourceType()))
+                            .map(cell -> buildTypesettingOperationLockKey(cell.getSourceId()));
+                    return Stream.concat(Stream.concat(recordLocks, plates),
+                            Stream.of(buildNestingCallbackLockKey(info.getTypesettingId())));
                 })
                 .distinct()
                 .sorted()
                 .toList();
         String operationLockToken = acquireOperationLocks(operationLockKeys, "排版记录正在处理中，暂时不能释放");
         try {
-            return doReleaseLayout(typesettingIds);
+            return doReleaseLayout(typesettingIds, factory);
         } finally {
             releaseOperationLocks(operationLockKeys, operationLockToken);
         }
     }
 
-    private ReleaseLayoutResult doReleaseLayout(List<String> typesettingIds) {
+    private ReleaseLayoutResult doReleaseLayout(List<String> typesettingIds, String factory) {
         Date nestingReleaseCutoff = new Date(System.currentTimeMillis()
                 - TimeUnit.MINUTES.toMillis(NESTING_RELEASE_TIMEOUT_MINUTES));
         Map<String, TypesettingInfo> typesettingInfoMap = new LinkedHashMap<>();
@@ -5335,6 +5366,9 @@ public class AppTypesettingService {
                 continue;
             }
             TypesettingInfo info = domainTypesettingService.findById(typesettingId);
+            if (info != null && factory != null && !factory.equals(info.getManufacturerMetaId())) {
+                throw new IllegalArgumentException("禁止释放其他工厂的印版");
+            }
             if (info != null && TypesettingStatus.isFormeInProgress(info.getStatus())) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "存在正在确认或下发的印版，不允许释放");
             }
@@ -5360,7 +5394,9 @@ public class AppTypesettingService {
                 errorMessages.add("排版记录不存在: " + typesettingId);
                 continue;
             }
-            TypesettingInfo pairedMirrorTypesetting = findReleaseLayoutMirrorPair(info);
+            // 失败回调尚未生成成品，仅按原印版的占用明细释放，不按相近编号查找镜像。
+            boolean failedNesting = Boolean.TRUE.equals(info.getNestingFailed());
+            TypesettingInfo pairedMirrorTypesetting = failedNesting ? null : findReleaseLayoutMirrorPair(info);
             if (pairedMirrorTypesetting != null && StringUtils.isNotBlank(pairedMirrorTypesetting.getId())) {
                 boolean pairedLayoutCanRelease = pairedMirrorTypesetting.getLeaveQuantity() != null
                         && pairedMirrorTypesetting.getLeaveQuantity() != 0
@@ -5371,7 +5407,10 @@ public class AppTypesettingService {
                 }
             }
 
-            TypesettingInfo mirrorTypesetting = findMirrorTypesettingInfo(info);
+            TypesettingInfo mirrorTypesetting = failedNesting ? null : findMirrorTypesettingInfo(info);
+            if (mirrorTypesetting != null && !Objects.equals(info.getManufacturerMetaId(), mirrorTypesetting.getManufacturerMetaId())) {
+                throw new IllegalArgumentException("禁止释放其他工厂的镜像印版");
+            }
             try {
                 SingleLayoutReleaseResult singleResult = releaseSingleLayout(info, mirrorTypesetting);
                 releasedPieceIds.addAll(singleResult.releasedPieceIds());
@@ -5429,7 +5468,7 @@ public class AppTypesettingService {
                 .toList();
         log.info("释放排版开始回退零件数量, typesettingId={}, typesettingRecordId={}, rollbackQuantities={}",
                 info.getTypesettingId(), info.getId(), productionPieceRollbackQuantity);
-        productionPieceService.transferPieceQuantitiesBetweenNodesStrict(rollbackTransfers);
+        productionPieceService.releaseLayoutOnce(info.getManufacturerMetaId(), info.getId(), rollbackTransfers);
         log.info("释放排版完成回退零件数量, typesettingId={}, typesettingRecordId={}, rollbackCount={}",
                 info.getTypesettingId(), info.getId(), rollbackTransfers.size());
 
@@ -5439,8 +5478,17 @@ public class AppTypesettingService {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams,
                         "来源印版不存在: " + entry.getKey());
             }
+            if (!Objects.equals(sourceTypesetting.getManufacturerMetaId(), info.getManufacturerMetaId())) {
+                throw new IllegalArgumentException("禁止跨工厂退还来源印版");
+            }
+            var receipts = sourceTypesetting.getLayoutReleaseIds() == null
+                    ? new ArrayList<String>() : new ArrayList<>(sourceTypesetting.getLayoutReleaseIds());
+            if (receipts.contains(info.getId())) continue;
+            receipts.add(info.getId());
+            sourceTypesetting.setLayoutReleaseIds(receipts);
             sourceTypesetting.setStatus(TypesettingStatus.PENDING.getCode());
-            sourceTypesetting.setLeaveQuantity(entry.getValue());
+            sourceTypesetting.setLeaveQuantity(Math.addExact(Objects.requireNonNullElse(sourceTypesetting.getLeaveQuantity(), 0),
+                    entry.getValue()));
             domainTypesettingService.updateTypesetting(sourceTypesetting);
         }
 
@@ -5569,6 +5617,9 @@ public class AppTypesettingService {
             errorMessages.add("排版记录不存在: " + typesettingId);
             visitingIds.remove(typesettingId);
             return;
+        }
+        if (Boolean.TRUE.equals(info.getNestingFailed())) {
+            throw new IllegalArgumentException("算法回调失败的印版请使用普通释放排版：" + typesettingId);
         }
         if (TypesettingStatus.isLayoutInProgress(info.getStatus())) {
             errorMessages.add("印版正在排版，无法完全释放: " + typesettingId);
@@ -5847,32 +5898,38 @@ public class AppTypesettingService {
      * @param response 排版算法响应
      */
     public void handleNestingCallback(NestingResponse response) {
-        processNestingCallback(response, false);
+        applyNestingCallback(response, false, null);
     }
 
     public void handleNormalizedNestingCallback(NestingResponse response) {
-        if (response == null || !isResultLayoutId(response.getId())) {
-            throw new IllegalArgumentException("规范化排版回调缺少有效的排版结果批次 ID");
-        }
-        processNestingCallback(response, true);
+        applyNestingCallback(response, true, null);
     }
 
-    private void processNestingCallback(NestingResponse response, boolean normalizedOnly) {
+    /** 仅在本次确实应用了回调时返回 true，防止迟到的相反结果产生新通知。 */
+    public boolean applyNestingCallback(NestingResponse response, boolean normalizedOnly, String factory) {
+        if (normalizedOnly && (response == null || !isResultLayoutId(response.getId()))) {
+            throw new IllegalArgumentException("规范化排版回调缺少有效的排版结果批次 ID");
+        }
         if (response == null || StringUtils.isBlank(response.getId())) {
             throw new RuntimeException("回调参数无效");
         }
-
+        String status = StringUtils.lowerCase(StringUtils.trimToEmpty(response.getStatus()), Locale.ROOT);
+        if (!Set.of("success", "failed", "failure", "fail", "error", "rejected").contains(status)
+                && StringUtils.isBlank(response.getError())) {
+            throw new IllegalArgumentException("排版回调缺少有效的算法结果");
+        }
+        response.setStatus(status);
         String typesettingId = response.getId();
         List<String> callbackLockKeys = Collections.singletonList(buildNestingCallbackLockKey(typesettingId));
         String callbackLockToken = acquireOperationLocks(callbackLockKeys, "排版算法回调正在处理中，请稍后重试");
         try {
-            doHandleNestingCallback(response, typesettingId, normalizedOnly);
+            return doHandleNestingCallback(response, typesettingId, normalizedOnly, factory);
         } finally {
             releaseOperationLocks(callbackLockKeys, callbackLockToken);
         }
     }
 
-    private void doHandleNestingCallback(NestingResponse response, String typesettingId, boolean normalizedOnly) {
+    private boolean doHandleNestingCallback(NestingResponse response, String typesettingId, boolean normalizedOnly, String factory) {
         boolean resultWorkflow = isResultLayoutId(typesettingId);
         if (resultWorkflow) {
             log.info("开始处理排版结果回调，typesettingId={}, graphicsTaskId={}, algorithmStatus={}",
@@ -5884,6 +5941,10 @@ public class AppTypesettingService {
                     typesettingId, RemoteGraphics.workflowId());
             throw new RuntimeException("排版信息不存在：" + typesettingId);
         }
+        if (factory != null && typesettingInfos.stream().anyMatch(info ->
+                !factory.equals(info.getManufacturerMetaId()) || !typesettingId.equals(info.getTypesettingId()))) {
+            throw new IllegalArgumentException("回调工厂或印版编号不匹配");
+        }
         TypesettingInfo baseTypesettingInfo = typesettingInfos.get(0);
         boolean normalizedResult = baseTypesettingInfo instanceof TypesettingResultInfo
                 && TypesettingLayoutMode.NORMALIZED_SHAPED_TYPESETTING.getCode().equals(baseTypesettingInfo.getLayoutMode());
@@ -5892,12 +5953,13 @@ public class AppTypesettingService {
         }
         boolean autoLayout = normalizedResult && StringUtils.isNotBlank(((TypesettingResultInfo) baseTypesettingInfo).getOrderId());
         if (isNestingCallbackAlreadyHandled(typesettingInfos)) {
-            if (autoLayout && "success".equals(response.getStatus())) {
+            if (autoLayout && "success".equals(response.getStatus())
+                    && typesettingInfos.stream().noneMatch(info -> TypesettingStatus.FAILED.getCode().equals(info.getStatus()))) {
                 submitNormalizedFormeJobs(typesettingInfos);
             }
             log.info("忽略重复的排版算法回调，typesettingId={}, statuses={}", typesettingId,
                     typesettingInfos.stream().filter(Objects::nonNull).map(TypesettingInfo::getStatus).distinct().toList());
-            return;
+            return false;
         }
 
         if (autoLayout) {
@@ -6050,6 +6112,7 @@ public class AppTypesettingService {
         }
         // 先让整批残版状态对制版回调可见，再逐个提交满版图形工作流。
         submitNormalizedFormeJobs(autoLayoutBoards);
+        return true;
     }
 
     static void validateMirrorResults(List<NestingResponse.Result> results, List<List<TypesettingSourceCell>> boards,

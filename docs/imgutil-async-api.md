@@ -50,6 +50,8 @@ sequenceDiagram
 
 MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务状态。后台线程等待期间仍占用工作流槽位，HTTP 业务请求和回调接收线程不等待绘图。结果先存入 MongoDB，再通过 Redis Pub/Sub 唤醒对应实例；通知丢失时，在等待期限结束后从持久化收件箱再读取一次。服务故障不会回退到 MES 本地绘图。
 
+算法回调失败时保留原印版，错误写入 `remark`，零件仍为“排版中”。客户手动释放后才退量。用原始工作流编号查询时，`data.callback` 反映已应用的回调结果。接单状态、失败通知、自动核对及释放步骤见[排版失败与客户释放](layout-failures.md)。
+
 ### 排版提交耗时排查
 
 排版提交优先使用 `graphics.layout.http.connect-timeout-ms` 和 `graphics.layout.http.read-timeout-ms`。未设置时先继承显式配置的 `graphics.http` 对应值，两处都未设置时分别使用 3000 和 15000 毫秒。这两个超时只约束后台向算法服务提交的 HTTP 请求。前端提交排版只等待 MES 完成受理。响应超时且无法确认接单时保留占用，按工作流状态核对。
@@ -94,7 +96,7 @@ for (const name of ["typesetting", "typesettingResult"]) {
 | `/order/callback/generate_mask_files` | 持久化回调后立即确认接收，后台完成标记/留白并写入生产片 |
 | `/typesetting/callback/generate_nested_files`、`generate_grid_nested_files` | 持久化回调后确认接收，后台清理镜像 SVG 并执行原回调逻辑 |
 
-批量确认路径分别为 `/confirmLayout/batch` 和 `/confirmPrint/batch`（同一 typesetting 前缀）。下面给出新增查询接口。回调成功只表示已持久化接收，不表示回调处理已经完成。重复回调按内容幂等，失败工作流不会因同一回调重发而重复执行，应查询后手动重试。
+批量确认路径分别为 `/confirmLayout/batch` 和 `/confirmPrint/batch`（同一 typesetting 前缀）。下面给出新增查询接口。回调成功只表示已持久化接收，不表示回调处理已经完成。重复回调按内容幂等，失败工作流不会因同一回调重发而重复执行，应先查询回调工作流和业务记录。已写入印版的算法失败由客户手动释放。
 
 普通排版、按零件或订单排版及兼容入口 `/api/manufacturerSide/test/autoLayout` 在任务发布后立即返回。调用方收到 HTTP 202 和 `accepted=true` 即可结束提交等待，展示“排版任务已受理”。此时 `success=false` 表示还没有算法接单回执。不要据此提示失败或自动重发。普通排版首次受理示例：
 
@@ -119,7 +121,7 @@ for (const name of ["typesetting", "typesettingResult"]) {
 - `SUCCEEDED` 且 `result.success=true`、`result.status=SUBMITTED` 时显示“算法已接单”。之后按 `layoutId` 查询成品回调进度，`layoutUrl` 此时可以为空。
 - `FAILED` 时展示 `error`。遇到 `RECOVERY_REQUIRED` 或回执不完整时先核对工作流和排版记录，避免重复占用。
 
-原 `graphics.workflow.layout-response-timeout-ms` 配置不再生效。排版调度使用独立线程 `mes-graphics-dispatch-*`，轮询间隔由 `graphics.workflow.poll-ms` 控制，默认 500 毫秒。预打单使用单独的 `mes-preorder-label-*` 线程，其他定时任务沿用默认调度器。
+原 `graphics.workflow.layout-response-timeout-ms` 配置不再生效。排版调度使用独立线程 `mes-graphics-dispatch-*`，轮询间隔由 `graphics.workflow.poll-ms` 控制，默认 500 毫秒。预打单使用单独的 `mes-preorder-label-*` 线程，排版接单核对使用 `mes-layout-review-*` 线程。
 
 升级时先让客户端兼容新旧响应，再切换 MES。停止旧版 MES 消费者后再允许新版入口接收排版，防止旧线程二次占用。新版可以领取升级前没有 `layoutId` 的旧任务。建议一次用户操作固定使用同一个 `X-Graphics-Request-Id`，收到 429 时按 `Retry-After` 重试。
 
@@ -165,7 +167,7 @@ Authorization: Bearer {MES登录令牌}
 | RUNNING | 后台执行中，包括等待 imgUtil |
 | SUCCEEDED | 本阶段业务执行完成；后续排版/制版回调另行查询 |
 | FAILED | 图形或业务校验失败，error 为原因 |
-| RECOVERY_REQUIRED | 超时、失联或提交结果不确定，需人工核对 |
+| RECOVERY_REQUIRED | 超时、失联或提交结果不确定。排版提交会自动核对本地接单证据，无证据时需人工核对 |
 
 建议前端每 1–2 秒查询，设置页面等待上限，允许关闭页面后重新进入查询。工作流 payload、内部 owner 和凭据不在查询接口返回。
 

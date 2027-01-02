@@ -32,6 +32,10 @@ public class TypesettingPo extends BasePO<TypesettingInfo> {
     private Boolean isUrgent;
     private Integer quantity;
     private Integer leaveQuantity;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.util.List<String> layoutReleaseIds;
+    /** 算法回调失败，保留来源，客户通过排版释放接口处理。 */
+    private Boolean nestingFailed;
     private List<TypesettingSourceCell> typesettingCells;
     private ProcedureFlow procedureFlow;
     private String remark;
@@ -70,6 +74,8 @@ public class TypesettingPo extends BasePO<TypesettingInfo> {
         typesettingInfo.setIsUrgent(this.isUrgent);
         typesettingInfo.setQuantity(this.quantity);
         typesettingInfo.setLeaveQuantity(this.leaveQuantity);
+        typesettingInfo.setLayoutReleaseIds(layoutReleaseIds);
+        typesettingInfo.setNestingFailed(nestingFailed);
         typesettingInfo.setTypesettingCells(this.typesettingCells);
         typesettingInfo.setProcedureFlow(this.procedureFlow);
         typesettingInfo.setRemark(this.remark);
@@ -106,6 +112,8 @@ public class TypesettingPo extends BasePO<TypesettingInfo> {
         this.isUrgent = _do.getIsUrgent();
         this.quantity = _do.getQuantity();
         this.leaveQuantity = _do.getLeaveQuantity();
+        this.layoutReleaseIds = _do.getLayoutReleaseIds();
+        this.nestingFailed = _do.getNestingFailed();
         this.manufacturerMetaId = _do.getManufacturerMetaId();
         this.typesettingCells = _do.getTypesettingCells();
         this.procedureFlow = _do.getProcedureFlow();

@@ -1081,7 +1081,20 @@ public class ProductionPieceService {
         return productionPieceRepository.reservePendingTypesettingQuantities(requiredQuantities);
     }
 
+    /** 单机 MongoDB 批量写入可部分成功。重试只划回尚未记录本印版的零件。 */
+    public void releaseLayoutOnce(String factory, String recordId, List<PieceQuantityTransfer> transfers) {
+        if (StringUtils.isBlank(recordId) || StringUtils.isBlank(factory)) {
+            throw new IllegalArgumentException("释放排版缺少工厂或印版记录 ID");
+        }
+        transferPieceQuantitiesBetweenNodes(transfers, true, factory, recordId);
+    }
+
     private void transferPieceQuantitiesBetweenNodes(List<PieceQuantityTransfer> transfers, boolean strict) {
+        transferPieceQuantitiesBetweenNodes(transfers, strict, null, null);
+    }
+
+    private void transferPieceQuantitiesBetweenNodes(List<PieceQuantityTransfer> transfers, boolean strict,
+                                                     String factory, String releaseId) {
         if (transfers == null || transfers.isEmpty()) {
             return;
         }
@@ -1101,12 +1114,18 @@ public class ProductionPieceService {
             piecesByIdentifier.put(piece.getProductionPieceId(), piece);
         }
 
+        Map<String, ProductionPiece> changed = new HashMap<>();
         List<PieceQuantityDeficitRecord> deficits = new java.util.ArrayList<>();
         for (PieceQuantityTransfer transfer : transfers) {
             ProductionPiece piece = piecesByIdentifier.get(transfer.getProductionPieceId());
             if (piece == null) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams,
                         "生产工件不存在：" + transfer.getProductionPieceId());
+            }
+            if (releaseId != null) {
+                if (!factory.equals(piece.getManufacturerId())) throw new IllegalArgumentException("禁止跨工厂释放排版");
+                if (piece.getLayoutReleaseIds() != null && piece.getLayoutReleaseIds().contains(releaseId)) continue;
+                changed.put(piece.getId(), piece);
             }
             if (piece.getProcedureFlow() == null || piece.getProcedureFlow().getNodes() == null) {
                 throw new BusinessNotAllowException(ApiResponse.RepStatusCode.badParams, "该生产工件没有工艺路线或节点信息");
@@ -1162,7 +1181,15 @@ public class ProductionPieceService {
                 deficits.add(deficit);
             }
         }
-        productionPieceRepository.batchUpdate(pieces);
+        if (releaseId != null) {
+            if (changed.isEmpty()) return;
+            for (ProductionPiece piece : changed.values()) {
+                var ids = piece.getLayoutReleaseIds() == null ? new ArrayList<String>() : new ArrayList<>(piece.getLayoutReleaseIds());
+                ids.add(releaseId);
+                piece.setLayoutReleaseIds(ids);
+            }
+        }
+        productionPieceRepository.batchUpdate(releaseId == null ? pieces : new ArrayList<>(changed.values()));
         if (!deficits.isEmpty()) {
             pieceQuantityDeficitRecordRepository.batchAdd(deficits);
         }

@@ -317,7 +317,9 @@ public class TypesettingController {
      * @return 操作结果
      */
     @PostMapping("/releaseLayout")
-    public ApiResponse<ReleaseLayoutResult> releaseLayout(@Valid @RequestBody ReleaseLayoutRequest request) {
+    public ApiResponse<ReleaseLayoutResult> releaseLayout(@Valid @RequestBody ReleaseLayoutRequest request,
+            @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
+            String factory) {
         
         if (request.getIdList() == null || request.getIdList().isEmpty()) {
             ApiResponse<ReleaseLayoutResult> failResponse = new ApiResponse<>();
@@ -326,7 +328,7 @@ public class TypesettingController {
             return failResponse;
         }
         
-        ReleaseLayoutResult result = appTypesettingService.releaseLayout(request.getIdList());
+        ReleaseLayoutResult result = appTypesettingService.releaseLayout(request.getIdList(), factory);
         if (result != null && !result.isSuccess()) {
             return ApiResponse.fail(ApiResponse.RepStatusCode.badParams, result.getMessage());
         }

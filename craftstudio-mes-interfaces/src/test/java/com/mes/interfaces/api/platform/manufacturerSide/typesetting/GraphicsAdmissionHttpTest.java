@@ -281,4 +281,20 @@ class GraphicsAdmissionHttpTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUCCEEDED")).andExpect(jsonPath("$.data.graphicsTaskId").value("done-task"));
         verify(app,never()).validateToLayoutRequest(any());
     }
+
+    @Test void statusKeepsAcceptedSubmissionSeparateFromFailedAlgorithmResult() throws Exception {
+        var submission = layout("original", "TO_LAYOUT", "SUCCEEDED", RECEIPT);
+        when(repository.findStatus("original", "factory")).thenReturn(submission);
+        when(repository.findLayoutCallback("factory", "LAYOUT-1", submission.createdAt())).thenReturn(
+                new GraphicsWorkflow("cb", "factory", "NESTING_CALLBACK", "LAYOUT-1", "FAILED",
+                        null, null, "算法未能排入", new Date(), new Date(), "worker"));
+        mvc.perform(get("/api/manufacturerSide/graphics/workflows/original")
+                        .param("manufacturerMetaId", "factory").header("Authorization", "Bearer valid"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.data.result.status").value("SUBMITTED"))
+                .andExpect(jsonPath("$.data.callback.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.callback.graphicsTaskId").value("cb"))
+                .andExpect(jsonPath("$.data.callback.error").value("算法未能排入"));
+    }
 }

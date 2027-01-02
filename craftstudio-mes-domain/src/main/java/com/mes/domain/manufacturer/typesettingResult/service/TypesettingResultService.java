@@ -221,8 +221,7 @@ public class TypesettingResultService {
     }
 
     public List<TypesettingResultInfo> findInfosByTypesettingId(String typesettingId) {
-        List<TypesettingResult> results = resultRepository.filterList(1, Integer.MAX_VALUE,
-                Map.of("typesettingId", typesettingId));
+        List<TypesettingResult> results = resultRepository.findExactBatchFromPrimary(typesettingId);
         if (results.isEmpty()) {
             return List.of();
         }
