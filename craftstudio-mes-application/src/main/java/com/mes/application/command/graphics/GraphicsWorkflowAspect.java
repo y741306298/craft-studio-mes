@@ -75,7 +75,6 @@ public class GraphicsWorkflowAspect {
                     response.getId(), job.id(), job.status());
         }
         if (kind.equals("TO_LAYOUT") || kind.equals("RESULT_TO_LAYOUT")) {
-            // toLayout 的 HTTP 状态由异步响应决定，入队时不能提前写入 202。
             LayoutConfirmResult result = GraphicsWorkflowService.layoutSubmissionResult(job);
             if (method.equals("autoNormalizedLayout")) {
                 return new AutoLayoutResult(result.getLayoutId(), job.manufacturerMetaId(), job.id(),

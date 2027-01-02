@@ -191,15 +191,14 @@ public class GraphicsWorkflowRepository {
         mongo.updateFirst(inState(id, "RECOVERY_REQUIRED"), new Update().unset("restoreUnsubmitted"), COLLECTION);
     }
 
-    /** HTTP 等待者只需要排版提交结果，不读取可达 10 MiB 的原始请求。 */
-    public List<GraphicsWorkflow> finishedLayouts(Set<String> ids) {
-        if (ids.isEmpty()) return List.of();
-        Query query = Query.query(Criteria.where("_id").in(ids)
-                .and("kind").in("TO_LAYOUT", "RESULT_TO_LAYOUT")
-                .and("status").in("SUCCEEDED", "FAILED", "RECOVERY_REQUIRED"))
+    /** 客户端按工厂查询工作流进度，无需加载最大 10 MiB 的原始请求或占用凭据。 */
+    public GraphicsWorkflow findStatus(String id, String tenant) {
+        Query query = Query.query(Criteria.where("_id").is(id).and("manufacturerMetaId").is(tenant))
                 .withReadPreference(ReadPreference.primary());
-        query.fields().include("manufacturerMetaId", "kind", "status", "layoutId", "submitting", "result", "error");
-        return mongo.find(query, Document.class, COLLECTION).stream().map(this::view).toList();
+        query.fields().include("manufacturerMetaId", "kind", "businessId", "status", "layoutId",
+                "createdAt", "updatedAt", "submitting", "result", "error");
+        Document job = mongo.findOne(query, Document.class, COLLECTION);
+        return job == null ? null : view(job);
     }
 
     public GraphicsWorkflow find(String id,String tenant){Document doc=mongo.findOne(Query.query(Criteria.where("_id").is(id).and("manufacturerMetaId").is(tenant))

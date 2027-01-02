@@ -102,7 +102,7 @@ public class AppPreOrderLabelTaskService {
      */
     private boolean batchEnabled = true;
 
-    @Scheduled(fixedRate = PRE_ORDER_LABEL_TASK_FIXED_RATE_MS)
+    @Scheduled(scheduler = "preOrderLabelScheduler", fixedRate = PRE_ORDER_LABEL_TASK_FIXED_RATE_MS)
     public void processPendingPreOrderLabelTasks() {
         if (!batchEnabled) {
             return;

@@ -265,8 +265,10 @@ public class GraphicsWorkflowService {
         }
     }
 
-    public List<GraphicsWorkflow> finishedLayouts(Set<String> ids) {
-        return repository.finishedLayouts(ids);
+    public GraphicsWorkflow findStatus(String id, String tenant) {
+        GraphicsWorkflow job = repository.findStatus(id, tenant);
+        if (job == null) throw new GraphicsWorkflowException(404, "图形工作流不存在");
+        return job;
     }
 
     /** 首次提交和幂等重放共用同一成功条件。排版成品仍由后续回调生成。 */
@@ -283,7 +285,7 @@ public class GraphicsWorkflowService {
             }
         } else {
             result = new LayoutConfirmResult();
-            result.setMessage("排版任务已受理，仍在等待算法接单，请按工作流编号查询，勿重复提交");
+            result.setMessage(LayoutConfirmResult.PENDING_MESSAGE);
         }
         result.setAccepted(true);
         result.setGraphicsTaskId(job.id());
@@ -345,7 +347,7 @@ public class GraphicsWorkflowService {
         return mirror != null && TypesettingResultStatus.PENDING_FORME.getCode().equals(mirror.getStatus());
     }
 
-    @Scheduled(fixedDelayString="${graphics.workflow.poll-ms:500}")
+    @Scheduled(scheduler = "graphicsDispatchScheduler", fixedDelayString = "${graphics.workflow.poll-ms:500}")
     public void dispatch() {
         for (Lane lane : lanes) {
             // 限制单次轮询领取次数，防止高流量队列一直霸占调度线程。

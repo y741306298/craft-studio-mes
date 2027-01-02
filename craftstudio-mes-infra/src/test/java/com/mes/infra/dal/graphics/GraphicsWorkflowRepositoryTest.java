@@ -62,34 +62,36 @@ class GraphicsWorkflowRepositoryTest {
         assertEquals("B", sources.get("legacy").getTypesettingId());
     }
 
-    @Test void finishedLayoutsReadsOnlyRequestedTerminalLayoutReceiptsWithoutRequestBodies() {
-        var ids = Set.of("one", "two", "other", "unknown");
+    @Test void statusIsTenantScopedAndOmitsTheRequestThroughoutSubmission() {
         repository.prepareLayout("one", "factory", "TO_LAYOUT", "batch", "{}", "key1", "LAYOUT-1");
-        repository.prepareLayout("two", "factory", "RESULT_TO_LAYOUT", "batch", "{}", "key2", "LAYOUT-2");
         repository.publishConfirmation("one");
-        repository.publishConfirmation("two");
+        assertNull(repository.findStatus("one", "other-factory"));
+        var queued = repository.findStatus("one", "factory");
+        assertEquals("QUEUED", queued.status());
+        assertEquals("batch", queued.businessId());
+        assertNotNull(queued.createdAt());
+        assertNull(queued.payload());
         repository.claim("owner", Set.of("TO_LAYOUT"), 10_000);
-        assertTrue(repository.finishedLayouts(ids).isEmpty());
+        assertEquals("RUNNING", repository.findStatus("one", "factory").status());
         assertTrue(repository.beginLayoutSubmission("one", "owner"));
         repository.finish("one", "owner", "receipt", null);
+        var done = repository.findStatus("one", "factory");
+        assertEquals("one", done.id());
+        assertEquals("factory", done.manufacturerMetaId());
+        assertEquals("LAYOUT-1", done.layoutId());
+        assertEquals("SUCCEEDED", done.status());
+        assertEquals("receipt", done.result());
+        assertTrue(done.submitting());
+        assertNull(done.payload());
+        assertEquals("{}", repository.find("one", "factory").payload());
+
+        repository.prepareLayout("two", "factory", "RESULT_TO_LAYOUT", "batch", "{}", "key2", "LAYOUT-2");
+        repository.publishConfirmation("two");
         repository.claim("owner", Set.of("RESULT_TO_LAYOUT"), 10_000);
         repository.markUncertain("two", "owner", "timeout");
-        repository.insert("other", "factory", "CONFIRM_LAYOUT", "layout", "{}", "key3");
-        repository.claim("owner", Set.of("CONFIRM_LAYOUT"), 10_000);
-        repository.finish("other", "owner", "unrelated", null);
-
-        var jobs = repository.finishedLayouts(ids);
-        assertEquals(2, jobs.size());
-        var first = jobs.stream().filter(job -> job.id().equals("one")).findFirst().orElseThrow();
-        assertEquals("factory", first.manufacturerMetaId());
-        assertEquals("LAYOUT-1", first.layoutId());
-        assertEquals("SUCCEEDED", first.status());
-        assertEquals("receipt", first.result());
-        assertTrue(first.submitting());
-        assertNull(first.payload());
-        var second = repository.finishedLayouts(Set.of("two")).getFirst();
-        assertEquals("RECOVERY_REQUIRED", second.status());
-        assertEquals("timeout", second.error());
+        var uncertain = repository.findStatus("two", "factory");
+        assertEquals("RECOVERY_REQUIRED", uncertain.status());
+        assertEquals("timeout", uncertain.error());
     }
 
     @Test void layoutIsNotClaimedUntilReservedAndCannotBeRolledBackAfterHandoff() {

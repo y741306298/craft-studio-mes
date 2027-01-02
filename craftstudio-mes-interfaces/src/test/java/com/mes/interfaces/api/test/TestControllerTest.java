@@ -5,8 +5,6 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.mes.application.command.api.resp.FormeGenerationResponse;
 import com.mes.application.command.api.resp.NestingResponse;
-import com.mes.application.command.graphics.GraphicsWorkflowService;
-import com.mes.interfaces.api.platform.manufacturerSide.typesetting.LayoutSubmissionResponses;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.AppTypesettingService.AutoLayoutResult;
 import com.mes.application.command.typesetting.AppTypesettingService.GangedFormeTask;
@@ -66,7 +64,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class TestControllerTest {
     private final AppTypesettingService typesettingService = mock(AppTypesettingService.class);
     private final TypesettingResultController resultController = new TypesettingResultController(
-            typesettingService, null, new LayoutSubmissionResponses(mock(GraphicsWorkflowService.class), 180_000));
+            typesettingService, null);
     private final TypesettingResultService results = mock(TypesettingResultService.class);
     private final OssTagUploadService uploads = mock(OssTagUploadService.class);
     private final OrderInfoService orders = mock(OrderInfoService.class);
@@ -108,11 +106,10 @@ class TestControllerTest {
         var mvc = MockMvcBuilders.standaloneSetup(controller(), resultController).build();
         for (String path : new String[]{"/api/manufacturerSide/typesettingResult/toLayout",
                 "/api/manufacturerSide/test/autoLayout"}) {
-            var pending = mvc.perform(post(path)
+            mvc.perform(post(path)
                             .param("orderId", "order-1")
                             .requestAttr(ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, "factory"))
-                    .andExpect(request().asyncStarted()).andReturn();
-            mvc.perform(asyncDispatch(pending))
+                    .andExpect(request().asyncNotStarted())
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.success").value(true))
                     .andExpect(jsonPath("$.data.layoutId").value("LAYOUT-1"))

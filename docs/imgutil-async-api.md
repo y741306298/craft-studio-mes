@@ -15,7 +15,7 @@ sequenceDiagram
     participant G as imgUtil
     participant I as Mongo回调收件箱及Redis通知
     C->>M: 提交业务请求
-    opt 确认排版、确认打印等异步接口
+    opt toLayout、确认排版、确认打印等异步接口
         M-->>C: 工作流持久化后 HTTP 202
     end
     W->>I: 先注册 workflowId/taskId
@@ -32,7 +32,8 @@ sequenceDiagram
         W->>A: 提交排版任务
         A-->>W: 排版算法确认接单
         W->>M: 完成零件处理，保存提交结果
-        M-->>C: HTTP 200，success=true
+        C->>M: 按 graphicsTaskId 查询工作流
+        M-->>C: HTTP 200，返回当前状态及已有回执
         A-->>M: 后续成品回调
     end
 ```
@@ -51,7 +52,7 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 
 ### 排版提交耗时排查
 
-排版提交优先使用 `graphics.layout.http.connect-timeout-ms` 和 `graphics.layout.http.read-timeout-ms`。未设置时先继承显式配置的 `graphics.http` 对应值，两处都未设置时分别使用 3000 和 15000 毫秒。连接和读取超时分别约束一次 HTTP 提交，整条接口还包含受理、排队及图形准备。响应超时且无法确认接单时保留占用，按工作流状态核对。
+排版提交优先使用 `graphics.layout.http.connect-timeout-ms` 和 `graphics.layout.http.read-timeout-ms`。未设置时先继承显式配置的 `graphics.http` 对应值，两处都未设置时分别使用 3000 和 15000 毫秒。这两个超时只约束后台向算法服务提交的 HTTP 请求。前端提交排版只等待 MES 完成受理。响应超时且无法确认接单时保留占用，按工作流状态核对。
 
 按 `toLayout step=` 检索日志，用 `taskId` 和 `layoutId` 关联。下列耗时有重叠，不能直接求和。
 
@@ -62,7 +63,7 @@ MES 使用有限后台线程等待结果回调，不再 GET 轮询图形任务�
 | `loadSources`、`checkReservations` | 批量加载和历史占用查询。结合 `snapshot=hit`、`snapshot=miss` 和 `refreshed` 查看回源情况 |
 | `buildNestingRequest`、`compose`、`ossAuth` | 组装算法请求、生成标记、获取 OSS 凭据 |
 | `persist`、`algorithmPostStart`、`algorithmPostEnd` | 排版落库、算法调用记录写入和 HTTP 提交。若 `posting=false` 则尚未发出请求 |
-| `workerTotal`、`responseWait`、`responseTimeout` | 执行阶段总耗时、接口等待回执时长、等待超时 |
+| `workerTotal` | 后台执行阶段总耗时。新版已移除接口等待回执的 `responseWait` 和 `responseTimeout` 日志 |
 
 两个来源集合均使用 `idx_layout_source_reservations`。在目标环境可用实际来源 ID 检查查询计划，关注 `winningPlan`、`totalDocsExamined` 和 `nReturned`。
 
@@ -82,8 +83,8 @@ for (const name of ["typesetting", "typesettingResult"]) {
 
 | 接口/入口 | 新行为 |
 | --- | --- |
-| `POST /api/manufacturerSide/typesetting/toLayout` | MES 处理完成且排版算法接单后返回 HTTP 200 |
-| `POST /api/manufacturerSide/typesettingResult/toLayout` | 按零件或 `orderId` 提交，接单后同样返回 HTTP 200 |
+| `POST /api/manufacturerSide/typesetting/toLayout` | 预检、占用并发布工作流后返回 HTTP 202 |
+| `POST /api/manufacturerSide/typesettingResult/toLayout` | 按零件或 `orderId` 提交，发布工作流后返回 HTTP 202 |
 | `POST /api/manufacturerSide/typesetting/confirmLayout` | HTTP 202，原 LayoutConfirmResult 增加 graphicsTaskId |
 | `POST /api/manufacturerSide/typesetting/confirmPrint` | HTTP 202，原 ConfirmPrintResult 增加 graphicsTaskId |
 | 批量确认排版/打印 | HTTP 202，返回父工作流编号；查询结果包含逐项结果 |
@@ -95,27 +96,30 @@ for (const name of ["typesetting", "typesettingResult"]) {
 
 批量确认路径分别为 `/confirmLayout/batch` 和 `/confirmPrint/batch`（同一 typesetting 前缀）。下面给出新增查询接口。回调成功只表示已持久化接收，不表示回调处理已经完成。重复回调按内容幂等，失败工作流不会因同一回调重发而重复执行，应查询后手动重试。
 
-普通排版和按零件、按订单排版都在原请求中等待提交结果。MES 完成处理且算法确认接单后，接口返回 HTTP 200。前端可显示“提交成功”，用 `layoutId` 查询成品进度。成品仍由算法回调生成，此时 `layoutUrl` 可以为空。普通排版的成功响应如下。
+普通排版、按零件或订单排版及兼容入口 `/api/manufacturerSide/test/autoLayout` 在任务发布后立即返回。调用方收到 HTTP 202 和 `accepted=true` 即可结束提交等待，展示“排版任务已受理”。此时 `success=false` 表示还没有算法接单回执。不要据此提示失败或自动重发。普通排版首次受理示例：
 
 ```json
 {
-  "code": 200,
-  "message": "success",
+  "code": 202,
+  "message": "排版任务已受理，仍在等待算法接单，请按工作流编号查询，勿重复提交",
   "data": {
-    "success": true,
+    "success": false,
     "accepted": true,
-    "status": "SUCCEEDED",
+    "status": "QUEUED",
     "layoutId": "LAYOUT202612182305166443",
     "graphicsTaskId": "1eaa39a4-a331-4284-91ad-764cffcf22f9",
-    "message": "排版算法已受理，等待算法回调"
+    "message": "排版任务已受理，仍在等待算法接单，请按工作流编号查询，勿重复提交"
   }
 }
 ```
 
-MES 使用 Servlet 异步响应释放请求线程，按任务编号批量读取已完成的工作流。默认等待 180 秒，可通过 `graphics.workflow.layout-response-timeout-ms` 调整。客户端和网关的读取超时应覆盖等待时长和前置校验耗时。
+保存 `graphicsTaskId` 和 `layoutId`。用第三节的查询接口跟踪工作流，按订单提交时还会返回 `manufacturerMetaId`。查询 HTTP 200 仅表示查询成功，需以 `data.status` 判断进度。
 
-- 截止时 MES 再查一次主库。如果仍未完成，才返回 HTTP 202、`accepted=true`、`success=false` 及当前状态。请按 `graphicsTaskId` 查询进度，避免重复提交。超时或断线不会取消后台任务。
-- 工作流失败、接单结果不确定或缺少有效回执时，返回 HTTP 409。请根据提示核对任务，避免重复占用零件。
+- `QUEUED`、`RUNNING` 时继续后台查询。关闭页面或断线不会取消任务。
+- `SUCCEEDED` 且 `result.success=true`、`result.status=SUBMITTED` 时显示“算法已接单”。之后按 `layoutId` 查询成品回调进度，`layoutUrl` 此时可以为空。
+- `FAILED` 时展示 `error`。遇到 `RECOVERY_REQUIRED` 或回执不完整时先核对工作流和排版记录，避免重复占用。
+
+原 `graphics.workflow.layout-response-timeout-ms` 配置不再生效。排版调度使用独立线程 `mes-graphics-dispatch-*`，轮询间隔由 `graphics.workflow.poll-ms` 控制，默认 500 毫秒。预打单使用单独的 `mes-preorder-label-*` 线程，其他定时任务沿用默认调度器。
 
 升级时先让客户端兼容新旧响应，再切换 MES。停止旧版 MES 消费者后再允许新版入口接收排版，防止旧线程二次占用。新版可以领取升级前没有 `layoutId` 的旧任务。建议一次用户操作固定使用同一个 `X-Graphics-Request-Id`，收到 429 时按 `Retry-After` 重试。
 
@@ -123,7 +127,7 @@ MES 使用 Servlet 异步响应释放请求线程，按任务编号批量读取�
 
 入队前已统一执行只读业务预检：toLayout 的来源/数量/工厂归属、材料/工艺一致性、容器内缩及零件能否放入所选规格；确认排版/打印的记录、状态、模式、SVG/尺寸及设备存在性；重做的正数数量、零件存在性及待排版节点。批量请求先校验所有条目，任一已知错误都返回 HTTP 400，不创建父工作流。预检在来源锁内进行，不占用数量、不写业务缓存、不生成图形或提交算法；使用副本计算内缩，不改变原请求。后台执行仍在原锁内重新校验，排队后数据变化、绘图或算法故障仍会导致后续 FAILED。
 
-同一 `X-Graphics-Request-Id` 的已有任务优先于重新校验。对 `QUEUED` 或 `RUNNING`，上述排版提交接口继续等待原任务，其他异步接口返回原编号和 HTTP 202。已经成功的请求返回原编号、`status=SUCCEEDED` 和 HTTP 200。失败或待核对的请求返回 HTTP 409 和原任务编号。失败重试走专用 retry 接口，重试前仍需核对已发生的业务写入。
+同一 `X-Graphics-Request-Id` 的已有任务优先于重新校验。对 `QUEUED` 或 `RUNNING`，立即返回原编号、当前状态和 HTTP 202。已经成功的请求返回原编号、`status=SUCCEEDED` 和 HTTP 200。失败或待核对的请求返回 HTTP 409 和原任务编号。失败重试走专用 retry 接口，重试前仍需核对已发生的业务写入。
 
 单次排版/确认类请求可携带 `X-Graphics-Request-Id`。同一工厂、操作及编号的相同请求复用原工作流，不同参数返回 HTTP 409。未提供时生成新工作流。批量最多 100 项，不允许跨工厂；包含失败项时父工作流为 FAILED，并保留每项 id、success 和 message 等结果；运行时单项异常也保留其他条目的结果。
 
@@ -379,12 +383,13 @@ Compose 会将 GRAPHICS_FONTS_HOST_DIRECTORY 只读挂载到 /app/fonts；先创
 
 | HTTP | 含义 |
 | --- | --- |
-| 200 | `toLayout` 已成功提交，排版算法已接单 |
-| 202 | 已持久化接收，继续查询工作流。对 `toLayout` 表示等待超时且工作流仍未完成 |
+| 200 | `toLayout` 幂等重放确认原工作流已获算法接单回执 |
+| 202 | 已持久化接收，按 `graphicsTaskId` 查询工作流 |
 | 400 | 参数、跨工厂批量或重试状态无效 |
 | 401 | MES 登录鉴权失败 |
 | 404 | 工作流不存在/不属于指定工厂/已过期 |
 | 409 | X-Graphics-Request-Id 参数冲突，或原任务已失败/待人工恢复 |
+| 429 | 受理队列已满，按 `Retry-After` 重试 |
 | 500 | 持久化等服务异常；不得当作已接收 |
 
 后台失败通过查询结果 status/error 返回，不改变查询 HTTP 200。客户端取消页面等待不会取消已经持久化的生产工作流。

@@ -12,7 +12,6 @@ import com.mes.interfaces.api.platform.manufacturerSide.typesetting.LayoutSubmis
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestAttribute;
@@ -29,22 +28,21 @@ import java.util.List;
 public class TypesettingResultController {
     private final AppTypesettingService appTypesettingService;
     private final TypesettingResultService typesettingResultService;
-    private final LayoutSubmissionResponses layoutResponses;
 
     @PostMapping(value = "/toLayout", params = "!orderId")
-    public DeferredResult<ResponseEntity<ApiResponse<LayoutConfirmResult>>> toLayout(
+    public ResponseEntity<ApiResponse<LayoutConfirmResult>> toLayout(
             @Valid @RequestBody ToLayoutRequest request) {
         LayoutConfirmResult result = appTypesettingService.toLayoutResult(request.toLayoutConfirmRequest());
-        return layoutResponses.layout(request.getManufacturerMetaId(), result);
+        return LayoutSubmissionResponses.layout(result);
     }
 
     @PostMapping(value = "/toLayout", params = "orderId")
-    public DeferredResult<ResponseEntity<ApiResponse<AutoLayoutResult>>> toLayoutByOrder(
+    public ResponseEntity<ApiResponse<AutoLayoutResult>> toLayoutByOrder(
             @RequestParam("orderId") String orderId,
             @RequestAttribute(name = ManufacturerSideAuthInterceptor.MANUFACTURER_META_ID_ATTRIBUTE, required = false)
             String authenticatedManufacturerMetaId) {
         AutoLayoutResult result = appTypesettingService.autoNormalizedLayout(orderId, authenticatedManufacturerMetaId);
-        return layoutResponses.order(result);
+        return LayoutSubmissionResponses.order(result);
     }
 
     @GetMapping("/listByTypesettingId")

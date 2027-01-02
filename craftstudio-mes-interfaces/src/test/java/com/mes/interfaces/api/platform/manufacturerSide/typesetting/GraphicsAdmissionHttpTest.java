@@ -2,8 +2,8 @@ package com.mes.interfaces.api.platform.manufacturerSide.typesetting;
 
 import com.alibaba.fastjson2.JSON;
 import com.mes.application.command.graphics.*;
-import com.mes.application.command.orderPreprocessing.AppOrderPreprocessingService;
-import com.mes.application.command.productionPiece.AppProductionPieceService;
+import com.mes.application.command.auth.AppLoginService;
+import com.mes.interfaces.api.platform.manufacturerSide.graphics.GraphicsWorkflowController;
 import com.mes.application.command.typesetting.AppTypesettingService;
 import com.mes.application.command.typesetting.enums.TypesettingSourceType;
 import com.mes.application.command.typesetting.vo.LayoutConfirmResult;
@@ -20,10 +20,9 @@ import org.junit.jupiter.api.*;
 import org.mockito.ArgumentCaptor;
 import org.springframework.aop.aspectj.annotation.AspectJProxyFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.mock.web.MockAsyncContext;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -37,7 +36,6 @@ class GraphicsAdmissionHttpTest {
     private final AppTypesettingService app=mock(AppTypesettingService.class);
     private final TypesettingService layouts = mock(TypesettingService.class);
     private GraphicsWorkflowService workflows;
-    private LayoutSubmissionResponses responses;
     private MockMvc mvc;
     private static final String RECEIPT = """
             {"success":true,"status":"SUBMITTED","message":"排版算法已受理，等待算法回调"}
@@ -49,11 +47,12 @@ class GraphicsAdmissionHttpTest {
         workflows=new GraphicsWorkflowService(repository,mock(ImgUtilClient.class),provider,mock(ObjectProvider.class),mock(ObjectProvider.class),mock(OrderItemService.class),layouts,mock(ProductionPieceService.class),mock(OrderInfoService.class),1);
         var factory=new AspectJProxyFactory(app);factory.setProxyTargetClass(true);factory.addAspect(new GraphicsWorkflowAspect(workflows));
         var controller=new TypesettingController();ReflectionTestUtils.setField(controller,"appTypesettingService",factory.getProxy());
-        responses = new LayoutSubmissionResponses(workflows, 180_000);
-        ReflectionTestUtils.setField(controller, "layoutResponses", responses);
         var results = new com.mes.interfaces.api.platform.manufacturerSide.typesettingResult.TypesettingResultController(
-                factory.getProxy(), mock(com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService.class), responses);
-        mvc=MockMvcBuilders.standaloneSetup(controller, results).setControllerAdvice(new ApiControllerHandler()).build();
+                factory.getProxy(), mock(com.mes.domain.manufacturer.typesettingResult.service.TypesettingResultService.class));
+        var login = mock(AppLoginService.class);
+        when(login.getManufacturerMetaIdByToken("valid")).thenReturn("factory");
+        var queries = new GraphicsWorkflowController(workflows, login, "");
+        mvc=MockMvcBuilders.standaloneSetup(controller, results, queries).setControllerAdvice(new ApiControllerHandler()).build();
         request=JSON.toJSONString(Map.of("manufacturerMetaId","factory","layoutMode","large_vision_layout",
                 "typesettingCells",List.of(Map.of("sourceType",TypesettingSourceType.PART.getCode(),"sourceId","piece","quantity",1)),
                 "containers",List.of(Map.of("width",1000,"height",1000))));
@@ -72,42 +71,33 @@ class GraphicsAdmissionHttpTest {
                 "RECOVERY_REQUIRED".equals(status) || "SUCCEEDED".equals(status));
     }
 
-    private void finish(String kind, String status, String receipt) {
-        when(repository.finishedLayouts(anySet())).thenAnswer(call -> {
-            Set<String> ids = call.getArgument(0);
-            return ids.stream().map(id -> layout(id, kind, status, receipt)).toList();
-        });
-        responses.checkCompletions();
-    }
-
-    private MvcResult submit() throws Exception {
+    private ResultActions submit() throws Exception {
         return mvc.perform(post("/api/manufacturerSide/typesetting/toLayout")
                         .header("X-Graphics-Request-Id", "same").contentType("application/json").content(request))
-                .andExpect(request().asyncStarted()).andReturn();
+                .andExpect(request().asyncNotStarted());
     }
 
-    private void assertSubmitted(MvcResult pending) throws Exception {
-        mvc.perform(asyncDispatch(pending)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200)).andExpect(jsonPath("$.data.accepted").value(true))
-                .andExpect(jsonPath("$.data.success").value(true)).andExpect(jsonPath("$.data.status").value("SUCCEEDED"))
+    private void assertAccepted(ResultActions response, String state) throws Exception {
+        response.andExpect(request().asyncNotStarted()).andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.code").value(202)).andExpect(jsonPath("$.data.accepted").value(true))
+                .andExpect(jsonPath("$.data.success").value(false)).andExpect(jsonPath("$.data.status").value(state))
                 .andExpect(jsonPath("$.data.graphicsTaskId").isNotEmpty()).andExpect(jsonPath("$.data.layoutId").value("LAYOUT-1"));
     }
 
-    @Test void resultLayoutByOrderAndByPiecesWaitForAlgorithmSubmission() throws Exception {
+    @Test void resultLayoutByOrderAndByPiecesReturnsAfterPublication() throws Exception {
         when(app.normalizedLayoutRequest("order-1", null)).thenReturn(
                 JSON.parseObject(request, ToLayoutRequest.class).toLayoutConfirmRequest());
         when(app.allocateLayoutId(eq("factory"), anyString(), eq(true))).thenReturn("LAYOUT-1");
         when(repository.publishConfirmation(anyString())).thenAnswer(c ->
                 layout(c.getArgument(0), "RESULT_TO_LAYOUT", "QUEUED", null));
         String path = "/api/manufacturerSide/typesettingResult/toLayout";
-        for (var submission : List.of(post(path).contentType("application/json").content(request),
-                post(path).param("orderId","order-1"))) {
-            var pending = mvc.perform(submission).andExpect(request().asyncStarted()).andReturn();
-            assertThrows(IllegalStateException.class, () -> pending.getAsyncResult(0));
-            finish("RESULT_TO_LAYOUT", "SUCCEEDED", RECEIPT);
-            assertSubmitted(pending);
-        }
+        assertAccepted(mvc.perform(post(path).contentType("application/json").content(request)), "QUEUED");
+        var byOrder = mvc.perform(post(path).param("orderId","order-1"));
+        assertAccepted(byOrder, "QUEUED");
+        byOrder.andExpect(jsonPath("$.data.manufacturerMetaId").value("factory"));
         verify(app, times(2)).reserveLayout(any(), any());
+        verify(repository, times(2)).publishConfirmation(anyString());
+        verify(app, never()).executeReservedLayout(any());
     }
 
     @Test void oversizedToLayoutReturnsHttp400AndNeverEnqueues() throws Exception {
@@ -117,20 +107,26 @@ class GraphicsAdmissionHttpTest {
         verify(repository,never()).prepareLayout(anyString(),anyString(),anyString(),anyString(),anyString(),anyString(),anyString());
         verify(app,never()).toLayout(any());
     }
-    @Test void firstRequestWaitsForAlgorithmSubmissionButDoesNotRequireTheProductCallback() throws Exception {
-        var pending = submit();
-        responses.checkCompletions();
-        assertThrows(IllegalStateException.class, () -> pending.getAsyncResult(0));
+    @Test void requestReturnsBeforeDispatchAndReceiptCanBeQueriedLater() throws Exception {
+        var response = submit();
+        assertAccepted(response, "QUEUED");
+        verify(repository, never()).claim(anyString(), anySet(), anyLong());
+        verify(app, never()).executeReservedLayout(any());
         var id = ArgumentCaptor.forClass(String.class);
         verify(repository).publishConfirmation(id.capture());
+        response.andExpect(jsonPath("$.data.graphicsTaskId").value(id.getValue()));
         var running = layout(id.getValue(), "TO_LAYOUT", "RUNNING", null);
         when(repository.claim(anyString(), eq(Set.of("TO_LAYOUT", "RESULT_TO_LAYOUT")), anyLong())).thenReturn(running);
         when(app.executeReservedLayout(running)).thenReturn(JSON.parseObject(RECEIPT, LayoutConfirmResult.class));
         workflows.dispatch();
         var receipt = ArgumentCaptor.forClass(String.class);
         verify(repository, timeout(5000)).finish(eq(id.getValue()), anyString(), receipt.capture(), isNull());
-        finish("TO_LAYOUT", "SUCCEEDED", receipt.getValue());
-        assertSubmitted(pending);
+        when(repository.findStatus(id.getValue(), "factory"))
+                .thenReturn(layout(id.getValue(), "TO_LAYOUT", "SUCCEEDED", receipt.getValue()));
+        mvc.perform(get("/api/manufacturerSide/graphics/workflows/{id}", id.getValue())
+                        .param("manufacturerMetaId", "factory").header("Authorization", "Bearer valid"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.data.result.status").value("SUBMITTED"));
         var order = inOrder(repository, app);
         order.verify(app).lockLayoutSources(any());
         order.verify(app).validateToLayoutRequest(any());
@@ -139,36 +135,42 @@ class GraphicsAdmissionHttpTest {
         order.verify(repository).publishConfirmation(anyString());
         verify(app, never()).toLayout(any());
     }
-    @Test void duplicateRunningRequestsShareTheOutcomeWithoutReservingAgain() throws Exception {
+    @Test void duplicateRunningRequestsReturnTheExistingIdWithoutReservingAgain() throws Exception {
         when(repository.findByDedupKey(anyString())).thenReturn(layout("same-task", "TO_LAYOUT", "RUNNING", null));
-        var first = submit();
-        var second = submit();
-        finish("TO_LAYOUT", "SUCCEEDED", RECEIPT);
-        assertSubmitted(first);
-        assertSubmitted(second);
-        responses.checkCompletions();
-        verify(repository).finishedLayouts(Set.of("same-task"));
+        for (int i = 0; i < 2; i++) {
+            var replay = submit();
+            assertAccepted(replay, "RUNNING");
+            replay.andExpect(jsonPath("$.data.graphicsTaskId").value("same-task"));
+        }
         verify(app, never()).reserveLayout(any(), any());
         verify(repository, never()).publishConfirmation(anyString());
     }
 
-    @Test void aReceiptFromAnotherFactoryCannotCompleteTheRequest() throws Exception {
-        when(repository.findByDedupKey(anyString())).thenReturn(layout("task", "TO_LAYOUT", "RUNNING", null));
-        var pending = submit();
-        when(repository.finishedLayouts(Set.of("task"))).thenReturn(List.of(new GraphicsWorkflow(
-                "task", "another-factory", "TO_LAYOUT", "batch", "SUCCEEDED", null, RECEIPT, null,
-                new Date(), new Date(), null, "LAYOUT-OTHER", true)));
-        responses.checkCompletions();
-        assertThrows(IllegalStateException.class, () -> pending.getAsyncResult(0));
-        finish("TO_LAYOUT", "SUCCEEDED", RECEIPT);
-        assertSubmitted(pending);
+    @Test void asynchronousRejectionIsVisibleThroughTheStatusEndpoint() throws Exception {
+        var response = submit();
+        assertAccepted(response, "QUEUED");
+        var id = ArgumentCaptor.forClass(String.class);
+        verify(repository).publishConfirmation(id.capture());
+        when(repository.findStatus(id.getValue(), "factory"))
+                .thenReturn(layout(id.getValue(), "TO_LAYOUT", "FAILED", null));
+        mvc.perform(get("/api/manufacturerSide/graphics/workflows/{id}", id.getValue())
+                        .param("manufacturerMetaId", "factory").header("Authorization", "Bearer valid"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("FAILED"))
+                .andExpect(jsonPath("$.data.error").value("算法拒单"))
+                .andExpect(jsonPath("$.data.payload").doesNotExist());
     }
 
-    @Test void rejectedOrUncertainSubmissionsNeverReportSuccess() throws Exception {
+    @Test void anotherFactoryCannotReadTheReceipt() throws Exception {
+        mvc.perform(get("/api/manufacturerSide/graphics/workflows/task")
+                        .param("manufacturerMetaId", "another-factory").header("Authorization", "Bearer valid"))
+                .andExpect(status().isBadRequest());
+        verify(repository, never()).findStatus(anyString(), anyString());
+    }
+
+    @Test void rejectedOrUncertainSubmissionsNeverReportSuccessOnReplay() throws Exception {
         for (String state : List.of("FAILED", "RECOVERY_REQUIRED", "SUCCEEDED")) {
-            var pending = submit();
-            finish("TO_LAYOUT", state, null);
-            var result = mvc.perform(asyncDispatch(pending)).andExpect(status().isConflict())
+            when(repository.findByDedupKey(anyString())).thenReturn(layout("original", "TO_LAYOUT", state, null));
+            var result = submit().andExpect(status().isConflict())
                     .andExpect(jsonPath("$.code").value(409)).andReturn();
             String body = result.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
             assertTrue(body.contains(switch (state) {
@@ -177,27 +179,16 @@ class GraphicsAdmissionHttpTest {
                 default -> "缺少有效接单回执";
             }));
         }
+        verify(repository, never()).publishConfirmation(anyString());
     }
 
-    private void timeOut(MvcResult pending, String status) throws Exception {
-        when(repository.find(anyString(), eq("factory"))).thenAnswer(c ->
-                layout(c.getArgument(0), "TO_LAYOUT", status, "SUCCEEDED".equals(status) ? RECEIPT : null));
-        var context = (MockAsyncContext) pending.getRequest().getAsyncContext();
-        for (var listener : context.getListeners()) listener.onTimeout(new jakarta.servlet.AsyncEvent(context));
-    }
-
-    @Test void timeoutRechecksTheActualSubmissionAndOnlyReturns202IfStillPending() throws Exception {
-        var justFinished = submit();
-        timeOut(justFinished, "SUCCEEDED");
-        assertSubmitted(justFinished);
-
-        var running = submit();
-        timeOut(running, "RUNNING");
-        mvc.perform(asyncDispatch(running)).andExpect(status().isAccepted()).andExpect(jsonPath("$.code").value(202))
-                .andExpect(jsonPath("$.data.accepted").value(true)).andExpect(jsonPath("$.data.success").value(false))
-                .andExpect(jsonPath("$.data.status").value("RUNNING")).andExpect(jsonPath("$.data.graphicsTaskId").isNotEmpty());
-        responses.checkCompletions();
-        verify(repository, never()).finishedLayouts(anySet());
+    @Test void publicationFailureDoesNotReturnAnAcceptedReceipt() throws Exception {
+        when(repository.publishConfirmation(anyString())).thenThrow(new IllegalStateException("发布失败"));
+        when(repository.cancelConfirmationPreparation(anyString(), eq("发布失败"))).thenReturn(true);
+        submit().andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value(500));
+        verify(app).rollbackLayout(any(), eq("发布失败"));
+        verify(repository).finishCancelledConfirmation(anyString());
+        verify(app, never()).executeReservedLayout(any());
     }
 
     @Test void capacityIsCheckedBeforeReservation() throws Exception {
@@ -286,7 +277,7 @@ class GraphicsAdmissionHttpTest {
     @Test void completedReplayReturnsHttp200WithCompletedStatus() throws Exception {
         String payload=JSON.toJSONString(JSON.parseObject(request,ToLayoutRequest.class).toLayoutConfirmRequest());
         when(repository.findByDedupKey(anyString())).thenReturn(new GraphicsWorkflow("done-task","factory","TO_LAYOUT","batch","SUCCEEDED",payload,"{\"success\":true,\"message\":\"排版任务已提交\"}",null,new Date(),new Date(),null));
-        mvc.perform(asyncDispatch(submit())).andExpect(jsonPath("$.data.success").value(true))
+        submit().andExpect(jsonPath("$.data.success").value(true))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUCCEEDED")).andExpect(jsonPath("$.data.graphicsTaskId").value("done-task"));
         verify(app,never()).validateToLayoutRequest(any());
     }

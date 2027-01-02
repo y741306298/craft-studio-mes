@@ -30,7 +30,6 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.context.request.async.DeferredResult;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
@@ -47,9 +46,6 @@ public class TypesettingController {
 
     @Autowired
     private AppTypesettingService appTypesettingService;
-
-    @Autowired
-    private LayoutSubmissionResponses layoutResponses;
 
     @Autowired
     private OrderInfoService orderInfoService;
@@ -211,13 +207,13 @@ public class TypesettingController {
      * 开始排版：校验材料和工艺，并更新生产工件状态
      *
      * @param request 确认排版请求，包含生产工件 ID 列表和排版 API 地址
-     * @return 排版结果
+     * @return 工作流受理信息，算法接单状态可按 graphicsTaskId 查询
      */
     @PostMapping("/toLayout")
-    public DeferredResult<ResponseEntity<ApiResponse<LayoutConfirmResult>>> toLayout(
+    public ResponseEntity<ApiResponse<LayoutConfirmResult>> toLayout(
             @Valid @RequestBody ToLayoutRequest request) {
         LayoutConfirmResult result = appTypesettingService.toLayout(request.toLayoutConfirmRequest());
-        return layoutResponses.layout(request.getManufacturerMetaId(), result);
+        return LayoutSubmissionResponses.layout(result);
     }
 
     /** Restricts list response logging to identifiers and state needed for diagnostics. */
